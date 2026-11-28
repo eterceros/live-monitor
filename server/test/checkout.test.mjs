@@ -6,13 +6,13 @@ import { execFileSync } from 'node:child_process';
 import { tempDir } from './teardown.mjs';
 
 import { config } from '../src/config.js';
-import { saveProjects, listProjects, setMachineAutoClone } from '../src/projects.js';
+import { saveProjects, listProjects, setMachineAuthorised, machineOptionsOf } from '../src/projects.js';
 import { DEFAULT_PROJECT_ID } from '../src/keys.js';
 import { registerRunnerClient } from '../src/machine.js';
 import { RepoStateError } from '../src/worktree.js';
 import {
   ensureCheckout, projectRepo, checkoutReadiness, checkoutStatus, checkoutsBusy, checkoutHooks, resetCheckouts,
-  checkoutEvents, backgroundEligible,
+  checkoutEvents, backgroundEligible, assertAuthorised, checkoutShape,
 } from '../src/checkout.js';
 
 const saved = config.machines;
@@ -22,7 +22,10 @@ after(() => {
 });
 
 const who = { assignee: 'a', reviewer: 'r' };
-const entry = (id, repo) => ({ id, name: id, ...who, repo, repoPath: `/board/${id}`, worktreeRoot: `/board/${id}-wt` });
+const entry = (id, repo) => ({
+  id, name: id, ...who, repo, repoPath: `/board/${id}`, worktreeRoot: `/board/${id}-wt`,
+  machines: { devbox: { authorised: true } },
+});
 saveProjects([entry('hfs', 'o/hfs'), entry('ehr', 'o/ehr'), entry('notes', 'o/notes'), entry('norepo', null)]);
 
 const FINAL = '/home/zoe/src/ehr';
@@ -367,7 +370,9 @@ test('the local machine gets a job only for an install: no clone, no check, queu
   assert.deepEqual(await first, { cloned: false, warnings: [] });
   await second;
   assert.deepEqual(order, ['ehr', 'norepo']);
-  assert.deepEqual(checkoutStatus('local', 'ehr'), { status: 'done', step: null, lines: ['installing'], error: null });
+  assert.deepEqual(checkoutStatus('local', 'ehr'), {
+    status: 'done', step: null, lines: ['installing'], error: null, skipped: { take: null, install: null },
+  });
   assert.deepEqual(box.calls, []);
   await assert.rejects(() => ensureCheckout('local', 'ghost', { install: async () => {} }), (e) => e.code === 'unknown_project');
 });
@@ -402,7 +407,7 @@ test('change events follow status and step, not log lines; a broken listener fai
     },
   });
   assert.deepEqual(seen.map((e) => `${e.status}/${e.step}`), ['running/check', 'running/clone', 'running/install', 'done/null']);
-  assert.deepEqual(seen.at(-1), { machine: 'devbox', project: 'ehr', status: 'done', step: null, error: null, code: null });
+  assert.deepEqual(seen.at(-1), { machine: 'devbox', project: 'ehr', status: 'done', step: null, error: null, code: null, skipped: { take: null, install: null } });
 
   seen.length = 0;
   useBox(fakeBox({ cloneError: 'boom' }));
@@ -412,7 +417,27 @@ test('change events follow status and step, not log lines; a broken listener fai
   assert.match(seen.at(-1).error, /boom/);
 });
 
-test('backgroundEligible: only convention paths of runners that are not excluded', (t) => {
+test('the live event says what the job found already there', async (t) => {
+  const seen = [];
+  const listen = (change) => seen.push(change);
+  checkoutEvents.on('change', listen);
+  t.after(() => checkoutEvents.off('change', listen));
+  useBox(fakeBox({ dirs: { [FINAL]: ready() } }));
+  await ensureCheckout('devbox', 'ehr', { install: async () => 'present' });
+  assert.deepEqual(seen.at(-1).skipped, { take: 'present', install: 'present' });
+  assert.deepEqual(seen[0].skipped, { take: null, install: null }, 'each event keeps what was known then');
+});
+
+test('a runner with no path for the project says so before asking for permission', (t) => {
+  const registered = listProjects();
+  t.after(() => saveProjects(registered));
+  // No folder name to give the convention: no runner can ever hold it.
+  saveProjects([...registered, { ...entry('rootless', 'o/rootless'), repoPath: '/', machines: undefined }]);
+  useBox(fakeBox());
+  assert.deepEqual(backgroundEligible('devbox', 'rootless'), { eligible: false, reason: 'projects_root_off' });
+});
+
+test('backgroundEligible: only convention paths of authorised runners', (t) => {
   const registered = listProjects();
   t.after(() => saveProjects(registered));
   const ask = (project = 'ehr', machine = 'devbox') => backgroundEligible(machine, project);
@@ -441,9 +466,102 @@ test('backgroundEligible: only convention paths of runners that are not excluded
   assert.deepEqual(ask(), { eligible: true, reason: null }, 'an absolute root needs no home');
 
   useBox(fakeBox());
-  setMachineAutoClone('ehr', 'devbox', false);
-  assert.deepEqual(ask(), no('excluded'));
+  for (const decision of [false, null]) {
+    setMachineAuthorised('ehr', 'devbox', decision);
+    assert.deepEqual(ask(), no('not_authorised'), String(decision));
+  }
   assert.equal(ask('notes').eligible, true);
-  setMachineAutoClone('ehr', 'devbox', true);
+  setMachineAuthorised('ehr', 'devbox', true);
   assert.equal(ask().eligible, true);
+  // Said before anything about the runner's home.
+  setMachineAuthorised('ehr', 'devbox', null);
+  useBox(unheard);
+  assert.deepEqual(ask(), no('not_authorised'));
+});
+
+/** Holds the clone of a box until released. */
+function heldClone(extra = {}) {
+  let release;
+  const hold = new Promise((r) => { release = r; });
+  return { box: useBox(fakeBox({ hold, ...extra })), release };
+}
+
+test('a permission removed while cloning: nothing arrives, and only the clone\'s own folder is removed', async (t) => {
+  const registered = listProjects();
+  t.after(() => saveProjects(registered));
+  const { box, release } = heldClone();
+  const job = ensureCheckout('devbox', 'ehr');
+  await until(() => clones(box).length === 1);
+  setMachineAuthorised('ehr', 'devbox', false);
+  release();
+  await assert.rejects(job, { code: 'not_authorised', status: 403, machine: 'devbox', project: 'ehr' });
+  assert.equal(checkoutStatus('devbox', 'ehr').code, 'not_authorised');
+  assert.equal(box.dirs.size, 0);
+  assert.equal(box.calls.some((c) => c[0] === 'mv'), false);
+  assert.deepEqual([...new Set(box.removed)], [TEMP]);
+});
+
+test('a permission removed while waiting in the queue: nothing is cloned', async (t) => {
+  const registered = listProjects();
+  t.after(() => saveProjects(registered));
+  const { box, release } = heldClone();
+  const first = ensureCheckout('devbox', 'ehr');
+  const second = ensureCheckout('devbox', 'notes');
+  second.catch(() => {});
+  await until(() => checkoutStatus('devbox', 'notes').status === 'queued');
+  setMachineAuthorised('notes', 'devbox', false);
+  release();
+  await first;
+  await assert.rejects(second, { code: 'not_authorised' });
+  assert.deepEqual(clones(box).map((c) => c[3]), ['o/ehr']);
+});
+
+test('a correct copy counts as permission when nothing was decided, never after a removal', async (t) => {
+  const registered = listProjects();
+  t.after(() => saveProjects(registered));
+  const decided = () => machineOptionsOf('ehr', 'devbox').authorised;
+
+  setMachineAuthorised('ehr', 'devbox', null);
+  const box = useBox(fakeBox({ dirs: { [FINAL]: ready() } }));
+  const result = await ensureCheckout('devbox', 'ehr');
+  assert.equal(result.cloned, false);
+  assert.equal(decided(), true);
+  assert.deepEqual(checkoutStatus('devbox', 'ehr').skipped, { take: 'present', install: null });
+  // Lost afterwards: it may be cloned again.
+  box.dirs.delete(FINAL);
+  assert.equal((await ensureCheckout('devbox', 'ehr')).cloned, true);
+  assert.equal(checkoutStatus('devbox', 'ehr').skipped.take, null);
+
+  setMachineAuthorised('ehr', 'devbox', false);
+  await ensureCheckout('devbox', 'ehr');   // an existing checkout keeps working
+  assert.equal(decided(), false);
+
+  setMachineAuthorised('ehr', 'devbox', null);
+  useBox(fakeBox({ dirs: { [FINAL]: ready({ origin: 'git@github.com:o/other.git' }) } }));
+  await assert.rejects(ensureCheckout('devbox', 'ehr'), { code: 'wrong_origin' });
+  assert.equal(decided(), null);
+});
+
+test('checkoutShape tells what is there without fetching', async () => {
+  const shape = async (given) => {
+    const box = useBox(fakeBox(given));
+    const found = await checkoutShape(box, { repo: 'o/ehr', repoPath: FINAL });
+    assert.equal(box.calls.some((c) => c.includes('fetch')), false);
+    return found;
+  };
+  assert.equal(await shape({}), 'missing');
+  assert.equal(await shape({ files: [FINAL] }), 'incomplete');
+  assert.equal(await shape({ dirs: { [FINAL]: ready() } }), 'ready');
+  assert.equal(await shape({ dirs: { [FINAL]: ready({ origin: 'git@github.com:o/other.git' }) } }), 'wrong_origin');
+  assert.equal(await shape({ dirs: { [FINAL]: ready({ origin: null }) } }), 'wrong_origin');
+});
+
+test('assertAuthorised names the pair, and lets the board\'s own machine through', (t) => {
+  const registered = listProjects();
+  t.after(() => saveProjects(registered));
+  useBox(fakeBox());
+  assert.doesNotThrow(() => assertAuthorised('devbox', 'ehr'));
+  setMachineAuthorised('ehr', 'devbox', null);
+  assert.throws(() => assertAuthorised('devbox', 'ehr'), { code: 'not_authorised', status: 403, machine: 'devbox', project: 'ehr' });
+  assert.doesNotThrow(() => assertAuthorised('local', 'ehr'));
 });

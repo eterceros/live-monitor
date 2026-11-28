@@ -1,6 +1,8 @@
 import { machines, machineFor, ensureHome } from './machine.js';
 import { projectOf } from './projects.js';
-import { ensureCheckout, checkoutStatus, checkoutsBusy, checkoutHooks, projectRepo, resetCheckouts } from './checkout.js';
+import {
+  ensureCheckout, checkoutStatus, checkoutsBusy, checkoutHooks, projectRepo, resetCheckouts, assertArrivalAllowed,
+} from './checkout.js';
 
 /**
  * «Prepare»: puts a registered project on a runner so tasks of that project can
@@ -19,15 +21,18 @@ import { ensureCheckout, checkoutStatus, checkoutsBusy, checkoutHooks, projectRe
  * command is one of a few fixed strings picked by which lockfile the checkout
  * has, and the arguments go through `exec`, never through a shell string.
  *
- * Safe to repeat on a runner: an existing checkout is checked and fetched, not
- * cloned again, so after a board restart cuts a run off the next run finishes
- * it. Not so for a local install cut off once `node_modules` is there: the next
- * run is refused (see below) until that folder is removed.
+ * Safe to repeat: what already exists is never repeated. An existing checkout is
+ * checked and fetched, not cloned again, and where there is a `node_modules` no
+ * installer runs, on any machine, so an install the person made is never
+ * touched. The one exception is a run that failed there: pnpm runs again in
+ * place, while npm (whose `npm ci` removes the folder) fails with
+ * `partial_install`. How a run ended is forgotten by a board restart, so an
+ * install a restart cut off counts as present.
+ *
+ * Cloning onto a runner needs the owner's permission (`checkout.js`).
  *
  * On the board's own machine there is nothing to clone and no worktree root to
- * make: it only installs the dependencies of the project's checkout, and only
- * where there is no `node_modules` yet, so an install the person made is never
- * touched.
+ * make: it only installs the dependencies of the project's checkout.
  */
 
 /** Refusal with the HTTP status it deserves, and a `code` where a caller has to tell it apart. */
@@ -87,17 +92,12 @@ export function prepareStatus(machineName, projectId) {
   return checkoutStatus(machineName, projectId);
 }
 
-function nodeModulesExists(machine) {
-  const dir = machine.path.join(machine.repoPath, 'node_modules');
-  return new PrepareError(
-    `${dir} already exists on ${machine.name}: dependencies are only installed where there is no node_modules. `
-    + 'It was left untouched.',
-    409,
-    'node_modules_exists',
-  );
-}
-
 const hasNodeModules = (machine) => machine.fs.exists(machine.path.join(machine.repoPath, 'node_modules'));
+
+/** `npm`, `pnpm`, or null when the checkout has no lockfile. */
+export async function installerLabel(machine) {
+  return (await installerOf(machine))?.label ?? null;
+}
 
 /** True when this checkout has something to install and no `node_modules` yet. */
 export async function dependenciesMissing(machine) {
@@ -115,8 +115,9 @@ const inFlight = (machineName, projectId) => checkoutsBusy().some((j) => j.machi
  * @param {object} [options.stillWanted] see `ensureCheckout`; only background cloning passes it.
  * @returns {Promise<object>} the state right after starting; the run goes on in the background.
  * @throws {PrepareError} unknown machine or project, board updating; on a runner, no GitHub repo
- *   or no known path yet; on the board's machine, no checkout (`repo_path_missing`) or a
- *   `node_modules` already there (`node_modules_exists`).
+ *   or no known path yet; on the board's machine, no checkout (`repo_path_missing`).
+ * @throws {import('./checkout.js').CheckoutError} `not_authorised` (403): a runner with no
+ *   checkout and no permission to get one.
  */
 export async function startPrepare(machineName, projectId, { stillWanted } = {}) {
   const base = machines()[machineName];
@@ -137,13 +138,10 @@ export async function startPrepare(machineName, projectId, { stillWanted } = {})
     throw new PrepareError(e.message);
   }
 
-  // A run in flight is joined as it is: its own install is what creates `node_modules`.
-  if (local && !inFlight(machineName, projectId)) {
-    if (!await machine.fs.exists(machine.repoPath)) {
-      throw new PrepareError(`There is no checkout at ${machine.repoPath} on ${machineName}`, 400, 'repo_path_missing');
-    }
-    if (await hasNodeModules(machine) && !inFlight(machineName, projectId)) throw nodeModulesExists(machine);
+  if (local && !inFlight(machineName, projectId) && !await machine.fs.exists(machine.repoPath)) {
+    throw new PrepareError(`There is no checkout at ${machine.repoPath} on ${machineName}`, 400, 'repo_path_missing');
   }
+  if (!local) await assertArrivalAllowed(machine, projectId);
 
   if (!inFlight(machineName, projectId) && checkoutHooks.holdsNewWork()) {
     throw new PrepareError('The board is updating: retry when the update has finished', 409, 'upgrading');
@@ -156,23 +154,40 @@ export async function startPrepare(machineName, projectId, { stillWanted } = {})
 }
 
 /** What Prepare does once the checkout is ready, in its turn on the machine's queue. */
-async function install(machine, { push, setStep }) {
+async function install(machine, { push, setStep, started, lastOutcome }) {
   const { repoPath, worktreeRoot } = machine;
   const local = machine.kind === 'local';
 
-  // 1. Where the task worktrees will go (the board's machine needs nothing here).
+  // 1. Dependencies already there are never installed over: decided first.
+  const installer = await installerOf(machine);
+  const retrying = lastOutcome === 'failed';
+  const there = await hasNodeModules(machine);
+  if (there && retrying && installer?.label === 'npm') {
+    throw new PrepareError(
+      `The last install in ${repoPath} on ${machine.name} failed and left a node_modules, which npm would delete: `
+      + `remove ${machine.path.join(repoPath, 'node_modules')} by hand, then retry`,
+      409,
+      'partial_install',
+    );
+  }
+
+  // 2. Where the task worktrees will go (the board's machine needs nothing here).
   if (!local) {
     setStep('worktrees');
     await machine.fs.mkdir(worktreeRoot);
     push(`worktrees go in ${worktreeRoot}`);
   }
 
-  // 2. Dependencies.
+  // 3. Dependencies.
   setStep('install');
-  const installer = await installerOf(machine);
+  const present = () => {
+    push(`node_modules is already there on ${machine.name}: nothing is installed`);
+    return 'present';
+  };
+  if (there && (!retrying || !installer)) return present();
   if (!installer) {
     push('no pnpm-lock.yaml or package-lock.json: nothing to install');
-    return;
+    return 'nothing';
   }
   if (installer.needs && !(await machine.exec('where', [installer.needs], { timeoutMs: checkoutHooks.probeTimeoutMs })).ok) {
     throw new PrepareError(
@@ -181,14 +196,16 @@ async function install(machine, { push, setStep }) {
       'installer_missing',
     );
   }
-  // Looked at again, in this job's turn: it may have appeared since the request.
-  if (local && await hasNodeModules(machine)) throw nodeModulesExists(machine);
+  // Looked at again, right before the installer: it may have appeared meanwhile.
+  if (!retrying && await hasNodeModules(machine)) return present();
   push(`installing with ${installer.label}`);
+  started();
   const r = await machine.shell(installer.command, { cwd: repoPath, onLine: push, timeoutMs: prepareHooks.installTimeoutMs });
   if (!r?.ok) {
     const tail = String(r?.stderr || r?.stdout || '').trim().split('\n').slice(-3).join(' | ');
     throw new Error(`${installer.label} install failed (exit ${r?.code ?? '?'}): ${tail}`);
   }
+  return undefined;
 }
 
 /** For tests: forget every run. */

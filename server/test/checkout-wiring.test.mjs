@@ -16,7 +16,10 @@ import { keyOf } from '../src/keys.js';
 process.env.HFSMON_NO_AUTOSTART = '1';
 
 const who = { assignee: 'a', reviewer: 'r' };
-const entry = (id) => ({ id, name: id, ...who, repo: `o/${id}`, repoPath: `/board/${id}`, worktreeRoot: `/board/${id}-wt` });
+const entry = (id) => ({
+  id, name: id, ...who, repo: `o/${id}`, repoPath: `/board/${id}`, worktreeRoot: `/board/${id}-wt`,
+  machines: { devbox: { authorised: true } },
+});
 saveProjects([entry('hfs'), entry('ehr')]);
 
 const REPO = '/home/zoe/src/ehr';

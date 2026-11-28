@@ -1,4 +1,4 @@
-import React, { useContext } from 'react';
+import React, { useContext, useState } from 'react';
 import { api } from '../../api.js';
 import Icon from '../Icon.jsx';
 import Markdown from '../Markdown.jsx';
@@ -9,7 +9,9 @@ import LiveDot from '../ui/LiveDot.jsx';
 import { laneSummary } from '../PlanReview.jsx';
 import { useDialog } from '../../useDialog.jsx';
 import { useStrings } from '../../i18n/useStrings.js';
-import { plural } from '../../i18n/index.js';
+import { fill, plural } from '../../i18n/index.js';
+import { useProjectMachines } from '../InstallDepsDialog.jsx';
+import { blockedAction, blockedReason } from '../../projectMachines.js';
 import { isPublishQuestion, publishTarget, PUBLISH_COPY } from '../../publishQuestion.js';
 
 // Bubbles of the chat thread (redesign C): you in a `--surface-3` bubble, Claude
@@ -17,7 +19,7 @@ import { isPublishQuestion, publishTarget, PUBLISH_COPY } from '../../publishQue
 // cards that turn amber while they wait for you. Cyan is for what is live only.
 
 /** The icon of how a message typed mid-turn reached the model; its words are `t.chat.bubbles.delivery`. */
-const DELIVERY_ICON = { pending: 'hourglass', inline: 'forward', next: 'skip' };
+const DELIVERY_ICON = { pending: 'hourglass', inline: 'forward', next: 'skip', discarded: 'ban' };
 
 /** The states of a plan in the thread; a task plan adds `planning` and `failed`, since the board plans it before it is ever pending. */
 const PLAN_STATES = ['pending', 'approved', 'revise', 'expired'];
@@ -198,6 +200,70 @@ export function ThinkingBubble({ task, chat, pending, onAnswer }) {
           <button type="button" className="btn btn-danger btn-sm cb-stop" onClick={() => api.stopChat(task, chat.id).catch(say)}><Icon name="stop" /> {t.chat.bubbles.stop}</button>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A project chat whose turn did not start because its runner may not take the
+ * project (`chat.blocked`). «Authorise…» opens the machines table; the waiting
+ * message goes on by itself only for the chat it was confirmed from, so any
+ * other chat blocked on the same pair finds «Authorised: continue» here. A
+ * continuation that failed for another reason says why and offers «Retry».
+ * «Discard» drops the waiting message.
+ */
+export function BlockedBubble({ blocked, messages, onAuthorise }) {
+  const t = useStrings();
+  const { notice } = useDialog();
+  const { rows } = useProjectMachines(blocked.project);
+  const [sending, setSending] = useState(false);
+  const { machine } = blocked;
+  const action = blockedAction(rows, blocked);
+  let said = fill(action === 'authorise' ? t.chat.panel.blockedText : t.chat.panel.blockedReady, { machine });
+  if (blocked.code !== 'not_authorised') said = fill(t.chat.panel.blockedFailed, { error: blockedReason(blocked, messages) });
+  const ref = { key: blocked.key, chatId: blocked.chatId };
+
+  const act = async (request) => {
+    setSending(true);
+    try {
+      await request(ref);
+    } catch (e) {
+      // A continuation the server accepts and then refuses comes back as a new `chat.blocked`.
+      const code = e.data?.code;
+      // `not_blocked`: already resolved elsewhere, and the chat's next state takes this card away.
+      if (code === 'busy') notice(fill(t.chat.panel.blockedBusy, { reason: e.message }));
+      else if (code !== 'not_blocked') notice(e.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="cb-msg">
+      <Who name={t.chat.bubbles.board} ts={blocked.at} />
+      <BoardCard tone="wait" className="cb-blocked">
+        <div className="cb-head" role="status">
+          <Icon name="key" />
+          <span className="cb-title">{said}</span>
+        </div>
+        <div className="cb-blocked-actions">
+          {action !== 'authorise' ? (
+            <button type="button" className="btn btn-amber btn-sm" disabled={sending} onClick={() => act(api.resumeBlockedChat)}>
+              {action === 'retry' ? t.common.retry : t.chat.panel.blockedContinue}
+            </button>
+          ) : (
+            <button
+              type="button" className="btn btn-amber btn-sm" disabled={sending || !onAuthorise}
+              onClick={() => onAuthorise(blocked.project, machine, () => act(api.resumeBlockedChat))}
+            >
+              {t.common.authorise}
+            </button>
+          )}
+          <button type="button" className="btn btn-sm" disabled={sending} onClick={() => act(api.discardBlockedChat)}>
+            {t.chat.panel.blockedDiscard}
+          </button>
+        </div>
+      </BoardCard>
     </div>
   );
 }

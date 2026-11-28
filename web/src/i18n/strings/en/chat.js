@@ -5,6 +5,13 @@ export default {
   asker: { board: 'The board asks', claude: 'Claude asks' },
 
   panel: {
+    blockedText: '{machine} is not allowed to take this project. Your message waits here and has not been sent.',
+    blockedReady: '{machine} is allowed now. Your message is still waiting here.',
+    blockedFailed: 'The waiting message could not be sent: {error}',
+    blockedBusy: 'The message is still waiting and has not been sent: {reason}',
+    blockedContinue: 'Authorised: continue',
+    blockedDiscard: 'Discard',
+    placeholderBlocked: 'A message is waiting: what you type is queued',
     modelSwitch: {
       title: 'Switch model',
       text: 'Switching model rereads the whole conversation without the cache. Continue?',
@@ -137,6 +144,7 @@ export default {
       pending: 'it will reach it at its next step',
       inline: 'delivered mid-turn',
       next: 'sent when the turn ended',
+      discarded: 'discarded: it was not sent',
     },
     qStatus: {
       pending: 'waiting for your answer',

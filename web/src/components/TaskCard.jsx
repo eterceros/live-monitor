@@ -157,7 +157,7 @@ export default function TaskCard({
   machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
-  quota = null, quotaNow = null, onRenewLogin = null, onOpenSettings = null,
+  quota = null, quotaNow = null, onRenewLogin = null, onOpenSettings = null, onAuthorise = null,
 }) {
   const strs = useStrings();
   const t = strs.board.card;
@@ -653,6 +653,13 @@ export default function TaskCard({
       )}
       {task.errorCode === 'auth_failed' && task.state === 'error' && !rerunning && (
         <LoginCard machine={task.errorInfo?.machine ?? task.machine} onRenew={onRenewLogin} />
+      )}
+      {/* The runner may not take the project yet. Not only a failed run says so: creating the worktree does too. */}
+      {task.errorCode === 'not_authorised' && !busy && !rerunning && onAuthorise && (
+        <button type="button" className="btn btn-warn btn-sm tc-recover" onClick={() => onAuthorise(task)}
+          aria-label={`${strs.common.authorise} ${task.errorInfo?.machine ?? machine}`}>
+          <Icon name="key" /> {strs.common.authorise}
+        </button>
       )}
       {rich && rerunning && (
         <p className="tc-line tc-line-muted"><Icon name="hourglass" /> {task.phase === 'pr' ? t.openingPr : t.working}</p>

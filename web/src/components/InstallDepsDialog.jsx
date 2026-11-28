@@ -3,7 +3,8 @@ import Dialog from './Dialog.jsx';
 import { useStrings } from '../i18n/useStrings.js';
 import { api } from '../api.js';
 import { fill } from '../i18n/index.js';
-import { isBusy, hostsProject, canRunAgain, restingNote } from '../projectMachines.js';
+import MachinesTable, { explainMachineError } from './MachinesTable.jsx';
+import { isBusy, hostsProject, initialDraft, changesOf, isAllowed } from '../projectMachines.js';
 
 /**
  * The per-machine rows of one project (`GET /api/projects/:p/machines`), kept
@@ -39,7 +40,7 @@ export function useProjectMachines(project, enabled = true) {
     const onCheckout = (event) => {
       const msg = event.detail;
       if (msg?.project !== project) return;
-      const job = { status: msg.status, step: msg.step, error: msg.error, code: msg.code };
+      const job = { status: msg.status, step: msg.step, error: msg.error, code: msg.code, skipped: msg.skipped };
       const listed = known.current.some((row) => row.machine === msg.machine);
       setRows((list) => list && list.map((row) => (row.machine === msg.machine ? { ...row, job } : row)));
       // A read still in flight may predate this message, so it is asked again.
@@ -47,11 +48,14 @@ export function useProjectMachines(project, enabled = true) {
     };
     window.addEventListener('board-checkout', onCheckout);
     window.addEventListener('board-connected', reload);
+    // A permission confirmed in the dialog changes rows without any job starting.
+    window.addEventListener('board-authorised', reload);
     reload();
     return () => {
       latest.current += 1;
       window.removeEventListener('board-checkout', onCheckout);
       window.removeEventListener('board-connected', reload);
+      window.removeEventListener('board-authorised', reload);
     };
   }, [project, enabled, reload]);
 
@@ -59,127 +63,104 @@ export function useProjectMachines(project, enabled = true) {
 }
 
 /**
- * Whether to install the project's dependencies, asked per machine. The saved
- * answer is what each row opens on; only the answers changed here are applied.
- * An install prepares the main checkout and nothing else.
+ * Which machines may take the project and where its dependencies are installed.
+ * The same window after an import, from «Manage projects» and where a use was
+ * blocked for lack of permission; nothing happens until Confirm, which sends
+ * only what was changed here (and the ticked «take» of the blocked runner).
  *
  * @param {object} props
  * @param {string} props.project project id
  * @param {string} props.name how the project is called on screen
+ * @param {string|null} [props.focusMachine] the blocked runner: shown first, with «take» ticked
  * @param {() => void} props.onClose
+ * @param {(response: object) => void} [props.onApplied] what waited for this confirmation
  */
-export default function InstallDepsDialog({ project, name, onClose }) {
+export default function InstallDepsDialog({ project, name, focusMachine = null, onClose, onApplied }) {
   const t = useStrings();
   const d = t.dialogs.installDeps;
   const { rows, error, reload } = useProjectMachines(project);
-  const [draft, setDraft] = useState({});
-  const [failures, setFailures] = useState({});
+  const [draft, setDraft] = useState(() => initialDraft(focusMachine));
+  // The preselection is sent once: after it is confirmed it is a saved answer.
+  const [preselected, setPreselected] = useState(focusMachine);
+  const [results, setResults] = useState(null);
+  const [failure, setFailure] = useState(null);
   const [saving, setSaving] = useState(false);
 
   const shown = (rows ?? []).filter(hostsProject);
-  const changes = Object.entries(draft);
+  const changes = changesOf(shown, draft, preselected);
+  const changed = Object.keys(changes).length > 0;
+  // Someone else may have allowed the blocked runner meanwhile: confirming still lets what waits go on.
+  const alreadyAllowed = Boolean(onApplied) && !results && isAllowed(shown.find((row) => row.machine === focusMachine));
 
-  const explain = (code, message) => {
-    if (code === 'upgrading') return d.deferred;
-    if (code === 'node_modules_exists') return d.nodeModules;
-    return fill(d.failed, { message });
-  };
-
-  // A saved «yes» cannot be picked again, so running it once more has its own button.
-  const runAgain = async (machine) => {
+  const send = async (body) => {
     setSaving(true);
-    setFailures((now) => ({ ...now, [machine]: null }));
+    setFailure(null);
     try {
-      await api.prepareProject(project, machine);
+      const response = await api.applyMachines(project, body);
+      const answered = response?.results ?? {};
+      const refused = (machine) => answered[machine]?.outcome === 'refused';
+      // A refused machine keeps what was asked, so it can be confirmed again.
+      setDraft((now) => Object.fromEntries(Object.entries(now).filter(([m]) => !(m in body) || refused(m))));
+      if (preselected in body && !refused(preselected)) setPreselected(null);
+      setResults(answered);
+      window.dispatchEvent(new CustomEvent('board-authorised', { detail: { project } }));
+      onApplied?.(response);
     } catch (e) {
-      setFailures((now) => ({ ...now, [machine]: explain(e.data?.code, e.message) }));
+      setFailure(explainMachineError(d, e.data?.code, e.message));
+      await reload();
     }
-    await reload();
     setSaving(false);
   };
 
-  const apply = async () => {
-    setSaving(true);
-    setFailures({});
-    const failed = {};
-    const left = {};
-    // One machine's refusal must not keep the others from getting their answer.
-    await Promise.all(changes.map(async ([machine, choice]) => {
-      try {
-        await api.setMachineOptions(project, machine, { install: choice });
-        if (choice === 'yes') await api.prepareProject(project, machine);
-      } catch (e) {
-        failed[machine] = explain(e.data?.code, e.message);
-        left[machine] = choice;
-      }
-    }));
-    await reload();
-    setFailures(failed);
-    setDraft(left);
-    setSaving(false);
+  const confirm = () => {
+    if (changed) { send(changes); return; }
+    onApplied?.({ results: {}, machines: shown });
+    onClose();
   };
 
-  const status = (row) => {
-    const job = row.job;
-    if (isBusy(job)) return d.step[job.step] ?? d.working;
-    if (job?.status === 'failed') return explain(job.code, job.error);
-    return null;
-  };
+  const resultText = (r) => (r.outcome === 'refused' ? explainMachineError(d, r.code, r.error) : d.outcome[r.outcome] ?? r.outcome);
+  // «Started» stops being news once that machine's job is over: its row then says how it ended.
+  const answers = Object.entries(results ?? {})
+    .filter(([machine, r]) => r.outcome !== 'started' || isBusy(shown.find((row) => row.machine === machine)?.job));
 
   return (
     <Dialog
-      title={fill(d.title, { project: name })} icon="folder-git" className="pm-install-deps"
+      title={fill(d.title, { project: name })} icon="folder-git" wide className="pm-install-deps"
       onDismiss={onClose}
       footer={(
         <>
+          <span className="modal-caption pm-note">{d.neverDeletes}</span>
           <span className="modal-spacer" />
           <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button>
-          <button type="button" className="btn btn-primary btn-md" disabled={saving || changes.length === 0} onClick={apply}>
-            {saving ? d.saving : t.common.save}
+          <button type="button" className="btn btn-primary btn-md" disabled={saving || !(changed || alreadyAllowed)} onClick={confirm}>
+            {saving ? d.saving : d.confirm}
           </button>
         </>
       )}
     >
       <p>{d.intro}</p>
+      {focusMachine && <p className="modal-text">{fill(d.focusHint, { machine: focusMachine })}</p>}
       <p className="modal-caption">{d.scope}</p>
       {error && <p className="pm-account-note" aria-live="polite">{fill(d.loadFailed, { message: error })}</p>}
       {!rows && !error && <p><span className="spinner" /> {t.common.loading}</p>}
-      {shown.map((row) => {
-        const local = row.kind === 'local';
-        const busy = isBusy(row.job);
-        const refused = local && !!row.nodeModules;
-        const choice = draft[row.machine] ?? row.install ?? null;
-        const failed = row.job?.status === 'failed';
-        const retryable = canRunAgain(row, draft[row.machine]);
-        const resting = restingNote(row);
-        const label = local ? fill(d.boardMachine, { machine: row.machine }) : row.machine;
-        const option = (value, text, disabled) => (
-          <label>
-            <input
-              type="radio" name={`install-deps-${project}-${row.machine}`} value={value}
-              checked={choice === value} disabled={saving || disabled}
-              onChange={() => setDraft((now) => ({ ...now, [row.machine]: value }))}
-            />{' '}{text}
-          </label>
-        );
-        const note = failures[row.machine] ?? status(row);
-        return (
-          <fieldset key={row.machine}>
-            <legend>{label}</legend>
-            {option('yes', d.yes, refused || busy)}{' '}
-            {option('no', d.no, false)}
-            {resting && <p className="modal-caption" aria-live="polite">{d[resting]}</p>}
-            {note && <p className="modal-caption" aria-live="polite">{busy && <span className="spinner" />} {note}</p>}
-            {retryable && (
-              <button type="button" className="btn btn-sm" disabled={saving}
-                aria-label={`${failed ? t.common.retry : d.installNow}: ${label}`}
-                onClick={() => runAgain(row.machine)}>
-                {failed ? t.common.retry : d.installNow}
-              </button>
-            )}
-          </fieldset>
-        );
-      })}
+      {shown.length > 0 && (
+        <MachinesTable
+          rows={shown} draft={draft} onDraft={setDraft} focusMachine={focusMachine} disabled={saving}
+          onRerun={(machine, body) => send({ [machine]: body })}
+        />
+      )}
+      <div role="status">
+        {failure && <p className="pm-account-note">{failure}</p>}
+        {answers.length > 0 && (
+          <ul className="pm-mt-results">
+            {answers.map(([machine, r]) => (
+              <li key={machine} className={r.outcome === 'refused' ? 'pm-mt-refused' : undefined}>
+                <b>{machine}</b>: {resultText(r)}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </Dialog>
   );
 }

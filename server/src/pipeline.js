@@ -1339,6 +1339,10 @@ export async function ensureWorktree(issue) {
     if (e instanceof RepoStateError) {
       task.errorCode = e.code;
       task.errorInfo = e.info ?? null;
+    } else if (e?.code === 'not_authorised') {
+      // The project may not be put on this runner yet: the card offers to authorise it.
+      task.errorCode = e.code;
+      task.errorInfo = { machine: e.machine ?? task.machine, project: e.project ?? task.project };
     }
     throw e;
   } finally {
@@ -7305,6 +7309,8 @@ export async function continueChatPlan(issue, chatId) {
   if (!chat?.plan) throw new Error('That chat has no plan to continue');
   assertNotMoving(task);
   if (chat.plan.status === 'running') throw new Error('The plan is already running');
+  // Its closing turn would not start behind a waiting message, and be lost.
+  if (chat.blocked) throw new Error('A message is waiting for authorisation in this chat; continue or discard it first');
   const live = liveOf(task, chat);
   chat.busy = true;
   chat.activity = 'resuming the plan…';
@@ -7790,11 +7796,15 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
   // turn, which is where the conversation picks up.
   const planRunning = ['running', 'asking'].includes(chat.plan?.status);
   const lk = liveKey(ownerKeyOf(task), chat.id);
-  if (planRunning || starting.has(lk) || (chat.busy && liveChats.get(lk)?.session.alive)) {
+  // A blocked chat (a project not authorised on its runner) holds a message
+  // back: what is typed meanwhile waits behind it, and no turn starts.
+  if (chat.blocked || planRunning || starting.has(lk) || (chat.busy && liveChats.get(lk)?.session.alive)) {
     // Not a command: as a note it would reach the model as plain text, glued
     // to whatever else was waiting.
     if (command) {
-      store.addChat(task, chat.id, 'assistant', '⚠️ Commands cannot run while the chat is working; stop it or wait.');
+      store.addChat(task, chat.id, 'assistant', chat.blocked
+        ? '⚠️ Commands cannot run while a message is waiting for authorisation; continue or discard it first.'
+        : '⚠️ Commands cannot run while the chat is working; stop it or wait.');
       return;
     }
     leaveNote(chat, text, message.id, attachments, { voice });
@@ -7890,16 +7900,106 @@ export async function chatCommands(issue, chatId) {
   return { commands: mergeCommandList(live.commands, { terminal: live.terminalCommands ?? [] }), complete: true };
 }
 
+// ---------------------------------------------------------------------------
+// A project chat blocked because its project may not arrive on its runner yet,
+// or because continuing it failed.
+// The turn that hit it is kept in `chat.blocked` (saved with the chat, so it
+// survives a restart) until the person continues or discards it.
+
+/**
+ * Parks the turn that could not run. `parked` is what a previous parking held,
+ * when this was a continuation that failed again (for any reason): the message
+ * is kept the same. The bubble carries `block` for the panel. `code` says why
+ * this try did not run: `not_authorised`, the checkout step's own (`clone_failed`,
+ * `no_access`…), or `turn_failed` for an error without one. Whatever it is, the
+ * message waits to be continued or discarded. `error` is that failure's text,
+ * for the card (`shortFailure`).
+ */
+function parkChat(task, chat, { error, parked = null, turn, said }) {
+  const refused = error?.code === 'not_authorised';
+  const machine = (refused && error.machine) || parked?.machine || task.machine;
+  const project = (refused && error.project) || parked?.project || task.project;
+  const code = typeof error?.code === 'string' && error.code ? error.code : 'turn_failed';
+  const at = new Date().toISOString();
+  chat.blocked = { code, error: shortFailure(error), machine, project, key: ownerKeyOf(task), chatId: chat.id, at, ...turn };
+  store.pushChat(task, chat, {
+    role: 'assistant',
+    text: `${said}\n\nThe message was not sent; it is waiting to be continued or discarded.`,
+    ts: at,
+    block: { code, machine, project },
+  });
+}
+
+/** A failure as the board shows it: one line, no URL credentials, 300 characters at most. */
+function shortFailure(e) {
+  const line = redactUrls(reasonOf(e)).replace(/\s+/g, ' ').trim();
+  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
+}
+
+const blockedError = (status, code, message) => Object.assign(new Error(message), { status, code });
+
+/** The owner and chat of a blocked turn, or a `not_blocked` throw. */
+function blockedChatOf({ key, chatId } = {}) {
+  const task = typeof key === 'string' && chatId ? chatOwnerOf(key) : null;
+  const chat = task ? chatById(task, chatId) : null;
+  if (!chat) throw blockedError(404, 'not_blocked', 'That chat does not exist');
+  if (!chat.blocked) throw blockedError(409, 'not_blocked', 'That chat has no message waiting');
+  return { task, chat };
+}
+
+/**
+ * Sends the message a blocked chat holds, without adding it to the chat again.
+ * The permission is not asked here: only arrival is gated, so a checkout already
+ * on the runner is used whatever was decided. The checkout step decides, and a
+ * refusal parks the message again.
+ * No `await` between reading `chat.blocked` and clearing it, so a second call
+ * cannot send it twice.
+ */
+export function resumeBlockedChat({ key, chatId } = {}) {
+  const { task, chat } = blockedChatOf({ key, chatId });
+  const parked = chat.blocked;
+  const busy = (why) => blockedError(409, 'busy', why);
+  if (chat.closedAt) throw busy('That chat is closed: reopen it first');
+  if (chat.busy || starting.has(liveKey(ownerKeyOf(task), chat.id)) || ['running', 'asking'].includes(chat.plan?.status)) {
+    throw busy('That chat is working; stop it or wait');
+  }
+  const moving = movingReason(task);
+  if (moving) throw busy(moving);
+  // Refused rather than tried: the message stays where it is.
+  if (upgradeRunning()) throw busy('The board is updating: continue when it is back');
+  if (quotaHoldsNewWork()) throw busy(`Quota exhausted: the account comes back ${describeResume(quotaHold())}; continue then`);
+  chat.blocked = null;
+  // Sets `busy` and registers in `starting` before its first `await`.
+  runTurn(task, chat, parked.text, parked.attachments ?? [], { voice: parked.voice, command: parked.command, resume: parked });
+  store.touch(task);
+  return { resumed: true };
+}
+
+/** Drops the message a blocked chat holds, and what was typed behind it: none of it is ever sent. */
+export function discardBlockedChat({ key, chatId } = {}) {
+  const { task, chat } = blockedChatOf({ key, chatId });
+  chat.blocked = null;
+  const notes = drainNotes(chat);
+  for (const note of notes) markDelivery(task, chat, note.messageId, 'discarded');
+  store.addChat(task, chat.id, 'assistant', notes.length
+    ? '🗑 Discarded: the waiting message and what was typed after it were not sent.'
+    : '🗑 Discarded: the waiting message was not sent.');
+  store.touch(task);
+  return { discarded: true };
+}
+
 /**
  * Notes that found no opening — the turn ended, or the process went away —
  * ride at the front of the next prompt. `text` may be empty: then the notes
- * are the whole prompt.
+ * are the whole prompt. With `textFirst`, `text` was written before them (a
+ * blocked message being continued) and leads.
  */
-function withNotes(task, chat, text, attachments, voice = false) {
+function withNotes(task, chat, text, attachments, voice = false, { textFirst = false } = {}) {
   const notes = drainNotes(chat);
   for (const note of notes) markDelivery(task, chat, note.messageId, 'next');
+  const typed = notes.map((n) => n.text);
   return {
-    text: [...notes.map((n) => n.text), text].filter(Boolean).join('\n\n'),
+    text: (textFirst ? [text, ...typed] : [...typed, text]).filter(Boolean).join('\n\n'),
     attachments: [...notes.flatMap((n) => n.attachments ?? []), ...attachments],
     // A note typed in voice mode makes the turn that carries it a voice turn.
     voice: voice === true || notes.some((n) => n.voice === true),
@@ -7917,6 +8017,9 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
   // the end of the previous turn, do too — and the move's own handoff step
   // closes live sessions. The notes stay for the first turn after arriving.
   if (movingReason(task)) return;
+  // While a message waits for authorisation nothing else starts: the notes
+  // stay behind it.
+  if (chat.blocked) return;
   if (!text && !(chat.notes ?? []).length) return;
   // A slash command (`{ name, args }`, from `sendChat`): sent alone, see below.
   const command = opts.command ?? null;
@@ -7937,11 +8040,21 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
     startToken.stopped = true;
     doneStarting();
     startToken.giveBack?.();
+    // Only called before the send: a message being continued goes back to
+    // waiting, as it was. A new one is the person's to send again.
+    if (opts.resume) chat.blocked = opts.resume;
     endSpan(task, turnSpan, { outcome: 'interrupted' });
   };
   let turnOutcome = 'ok';
   let turnStats = null;
   let turnCounts = null;
+  // The turn as asked, before the notes go into it: what is kept if it is parked.
+  const asked = {
+    text,
+    attachments,
+    voice: opts.voice === true,
+    command: command ? { name: command.name, args: command.args } : null,
+  };
   // A project chat builds its own worktree on demand, and that has to happen
   // before anything reads `worktreePath`: `liveOf` hands it to the session as
   // its `cwd`, and the plans directory hangs off it.
@@ -7953,11 +8066,19 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
         store.addLog(task, 'chat', `⚠️ the preparation of the stopped turn of «${chat.title}» failed (${reasonOf(e)})`);
         return;
       }
-      store.addChat(task, chat.id, 'assistant', `⚠️ Could not prepare the project worktree: ${e.message}`);
       chat.busy = false;
       chat.activity = null;
       endSpan(task, turnSpan, { outcome: 'error' });
       doneStarting();
+      const said = `⚠️ Could not prepare the project worktree: ${e.message}`;
+      // Not authorised on this runner, or a continuation that failed again:
+      // the message is kept, and nothing retries by itself.
+      if (e.code === 'not_authorised' || opts.resume) {
+        parkChat(task, chat, { error: e, parked: opts.resume, turn: asked, said });
+        store.touch(task);
+        return;
+      }
+      store.addChat(task, chat.id, 'assistant', said);
       store.touch(task);
       // What was typed while this was starting is not lost: it gets one more
       // try as its own turn, and if that fails too it rides the next prompt.
@@ -7983,7 +8104,9 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
   } catch (e) {
     if (startToken.stopped) return;
     if (live) live.ownTurn = false;
-    store.addChat(task, chat.id, 'assistant', `⚠️ Could not open the session: ${e.message}`);
+    const said = `⚠️ Could not open the session: ${e.message}`;
+    if (opts.resume) parkChat(task, chat, { error: e, parked: opts.resume, turn: asked, said });
+    else store.addChat(task, chat.id, 'assistant', said);
     chat.busy = false;
     chat.activity = null;
     endSpan(task, turnSpan, { outcome: 'error' });
@@ -8037,7 +8160,7 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
     let briefedCommits = [];   // what that briefing lists
     if (!command) {
       const waiting = [...(chat.notes ?? [])];
-      ({ text, attachments, voice: turnVoice } = withNotes(task, chat, text, attachments, turnVoice));
+      ({ text, attachments, voice: turnVoice } = withNotes(task, chat, text, attachments, turnVoice, { textFirst: Boolean(opts.resume) }));
       // Stopped from here on, the notes are still unsent: back in line they go.
       startToken.giveBack = () => {
         chat.notes = [...waiting, ...(chat.notes ?? [])];
@@ -8185,9 +8308,15 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
   } catch (e) {
     if (startToken.stopped) return;
     turnOutcome = 'error';
-    store.addChat(task, chat.id, 'assistant', e.attachmentFailed
+    const said = e.attachmentFailed
       ? `⚠️ Could not carry the attachment: ${e.message}`
-      : `⚠️ Could not open the session: ${e.message}`);
+      : `⚠️ Could not open the session: ${e.message}`;
+    // A continuation that never reached the session is parked again, with the
+    // notes it had taken back in line behind it.
+    if (opts.resume && !startToken.sent) {
+      startToken.giveBack?.();
+      parkChat(task, chat, { error: e, parked: opts.resume, turn: asked, said });
+    } else store.addChat(task, chat.id, 'assistant', said);
   } finally {
     // The chat is no longer this turn's: nothing here is its to clean up.
     if (startToken.stopped) return;
@@ -8585,6 +8714,7 @@ export function clearChat(issue, chatId) {
   // First what could start a turn by itself: `session_closed` runs one when notes are waiting.
   chat.notes = [];
   chat.news = [];
+  chat.blocked = null;
   closeLiveSession(ownerKeyOf(task), chat.id);
   chat.sessionId = null;
   chat.forkPending = false;
@@ -8627,7 +8757,8 @@ export async function interruptChat(issue, chatId) {
       && checkoutsBusy().some((j) => j.machine === task.machine && j.project === task.project);
     store.addChat(task, chat.id, 'assistant', '⏹️ Turn stopped by the user before it started: the message was not sent.'
       + (cloning ? ' The checkout of the project goes on in the background.' : '')
-      + ((chat.notes ?? []).length ? ' What was still waiting goes with your next message.' : ''));
+      + (chat.blocked ? ' It is still waiting to be continued or discarded.'
+        : (chat.notes ?? []).length ? ' What was still waiting goes with your next message.' : ''));
     if (!ownWork) {
       chat.busy = false;
       chat.activity = null;

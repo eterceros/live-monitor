@@ -1,16 +1,20 @@
 import { machines, machineFor, ensureHome } from './machine.js';
-import { listProjects, projectOf, machineOptionsOf } from './projects.js';
+import {
+  listProjects, projectOf, baseBranchOf, machineOptionsOf, setMachineAuthorised, setInstallChoice,
+} from './projects.js';
 import { config, configEvents } from './config.js';
 import { runnerEvents, runnerHealth } from './runner-client.js';
 import {
   ensureCheckout, checkoutStatus, checkoutHooks, backgroundEligible, projectRepo, CheckoutError,
-  checkoutWasReady, forgetCheckout, installOutcome,
+  checkoutWasReady, forgetCheckout, installOutcome, installTried, checkoutShape, adoptCheckout, assertArrivalAllowed,
 } from './checkout.js';
-import { startPrepare, dependenciesMissing } from './prepare.js';
+import { startPrepare, dependenciesMissing, installerLabel } from './prepare.js';
 
 /**
  * Background cloning: gets each project onto every runner that hosts it by
- * convention before a chat or a task needs it there.
+ * convention, and is authorised to have it, before a chat or a task needs it
+ * there. It also records as authorised the correct copies it finds on a runner
+ * the owner never decided about, and applies the owner's choices (the API).
  *
  * This only decides *what* to clone and *when*. The clone itself is
  * `ensureCheckout` (or `startPrepare` where installing dependencies was
@@ -45,7 +49,7 @@ const complain = (what, e) => console.error(`[bgclone] ${what}: ${e.message}`);
 
 /**
  * What is asked again when a job this started reaches its turn: the project may
- * have been removed or moved, the runner excluded, or the install answer changed.
+ * have been removed or moved, its permission removed, or the install answer changed.
  */
 function stillWantedOf(machine, project, repoPath) {
   const rootOf = () => config.machines?.[machine]?.projectsRoot;
@@ -87,6 +91,23 @@ function launch(machine, project, repoPath) {
 }
 
 /**
+ * A correct copy found on a runner counts as permission while the owner has not
+ * decided. Every kind of path counts; nothing is fetched and no job starts.
+ */
+async function adoptWhatIsThere(name, project) {
+  if (machineOptionsOf(project, name).authorised !== null || unfinished(checkoutStatus(name, project))) return;
+  const repo = projectRepo(project);
+  if (!repo) return;
+  let machine;
+  try {
+    machine = machineFor(name, project);
+  } catch {
+    return;   // no path for it there
+  }
+  if (await checkoutShape(machine, { repo, baseBranch: baseBranchOf(project) }) === 'ready') adoptCheckout(name, project);
+}
+
+/**
  * Whether the sweep will itself run again what the board's update put off: an
  * eligible pair that still lacks its clone, or an accepted install. Anything
  * else is only retried by hand.
@@ -115,7 +136,7 @@ function wanted(machine, project, retryFailed) {
 async function installOwed(name, project, machine) {
   if (machineOptionsOf(project, name).install !== 'yes') return false;
   if (checkoutStatus(name, project).code === 'upgrading') return true;
-  if (installOutcome(name, project, machine.repoPath)) return false;
+  if (installTried(name, project, machine.repoPath)) return false;
   return dependenciesMissing(machine);
 }
 
@@ -132,6 +153,7 @@ async function sweepRunner(name, projects, { retryFailed, complete }) {
     await ensureHome(name);
     for (const project of projects) {
       busy ||= unfinished(checkoutStatus(name, project));
+      await adoptWhatIsThere(name, project);
       if (!wanted(name, project, retryFailed)) continue;
       const base = machines()[name];
       const machine = machineFor(name, project);
@@ -278,35 +300,52 @@ async function rowOf(projectId, name) {
   const reachable = local || runnerHealth(name)?.online !== false;
   if (!local && reachable) await ensureHome(name).catch(() => {});
 
+  let machine = null;
+  try { machine = machineFor(name, projectId); } catch { /* no path there */ }
+  const repoPath = machine?.repoPath ?? null;
+
   let present = null;
+  let checkout = null;
   let nodeModules = null;
-  let installed = false;
-  if (reachable) {
+  let installer = null;
+  let noLockfile = null;
+  if (reachable && repoPath) {
     try {
-      const machine = machineFor(name, projectId);
-      installed = installOutcome(name, projectId, machine.repoPath) === 'ran';
-      present = await machine.fs.exists(machine.repoPath);
-      nodeModules = await machine.fs.exists(machine.path.join(machine.repoPath, 'node_modules'));
-    } catch { /* no path there, or it stopped answering: unknown */ }
+      present = await machine.fs.exists(repoPath);
+      nodeModules = await machine.fs.exists(machine.path.join(repoPath, 'node_modules'));
+      const repo = projectRepo(projectId);
+      if (!present) checkout = 'missing';
+      else if (local) checkout = 'ready';
+      else if (repo) checkout = await checkoutShape(machine, { repo, baseBranch: baseBranchOf(projectId) });
+      if (checkout === 'ready') {
+        adoptCheckout(name, projectId);
+        installer = await installerLabel(machine);
+        noLockfile = installer === null;
+      }
+    } catch { /* it stopped answering: what is left stays unknown */ }
   }
 
+  // Read after the adoption above, which both of these depend on.
   const { eligible, reason } = backgroundEligible(name, projectId);
-  const { autoClone, install } = machineOptionsOf(projectId, name);
+  const { authorised, install } = machineOptionsOf(projectId, name);
   const job = checkoutStatus(name, projectId);
   return {
     machine: name,
     kind: local ? 'local' : 'runner',
     eligible,
     reason,
-    autoClone,
+    authorised,
     present,
-    job: { status: job.status, step: job.step, error: job.error, code: job.code ?? null },
+    checkout,
+    repoPath,
+    nodeModules,
+    installer,
+    noLockfile,
+    installOutcome: repoPath ? installOutcome(name, projectId, repoPath) : null,
+    job: { status: job.status, step: job.step, error: job.error, code: job.code ?? null, skipped: job.skipped },
     // Whether what the update put off will run without anyone asking.
     deferred: retriesAfterUpgrade(name, projectId) && !(present && install !== 'yes' && !checkoutWasReady(name, projectId)),
     install,
-    // An install ran to the end there since the board started.
-    installed,
-    nodeModules,
   };
 }
 
@@ -333,11 +372,13 @@ export async function machineRows(projectId) {
 }
 
 /**
- * The retry asked for by hand, which also works on an excluded runner. A path
- * written in the config is still only checked, unless installing was accepted.
+ * The retry asked for by hand, which needs no background cloning to be possible
+ * there. A path written in the config is still only checked, unless installing
+ * was accepted.
  *
  * @returns {Promise<object>} the job's state right after starting.
- * @throws {CheckoutError|import('./prepare.js').PrepareError} with the HTTP `status` it deserves.
+ * @throws {CheckoutError|import('./prepare.js').PrepareError} with the HTTP `status` it deserves;
+ *   `not_authorised` where there is no checkout and no permission to clone one.
  */
 export async function retryClone(machineName, projectId) {
   requireKnown(projectId, machineName);
@@ -348,10 +389,106 @@ export async function retryClone(machineName, projectId) {
     throw new CheckoutError(`The project "${projectId}" has no GitHub repository (owner/name) to clone`, 'no_repo', 400);
   }
   if (machineOptionsOf(projectId, machineName).install === 'yes') return startPrepare(machineName, projectId);
+  await ensureHome(machineName).catch(() => {});
+  let machine = null;
+  try { machine = machineFor(machineName, projectId); } catch { /* the job says why */ }
+  if (machine) await assertArrivalAllowed(machine, projectId);
   if (!unfinished(checkoutStatus(machineName, projectId)) && checkoutHooks.holdsNewWork()) {
     throw new CheckoutError('The board is updating: retry when the update has finished', 'upgrading', 409);
   }
   // The job is registered before the promise comes back.
   ensureCheckout(machineName, projectId).catch(() => {});
   return checkoutStatus(machineName, projectId);
+}
+
+const CHOICE_KEYS = ['take', 'install'];
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** The whole request is checked before anything of it is saved. */
+function checkedChoices(choices) {
+  const invalid = (message) => new CheckoutError(message, 'invalid_options', 400);
+  if (!isObject(choices) || !Object.keys(choices).length) throw invalid('machines must name at least one machine');
+  return Object.entries(choices).map(([name, choice]) => {
+    if (!Object.hasOwn(machines(), name)) {
+      throw new CheckoutError(`There is no machine "${name}" in config.machines`, 'unknown_machine', 404);
+    }
+    if (!isObject(choice) || Object.keys(choice).some((key) => !CHOICE_KEYS.includes(key))) {
+      throw invalid(`machines.${name}: expected take and/or install`);
+    }
+    if (choice.take !== undefined) {
+      if (typeof choice.take !== 'boolean') throw invalid(`machines.${name}.take must be true or false`);
+      if (machines()[name].kind === 'local') throw invalid(`machines.${name}.take: nothing is cloned on the board's own machine`);
+    }
+    if (choice.install !== undefined && choice.install !== 'yes' && choice.install !== 'no') {
+      throw invalid(`machines.${name}.install must be "yes" or "no"`);
+    }
+    return [name, choice];
+  });
+}
+
+/** Starts what a saved choice asks for and is not there yet; never waits for it. */
+async function actOnChoice(projectId, name, choice) {
+  const saved = { outcome: 'saved' };
+  const alreadyThere = { outcome: 'already_there' };
+  const started = { outcome: 'started' };
+  const refused = (code, error) => ({ outcome: 'refused', ...(code ? { code } : {}), error });
+  const asked = choice.take === true || choice.install === 'yes';
+  try {
+    const row = await rowOf(projectId, name);
+    const installed = row.nodeModules === true && row.installOutcome !== 'failed';
+    if (row.kind === 'local') {
+      if (choice.install !== 'yes') return saved;
+      if (row.checkout === 'ready' && installed) return alreadyThere;
+      await startPrepare(name, projectId);
+      return started;
+    }
+    if (row.checkout === null) {
+      // Unknown: an offline runner is just saved; one that can never take it says so.
+      if (asked && (row.reason === 'no_repo' || row.reason === 'projects_root_off')) {
+        return refused(row.reason, `The board has no way to put "${projectId}" on ${name} (${row.reason})`);
+      }
+      return saved;
+    }
+    if (row.checkout === 'missing') {
+      if (row.authorised !== true) return saved;
+      const written = row.reason === 'default_project' || row.reason === 'explicit_path';
+      if (written && row.install !== 'yes') {
+        return refused('missing', `There is no checkout at ${row.repoPath} on ${name}. That path is set in the board's config, `
+          + 'so it is only cloned when installing dependencies is chosen too (or clone it there by hand).');
+      }
+      await retryClone(name, projectId);
+      return started;
+    }
+    if (row.checkout !== 'ready') {
+      return asked ? refused(row.checkout, `Something else is at ${row.repoPath} on ${name}: fix it by hand`) : saved;
+    }
+    if (choice.install === 'yes' && !installed) {
+      await startPrepare(name, projectId);
+      return started;
+    }
+    return asked ? alreadyThere : saved;
+  } catch (e) {
+    return refused(e.code, e.message);
+  }
+}
+
+/**
+ * The owner's choices for a project, by machine: saves them all, then starts
+ * what they ask for and is not there yet, without waiting for it.
+ *
+ * @param {string} projectId
+ * @param {Object<string, {take?: boolean, install?: 'yes'|'no'}>} choices `take`
+ *   gives or removes the permission to put the project on that runner.
+ * @returns {Promise<{results: Object<string, {outcome: 'saved'|'already_there'|'started'|'refused', code?: string, error?: string}>, machines: object[]}>}
+ * @throws {CheckoutError} 400 or 404; nothing is saved then.
+ */
+export async function applyMachineChoices(projectId, choices) {
+  requireKnown(projectId);
+  const list = checkedChoices(choices);
+  for (const [name, { take, install }] of list) {
+    if (take !== undefined) setMachineAuthorised(projectId, name, take);
+    if (install !== undefined) setInstallChoice(projectId, name, install);
+  }
+  const results = await Promise.all(list.map(async ([name, choice]) => [name, await actOnChoice(projectId, name, choice)]));
+  return { results: Object.fromEntries(results), machines: await machineRows(projectId) };
 }

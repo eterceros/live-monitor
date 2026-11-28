@@ -30,7 +30,7 @@ import { ago, dayDividers } from '../time.js';
 import { readDrafts, saveDraft } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, splitAround } from '../i18n/index.js';
-import { TaskPlanBubble, PendingBubble, MessageBubble, ThinkingBubble, DayDivider } from './chat/ChatBubbles.jsx';
+import { TaskPlanBubble, PendingBubble, MessageBubble, ThinkingBubble, BlockedBubble, DayDivider } from './chat/ChatBubbles.jsx';
 import CommandMenu from './chat/CommandMenu.jsx';
 import { commandQuery, filterCommands, commandText, isClearCommand, typedInFull } from '../chatCommands.js';
 import { ChatPathsContext } from '../viewer/context.js';
@@ -83,6 +83,7 @@ export default function ChatPanel({
   task, chatId, onSelectChat, onClose, onSend, onCreateWorktree,
   onReviewTaskPlan = null,   // opens the task's own plan dialog, from the board's plan bubble
   onRenewLogin = null,       // opens the renew-login dialog for a machine, from the auth card
+  onAuthorise = null,        // (project, machine, then): opens the machines table, and runs `then` once the machine is allowed
   models = { list: [], fallback: 'opus' },
   tabs = null,   // the strip of task tabs, drawn above everything else
 }) {
@@ -467,7 +468,7 @@ export default function ChatPanel({
   useEffect(() => {
     if (stick.current) scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight);
     onScroll();
-  }, [messages, chat?.busy]);
+  }, [messages, chat?.busy, chat?.blocked?.at]);
   const toEnd = () => {
     stick.current = true;
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -889,6 +890,9 @@ export default function ChatPanel({
             : <MessageBubble key={m.id ?? i} m={m} />),
         ])}
         {chat?.busy && <ThinkingBubble task={task} chat={chat} pending={pending} onAnswer={() => setDismissedId(null)} />}
+        {chat?.blocked && !chat.busy && (
+          <BlockedBubble key={`${chat.id}-${chat.blocked.at}`} blocked={chat.blocked} messages={messages} onAuthorise={onAuthorise} />
+        )}
       </div>
       {!atEnd && (
         <div className="to-end-anchor">
@@ -990,6 +994,8 @@ export default function ChatPanel({
                 ? t.chat.listening
                 : pending
                   ? t.chat.panel.placeholderPending
+                  : chat?.blocked
+                    ? t.chat.panel.placeholderBlocked
                   : chat?.plan && ['running', 'asking'].includes(chat.plan.status)
                     ? t.chat.panel.placeholderPlanRunning
                     : chat?.busy

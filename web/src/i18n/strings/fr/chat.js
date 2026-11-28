@@ -5,6 +5,13 @@ export default {
   asker: { board: 'Le tableau demande', claude: 'Claude demande' },
 
   panel: {
+    blockedText: '{machine} n’est pas autorisé à prendre ce projet. Ton message attend ici et n’a pas été envoyé.',
+    blockedReady: '{machine} est autorisé maintenant. Ton message attend toujours ici.',
+    blockedFailed: 'Le message en attente n’a pas pu être envoyé : {error}',
+    blockedBusy: 'Le message attend toujours et n’a pas été envoyé : {reason}',
+    blockedContinue: 'Autorisé : continuer',
+    blockedDiscard: 'Abandonner',
+    placeholderBlocked: 'Un message attend : ce que tu écris est mis en attente',
     modelSwitch: {
       title: 'Changer de modèle',
       text: 'Changer de modèle relit toute la conversation sans le cache. Continuer ?',
@@ -137,6 +144,7 @@ export default {
       pending: 'il le recevra à sa prochaine étape',
       inline: 'livré en cours de tour',
       next: 'envoyé à la fin du tour',
+      discarded: 'abandonné : il n’a pas été envoyé',
     },
     qStatus: {
       pending: 'en attente de ta réponse',

@@ -9,6 +9,13 @@ export default {
   asker: { board: 'El tablero pregunta', claude: 'Claude pregunta' },
 
   panel: {
+    blockedText: '{machine} no tiene permiso para llevar este proyecto. Tu mensaje espera aquí y no se ha enviado.',
+    blockedReady: '{machine} ya tiene permiso. Tu mensaje sigue esperando aquí.',
+    blockedFailed: 'El mensaje en espera no se pudo enviar: {error}',
+    blockedBusy: 'El mensaje sigue esperando y no se ha enviado: {reason}',
+    blockedContinue: 'Autorizado: continuar',
+    blockedDiscard: 'Descartar',
+    placeholderBlocked: 'Hay un mensaje en espera: lo que escribas queda en cola',
     // `title`, `text` and the two buttons of the «change model» confirmation.
     modelSwitch: {
       title: 'Cambiar de modelo',
@@ -144,6 +151,7 @@ export default {
       pending: 'le llegará en su siguiente paso',
       inline: 'entregado a mitad de turno',
       next: 'enviado al terminar el turno',
+      discarded: 'descartado: no se envió',
     },
     qStatus: {
       pending: 'esperando tu respuesta',

@@ -13,6 +13,7 @@ export default {
   no: 'No',
   none: 'Ninguno',
   back: 'Volver',
+  authorise: 'Autorizar…',
   task: { one: '{n} tarea', other: '{n} tareas' },
   // A language names itself the same way in every catalog.
   languageNames: { es: 'Español', en: 'English', fr: 'Français', de: 'Deutsch' },

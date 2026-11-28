@@ -10,6 +10,7 @@ export default {
   no: 'Non',
   none: 'Aucun',
   back: 'Retour',
+  authorise: 'Autoriser…',
   task: { one: '{n} tâche', other: '{n} tâches' },
   languageNames: { es: 'Español', en: 'English', fr: 'Français', de: 'Deutsch' },
 };
