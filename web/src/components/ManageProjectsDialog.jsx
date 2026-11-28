@@ -27,8 +27,10 @@ export function accountWarningText(t, w) {
 }
 
 /**
- * A card's «Machines» section: each runner's clone, with retry and the
- * per-project exclusion, and the way back to the install question.
+ * A card's «Machines» section: each runner's clone, whether the project is
+ * allowed there, and the way back to the machines table. Removing the
+ * permission works with a copy there too, and deletes nothing; a button that
+ * would clone without it opens the table to ask.
  */
 function CardMachines({ project, name, hasRunners, machineStatus, onInstall }) {
   const t = useStrings();
@@ -57,7 +59,7 @@ function CardMachines({ project, name, hasRunners, machineStatus, onInstall }) {
       {runners.map((row) => {
         const online = machineStatus[row.machine]?.online;
         const state = cloneState(m.cloneState, row, online);
-        const { failed, byConvention, canClone, wraps } = cloneActions(row);
+        const { failed, asksFirst, canClone, wraps } = cloneActions(row);
         return (
           <div key={row.machine}>
             <dl className="pm-fields">
@@ -67,28 +69,29 @@ function CardMachines({ project, name, hasRunners, machineStatus, onInstall }) {
               </div>
             </dl>
             {wraps && <p className="pm-account-note" aria-live="polite">{state}</p>}
-            {(byConvention || canClone) && (
-              <div className="pm-card-actions">
-                {byConvention && <label className="pm-field">
-                  <input
-                    type="checkbox" checked={row.autoClone !== false} disabled={!!pending[row.machine]}
-                    aria-label={`${m.cloneAuto}: ${row.machine}`}
-                    onChange={(e) => {
-                      const autoClone = e.target.checked;
-                      act(row.machine, () => api.setMachineOptions(project, row.machine, { autoClone }));
-                    }}
-                  />
-                  {m.cloneAuto}
-                </label>}
-                {canClone && (
-                  <button type="button" className="btn btn-sm" disabled={!!pending[row.machine]}
-                    aria-label={`${failed ? t.common.retry : m.cloneNow}: ${row.machine}`}
-                    onClick={() => act(row.machine, () => api.retryClone(project, row.machine))}>
-                    {failed ? t.common.retry : m.cloneNow}
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="pm-card-actions">
+              <label className="pm-field">
+                <input
+                  type="checkbox" checked={row.authorised === true} disabled={!!pending[row.machine]}
+                  aria-label={`${m.allowed}: ${row.machine}`}
+                  onChange={(e) => {
+                    const authorised = e.target.checked;
+                    act(row.machine, () => api.setMachineOptions(project, row.machine, { authorised }));
+                  }}
+                />
+                {m.allowed}
+              </label>
+              {canClone && (
+                <button type="button" className="btn btn-sm" disabled={!!pending[row.machine]}
+                  aria-label={`${failed ? t.common.retry : m.cloneNow}: ${row.machine}`}
+                  onClick={() => {
+                    if (asksFirst) onInstall?.(project, row.machine);
+                    else act(row.machine, () => api.retryClone(project, row.machine));
+                  }}>
+                  {failed ? t.common.retry : m.cloneNow}
+                </button>
+              )}
+            </div>
             {refusals[row.machine] && <p className="pm-account-note" aria-live="polite">{refusals[row.machine]}</p>}
           </div>
         );
@@ -104,8 +107,8 @@ function CardMachines({ project, name, hasRunners, machineStatus, onInstall }) {
  * Every project the board knows, as a responsive grid of cards: open it,
  * restrict or unrestrict it, change the GitHub account it works as, take it off
  * the board. Each card also shows the project on every runner (clone state,
- * clone or retry, exclusion from automatic cloning) and reopens the question
- * about installing dependencies. Importing a new one is the header button. Nothing is confirmed
+ * clone or retry, whether it is allowed there) and reopens the machines
+ * table. Importing a new one is the header button. Nothing is confirmed
  * here: `onRemove(project)` belongs to the caller, which asks.
  *
  * @param {object} props
@@ -118,7 +121,7 @@ function CardMachines({ project, name, hasRunners, machineStatus, onInstall }) {
  * @param {(project: object) => void} props.onRemove
  * @param {{ name: string, kind: string }[]} props.machines
  * @param {Record<string, { online: boolean }>} props.machineStatus by machine name
- * @param {(id: string) => void} props.onInstall opens the install question
+ * @param {(id: string, focusMachine?: string) => void} props.onInstall opens the machines table
  */
 export default function ManageProjectsDialog({
   projects = [], activeProject, onClose, onImport, onSelect, onToggleRestricted, onRemove,

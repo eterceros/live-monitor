@@ -83,11 +83,13 @@ const unfinished = (job) => job?.status === 'queued' || job?.status === 'running
  * (one may already be running, started from another tab) and every two seconds
  * while it is queued or running; `onDone` asks the dialog to re-check right away.
  */
-function PrepareRow({ project, machine, onDone }) {
-  const t = useStrings().ops.move;
+function PrepareRow({ project, machine, onDone, onAuthorise }) {
+  const all = useStrings();
+  const t = all.ops.move;
   const [job, setJob] = useState(null);       // { status, step, lines, error } from the server
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState(null);
+  const [errorCode, setErrorCode] = useState(null);
   const [tick, setTick] = useState(0);
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
@@ -113,17 +115,27 @@ function PrepareRow({ project, machine, onDone }) {
   const start = async () => {
     setStarting(true);
     setError(null);
+    setErrorCode(null);
     try {
       setJob(await api.prepareProject(project, machine));
       if (alive.current) setTick((n) => n + 1);
     } catch (e) {
-      if (alive.current) setError(e.message);
+      if (alive.current) { setError(e.message); setErrorCode(e.data?.code ?? null); }
     } finally {
       if (alive.current) setStarting(false);
     }
   };
 
+  // Confirming the table starts what was ticked there: the job is read again.
+  const authorise = () => onAuthorise(project, machine, () => {
+    if (!alive.current) return;
+    setError(null);
+    setErrorCode(null);
+    setTick((n) => n + 1);
+    onDone();
+  });
   const running = unfinished(job);
+  const refused = errorCode === 'not_authorised' || (!error && job?.status === 'failed' && job.code === 'not_authorised');
   const failure = error ?? (job?.status === 'failed' ? job.error : null);
   return (
     <span className="move-prepare">
@@ -138,13 +150,16 @@ function PrepareRow({ project, machine, onDone }) {
             {starting ? t.preparing : failure ? t.prepareRetry : t.prepare}
           </button>
           {failure && <span className="move-prepare-error">{fill(t.prepareFailed, { message: failure })}</span>}
+          {refused && onAuthorise && (
+            <button type="button" className="btn btn-warn btn-sm" onClick={authorise}>{all.common.authorise}</button>
+          )}
         </>
       )}
     </span>
   );
 }
 
-export default function MoveDialog({ task, machines = [], machineStatus = {}, initialTo = null, onClose }) {
+export default function MoveDialog({ task, machines = [], machineStatus = {}, initialTo = null, onClose, onAuthorise = null }) {
   const all = useStrings();
   const t = all.ops.move;
   const from = task.machine ?? 'local';
@@ -239,6 +254,14 @@ export default function MoveDialog({ task, machines = [], machineStatus = {}, in
     }
   };
 
+  // Asked again at once; the last refusal predates the permission.
+  const checkAgain = () => {
+    if (!alive.current) return;
+    refusedAt.current = 0;
+    setRefused(null);
+    setRecheck((n) => n + 1);
+  };
+
   const submit = async () => {
     setPosting(true);
     setFailure(null);
@@ -323,7 +346,14 @@ export default function MoveDialog({ task, machines = [], machineStatus = {}, in
                 {withItems.has(b.code) && (b.items ?? []).map((item, n) => itemRow(b, item, n))}
                 {b.code === 'project_not_prepared' && (
                   <li className="move-blocker-item move-prepare-row">
-                    <PrepareRow project={task.project} machine={to} onDone={() => setRecheck((n) => n + 1)} />
+                    <PrepareRow key={to} project={task.project} machine={to} onDone={() => setRecheck((n) => n + 1)} onAuthorise={onAuthorise} />
+                  </li>
+                )}
+                {b.code === 'project_not_authorised' && onAuthorise && (
+                  <li className="move-blocker-item move-prepare-row">
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => onAuthorise(task.project, to, checkAgain)}>
+                      {all.common.authorise}
+                    </button>
                   </li>
                 )}
               </React.Fragment>

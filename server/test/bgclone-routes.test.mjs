@@ -180,10 +180,21 @@ after(async () => {
 
 const checkoutMessages = () => messages.filter((m) => m.type === 'checkout');
 
-test('importing clones on the runner without waiting for the clone, and announces it', async () => {
+test('importing with nothing authorised clones nothing on the runner', async () => {
   const res = await call('POST', '/api/projects', { repoPath: path.join(dir, 'widget'), assignee: 'nobody' });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   assert.equal(res.body.repo, 'nobody/widget');
+  await new Promise((r) => { setTimeout(r, 500); });
+  assert.deepEqual(clones, []);
+  const devbox = await row('widget', 'devbox');
+  assert.deepEqual([devbox.authorised, devbox.reason, devbox.job.status], [null, 'not_authorised', 'idle']);
+});
+
+test('apply clones on the runner without waiting for the clone, and announces it', async () => {
+  const res = await call('POST', '/api/projects/widget/machines/apply', { machines: { devbox: { take: true } } });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body.results, { devbox: { outcome: 'started' } });
+  assert.equal(res.body.machines.find((m) => m.machine === 'devbox').authorised, true);
 
   // Answered while the clone is still held on the runner.
   await until(() => held.length === 1, 'the runner to be asked to clone');
@@ -208,7 +219,10 @@ test('GET machines: one row per machine, the board\'s own included', async () =>
   const local = res.body.machines.find((m) => m.kind === 'local');
   assert.deepEqual([local.eligible, local.reason, local.present, local.nodeModules], [false, 'local', true, true]);
   const devbox = res.body.machines.find((m) => m.machine === 'devbox');
-  assert.deepEqual([devbox.kind, devbox.eligible, devbox.autoClone, devbox.present, devbox.install], ['runner', true, true, false, null]);
+  assert.deepEqual(
+    [devbox.kind, devbox.eligible, devbox.authorised, devbox.present, devbox.checkout, devbox.install],
+    ['runner', true, true, false, 'missing', null],
+  );
   assert.equal(devbox.job.code, 'no_access');
 
   const ghost = await call('GET', '/api/projects/ghost/machines');
@@ -216,16 +230,32 @@ test('GET machines: one row per machine, the board\'s own included', async () =>
   assert.equal(ghost.body.code, 'unknown_project');
 });
 
-test('POST clone retries by hand, even on an excluded runner', async () => {
-  const off = await call('POST', '/api/projects/widget/machines/devbox/options', { autoClone: false });
+test('POST clone retries by hand, and refuses visibly without permission, as prepare does', async () => {
+  const off = await call('POST', '/api/projects/widget/machines/devbox/options', { authorised: false });
   assert.equal(off.status, 200, JSON.stringify(off.body));
-  assert.deepEqual([off.body.autoClone, off.body.eligible, off.body.reason], [false, false, 'excluded']);
+  assert.deepEqual([off.body.authorised, off.body.eligible, off.body.reason], [false, false, 'not_authorised']);
 
   const asked = clones.length;
+  for (const route of ['clone', 'prepare']) {
+    const refused = await call('POST', `/api/projects/widget/machines/devbox/${route}`);
+    assert.deepEqual(
+      [refused.status, refused.body.code, refused.body.machine, refused.body.project],
+      [403, 'not_authorised', 'devbox', 'widget'],
+      route,
+    );
+  }
+  assert.equal(clones.length, asked);
+
+  const on = await call('POST', '/api/projects/widget/machines/devbox/options', { authorised: true });
+  assert.equal(on.body.authorised, true, JSON.stringify(on.body));
+  await until(() => clones.length === asked + 1 && held.length === 1, 'the clone after authorising');
+  releaseClones();
+  await jobIs('widget', 'failed');
+
   const res = await call('POST', '/api/projects/widget/machines/devbox/clone');
   assert.equal(res.status, 202, JSON.stringify(res.body));
   assert.equal(res.body.status, 'running');
-  await until(() => clones.length === asked + 1 && held.length === 1, 'the retry to reach the runner');
+  await until(() => clones.length === asked + 2 && held.length === 1, 'the retry to reach the runner');
   releaseClones();
   await jobIs('widget', 'failed');
 
@@ -235,37 +265,57 @@ test('POST clone retries by hand, even on an excluded runner', async () => {
   assert.equal((await call('POST', '/api/projects/widget/machines/nowhere/clone')).status, 404);
 });
 
-test('POST options: taking a runner back in clones at once, and the choices are saved', async () => {
-  const asked = clones.length;
-  const on = await call('POST', '/api/projects/widget/machines/devbox/options', { autoClone: true });
-  assert.equal(on.status, 200, JSON.stringify(on.body));
-  assert.equal(on.body.autoClone, true);
-  await until(() => clones.length === asked + 1 && held.length === 1, 'the clone after re-including');
-  releaseClones();
-  await jobIs('widget', 'failed');
-
-  const no = await call('POST', '/api/projects/widget/machines/devbox/options', { autoClone: false, install: 'no' });
-  assert.deepEqual([no.status, no.body.install, no.body.autoClone], [200, 'no', false]);
-  const saved = JSON.parse(readFileSync(path.join(dataDir, 'projects.json'), 'utf8')).find((p) => p.id === 'widget');
-  assert.deepEqual(saved.machines, { devbox: { autoClone: false, install: 'no' } });
-});
-
-test('POST options refuses bad input and saves none of it', async () => {
+test('POST options and apply refuse bad input and save none of it', async () => {
   const route = '/api/projects/widget/machines/devbox/options';
-  for (const body of [{}, { autoClone: 'yes' }, { install: 'maybe' }, { autoClone: true, install: 'maybe' }]) {
+  for (const body of [{}, { authorised: 'yes' }, { authorised: null }, { install: 'maybe' }, { authorised: false, install: 'maybe' }]) {
     const res = await call('POST', route, body);
     assert.deepEqual([res.status, res.body.code], [400, 'invalid_options'], JSON.stringify(body));
   }
-  assert.equal((await row('widget', 'devbox')).autoClone, false);
+  const localName = (await call('GET', '/api/projects/widget/machines')).body.machines.find((m) => m.kind === 'local').machine;
+  const own = await call('POST', `/api/projects/widget/machines/${localName}/options`, { authorised: true });
+  assert.deepEqual([own.status, own.body.code], [400, 'invalid_options']);
+  const apply = await call('POST', '/api/projects/widget/machines/apply', {
+    machines: { devbox: { take: false }, [localName]: { take: true } },
+  });
+  assert.deepEqual([apply.status, apply.body.code], [400, 'invalid_options']);
+  assert.equal((await row('widget', 'devbox')).authorised, true);
   assert.equal((await call('POST', '/api/projects/ghost/machines/devbox/options', { install: 'no' })).status, 404);
   assert.equal((await call('POST', '/api/projects/widget/machines/nowhere/options', { install: 'no' })).status, 404);
+
+  const no = await call('POST', route, { authorised: false, install: 'no' });
+  assert.deepEqual([no.status, no.body.install, no.body.authorised], [200, 'no', false]);
+  const saved = JSON.parse(readFileSync(path.join(dataDir, 'projects.json'), 'utf8')).find((p) => p.id === 'widget');
+  assert.deepEqual(saved.machines, { devbox: { authorised: false, install: 'no' } });
 });
 
-test('POST prepare answers a local refusal with its code', async () => {
+test('importing a removed project again keeps a removed permission and the install answer', async () => {
+  const gone = await call('DELETE', '/api/projects/widget');
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  const asked = clones.length;
+  const back = await call('POST', '/api/projects', { repoPath: path.join(dir, 'widget'), assignee: 'nobody' });
+  assert.equal(back.status, 201, JSON.stringify(back.body));
+  assert.deepEqual(back.body.machines, { devbox: { authorised: false, install: 'no' } });
+  await new Promise((r) => { setTimeout(r, 300); });
+  assert.equal(clones.length, asked);
+});
+
+test('the blocked-chat routes answer what pipeline.js decides', async () => {
+  for (const what of ['resume', 'discard']) {
+    const res = await call('POST', `/api/chats/blocked/${what}`, { key: 'widget@devbox', chatId: 'nobody' });
+    assert.deepEqual([res.status, res.body.code], [404, 'not_blocked'], JSON.stringify(res.body));
+  }
+});
+
+test('POST prepare on the board\'s machine skips what is there', async () => {
   const localName = (await call('GET', '/api/projects/widget/machines')).body.machines.find((m) => m.kind === 'local').machine;
   const res = await call('POST', `/api/projects/widget/machines/${localName}/prepare`);
-  assert.equal(res.status, 409, JSON.stringify(res.body));
-  assert.equal(res.body.code, 'node_modules_exists');
+  // `widget` has a node_modules: that is a skip, not a refusal.
+  assert.equal(res.status, 202, JSON.stringify(res.body));
+  const job = await until(async () => {
+    const now = (await row('widget', localName)).job;
+    return now.status === 'done' && now;
+  }, 'the local run to end');
+  assert.equal(job.skipped.install, 'present');
 });
 
 // The board above runs with HFSMON_NO_AUTOSTART=1, so the boot wiring is read.

@@ -21,16 +21,17 @@ import {
   fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts, setDesign,
   backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning,
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
+  resumeBlockedChat, discardBlockedChat,
 } from './pipeline.js';
 import { holderKey, getHolder, getHolderByKey, allHolders, holderMachines, migrateProjectChatsOnBoot } from './projectchats.js';
 import { registerIssueDraftRoutes } from './issuedraft.js';
 import { HOLDER_TAB } from './chattabs.js';
 import { machineOf, machines } from './machine.js';
-import { startPrepare, prepareStatus, PrepareError } from './prepare.js';
+import { startPrepare, prepareStatus } from './prepare.js';
 import { checkoutEvents } from './checkout.js';
-import { startBgClone, sweep, machineRows, machineRow, retryClone } from './bgclone.js';
+import { startBgClone, sweep, machineRows, machineRow, retryClone, applyMachineChoices } from './bgclone.js';
 import { DEFAULT_PROJECT_ID, coerceKey, keyOf, makeKey, parseKey } from './keys.js';
-import { listProjects, projectOf, saveProjects, configFor, configSectionFor, setReviewerChoice, setProjectDesign, setProjectRestricted, removeProject, removedProjectFor, forgetRemovedProject, setGhAccount, setMachineAutoClone, setInstallChoice, machineOptionsOf } from './projects.js';
+import { listProjects, projectOf, saveProjects, configFor, configSectionFor, setReviewerChoice, setProjectDesign, setProjectRestricted, removeProject, removedProjectFor, forgetRemovedProject, setGhAccount, setMachineAuthorised, setInstallChoice, withoutAuthorisations } from './projects.js';
 import { ghTokenFor, identityIssues, ghAccounts, defaultGhLogin } from './gh-account.js';
 import { overridesOf, detectProfile, detectDefaultBranch, isProfileId } from './profiles.js';
 import { tuningSnapshot, setTuning } from './tuning.js';
@@ -213,6 +214,12 @@ const publicChats = (t) => {
     lastTurnAt: c.lastTurnAt ?? null,
     messageCount: c.messages.length,
     planMode: c.planMode === true,
+    // A turn parked until the project is authorised on its machine; what it
+    // will send stays on the server.
+    blocked: c.blocked ? {
+      code: c.blocked.code, machine: c.blocked.machine, project: c.blocked.project,
+      key: c.blocked.key, chatId: c.blocked.chatId, at: c.blocked.at, error: c.blocked.error,
+    } : null,
     // What is moving in this chat, in numbers: subagents, background
     // commands, servers, and how long the slowest wave still has.
     running: chatRunning(c),
@@ -585,11 +592,14 @@ app.post('/api/projects', async (req, res) => {
     if (baseBranch) entry.baseBranch = baseBranch;
     entry.kind = kind;
     // A project removed earlier comes back with its settings; what the request
-    // states explicitly wins, and `restricted` stays cleared.
+    // states explicitly wins, and `restricted` stays cleared. So do the runners
+    // it was authorised on, or removed from: that is asked again.
     const old = removedProjectFor({ id: entry.id, repoPath });
     let toSave = entry;
     if (old) {
-      const { restricted: _r, ...rest } = old;
+      const { restricted: _r, machines: choices, ...rest } = old;
+      const keptChoices = withoutAuthorisations(choices);
+      if (keptChoices) rest.machines = keptChoices;
       toSave = { ...rest, ...entry, name: rest.name ?? entry.name, id: entry.id };
       for (const k of ['assignee', 'reviewer', 'language', 'baseBranch', 'ghUser']) {
         if (rest[k] !== undefined && pickText(body[k]) === null) toSave[k] = rest[k];
@@ -1212,24 +1222,20 @@ app.get('/api/machines', async (_req, res) => {
 app.get('/api/projects/:project/machines/:machine/prepare', (req, res) => {
   res.json(prepareStatus(req.params.machine, req.params.project));
 });
-app.post('/api/projects/:project/machines/:machine/prepare', async (req, res) => {
-  try {
-    res.status(202).json(await startPrepare(req.params.machine, req.params.project));
-  } catch (e) {
-    res.status(e instanceof PrepareError ? e.status : 500).json({ error: e.message, code: e.code ?? undefined });
-  }
-});
-
-// Each machine's copy of a project: clone state, the exclusion from background
-// cloning and the remembered install answer. See bgclone.js. Its errors, and
+// Each machine's copy of a project: clone state, the permission to put it on a
+// runner and the remembered install answer. See bgclone.js. Its errors, and
 // those of prepare.js, carry their own HTTP status.
 const machineRoute = (handler) => async (req, res) => {
   try {
     await handler(req, res);
   } catch (e) {
-    res.status(e.status ?? 500).json({ error: e.message, code: e.code ?? undefined });
+    res.status(e.status ?? 500).json(errorBody(e));
   }
 };
+
+app.post('/api/projects/:project/machines/:machine/prepare', machineRoute(async (req, res) => {
+  res.status(202).json(await startPrepare(req.params.machine, req.params.project));
+}));
 
 app.get('/api/projects/:project/machines', machineRoute(async (req, res) => {
   res.json({ machines: await machineRows(req.params.project) });
@@ -1240,6 +1246,12 @@ app.post('/api/projects/:project/machines/:machine/clone', machineRoute(async (r
   res.status(202).json(await retryClone(req.params.machine, req.params.project));
 }));
 
+// What the owner chose in the dialog: which runners may take the project, and
+// where to install its dependencies.
+app.post('/api/projects/:project/machines/apply', machineRoute(async (req, res) => {
+  res.json(await applyMachineChoices(req.params.project, req.body?.machines));
+}));
+
 app.post('/api/projects/:project/machines/:machine/options', machineRoute(async (req, res) => {
   const { project, machine } = req.params;
   const refuse = (status, error, code) => res.status(status).json({ error, code });
@@ -1248,19 +1260,21 @@ app.post('/api/projects/:project/machines/:machine/options', machineRoute(async 
     return refuse(404, `There is no machine "${machine}" in config.machines`, 'unknown_machine');
   }
   // Both are checked before either is saved.
-  const { autoClone, install } = req.body ?? {};
-  if (autoClone === undefined && install === undefined) return refuse(400, 'autoClone or install is required', 'invalid_options');
-  if (autoClone !== undefined && typeof autoClone !== 'boolean') {
-    return refuse(400, 'autoClone must be true or false', 'invalid_options');
+  const { authorised, install } = req.body ?? {};
+  if (authorised === undefined && install === undefined) return refuse(400, 'authorised or install is required', 'invalid_options');
+  if (authorised !== undefined && typeof authorised !== 'boolean') {
+    return refuse(400, 'authorised must be true or false', 'invalid_options');
+  }
+  if (authorised !== undefined && machines()[machine].kind === 'local') {
+    return refuse(400, `${machine} is this board's own machine: there is nothing to authorise`, 'invalid_options');
   }
   if (install !== undefined && !['yes', 'no', null].includes(install)) {
     return refuse(400, 'install must be "yes", "no" or null', 'invalid_options');
   }
-  const wasExcluded = !machineOptionsOf(project, machine).autoClone;
-  if (autoClone !== undefined) setMachineAutoClone(project, machine, autoClone);
+  if (authorised !== undefined) setMachineAuthorised(project, machine, authorised);
   if (install !== undefined) setInstallChoice(project, machine, install);
-  // A runner taken back in gets what it is missing now, not at its next reconnection.
-  if (autoClone === true && wasExcluded) void sweep(machine, project);
+  // An authorised runner gets what it is missing now, not at its next reconnection.
+  if (authorised === true) void sweep(machine, project);
   return res.json(await machineRow(project, machine));
 }));
 
@@ -1837,6 +1851,29 @@ function withTask(handler) {
   };
 }
 
+/** An error as the API answers it, with what the UI needs to offer the way out. */
+function errorBody(e) {
+  const body = { error: e.message };
+  if (typeof e.code === 'string') body.code = e.code;
+  if (e.machine) body.machine = e.machine;
+  if (e.project) body.project = e.project;
+  return body;
+}
+
+// A project chat whose turn is parked because the project is not authorised on
+// its machine: send it now, or give it up. `pipeline.js` decides both at once.
+const blockedChatRoute = (status, done, run) => (req, res) => {
+  const { key, chatId } = req.body ?? {};
+  try {
+    run({ key, chatId });
+    return res.status(status).json(done);
+  } catch (e) {
+    return res.status(e.status ?? 500).json(errorBody(e));
+  }
+};
+app.post('/api/chats/blocked/resume', blockedChatRoute(202, { resumed: true }, resumeBlockedChat));
+app.post('/api/chats/blocked/discard', blockedChatRoute(200, { discarded: true }, discardBlockedChat));
+
 function action(fn) {
   return async (req, res) => {
     const key = taskKey(req);
@@ -1845,7 +1882,7 @@ function action(fn) {
       await fn(key);
       return res.json({ ok: true });
     } catch (e) {
-      return res.status(400).json({ error: e.message });
+      return res.status(400).json(errorBody(e));
     }
   };
 }

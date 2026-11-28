@@ -75,3 +75,10 @@
 @media (max-width: 780px) {
   .cb-user { max-width: 92%; }
 }
+
+/* A turn waiting for its runner to be allowed. */
+.cb-blocked .cb-title { overflow-wrap: anywhere; }
+.cb-blocked-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 780px) {
+  .cb-blocked-actions .btn { min-height: 44px; }
+}

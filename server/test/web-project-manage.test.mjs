@@ -49,63 +49,65 @@ test('the dialog has the card grid, badges, the import button and the removal no
   assert.match(dialog, /x\.repoPath/);
 });
 
-test('each card shows its runners, with retry, exclusion and the way back to the install question', () => {
+test('each card shows its runners, with retry, the permission switch and the way back to the machines table', () => {
   assert.match(dialog, /<CardMachines/);
   assert.match(dialog, /api\.retryClone\(project, row\.machine\)/);
-  assert.match(dialog, /api\.setMachineOptions\(project, row\.machine, \{ autoClone \}\)/);
+  assert.match(dialog, /checked=\{row\.authorised === true\}/);
+  assert.match(dialog, /api\.setMachineOptions\(project, row\.machine, \{ authorised \}\)/);
+  assert.match(dialog, /if \(asksFirst\) onInstall\?\.\(project, row\.machine\);/, 'a button that clones asks first');
+  assert.doesNotMatch(dialog, /autoClone/);
   assert.match(dialog, /onInstall\?\.\(project\)/);
 });
 
-test('the install dialog asks per machine, refuses a local install over node_modules and scopes its promise', async () => {
+test('the machines dialog sends what was confirmed in one request, says what never happens and scopes its promise', async () => {
   const install = read('web/src/components/InstallDepsDialog.jsx');
   assert.match(install, /<Dialog/);
-  assert.match(install, /local && !!row\.nodeModules/);
-  assert.match(install, /api\.setMachineOptions\(project, machine, \{ install: choice \}\)/);
-  assert.match(install, /if \(choice === 'yes'\) await api\.prepareProject\(project, machine\)/);
+  assert.match(install, /<MachinesTable/);
+  assert.match(install, /useState\(\(\) => initialDraft\(focusMachine\)\)/);
+  assert.match(install, /changesOf\(shown, draft, preselected\)/);
+  assert.match(install, /api\.applyMachines\(project, body\)/);
+  assert.doesNotMatch(install, /api\.(prepareProject|setMachineOptions|retryClone)/, 'nothing happens before Confirm');
+  assert.match(install, /onApplied\?\.\(response\)/);
+  assert.match(install, /d\.neverDeletes/);
+  assert.match(install, /d\.outcome\[r\.outcome\]/);
   assert.match(install, /d\.scope/);
   for (const l of LANGS) {
     const { installDeps } = (await import(`../../web/src/i18n/strings/${l}.js`)).default.dialogs;
     assert.match(installDeps.scope, /worktree/i, `${l}.installDeps.scope`);
+    assert.match(installDeps.note.elsewhere, /\{path\}/, l);
+    assert.deepEqual(Object.keys(installDeps.outcome), ['saved', 'already_there', 'started', 'refused'], l);
   }
+});
+
+test('the table is a real table with labelled boxes, an indeterminate «All» and a search', () => {
+  const table = read('web/src/components/MachinesTable.jsx');
+  for (const tag of ['<table', '<caption', '<thead>', 'scope="col"', 'scope="row"']) assert.ok(table.includes(tag), tag);
+  assert.match(table, /box\.current\.indeterminate = state\.indeterminate/);
+  assert.match(table, / label=\{`\$\{d\.all\}: \$\{columnName\[column\]\}`\}/);
+  assert.match(table, /aria-label=\{`\$\{columnName\[column\]\}: \$\{label\}`\}/);
+  assert.match(table, /aria-describedby=\{note \? noteId : undefined\}/);
+  assert.match(table, /type="search"/);
+  // The decisions are the pure ones.
+  assert.match(table, /cellOf\(row, column, draft\)/);
+  assert.match(table, /headerOf\(everyRunner, column, draft\)/);
+  assert.match(css, /\.pm-mt \{[^}]*table-layout: fixed/);
+  assert.match(css, /\.pm-mt-scroll \{[^}]*overflow: auto/);
 });
 
 test('App reopens the install question, asks it after an import and forwards checkout messages', () => {
   const app = read('web/src/App.jsx');
   assert.match(app, /checkout: \(msg\) => window\.dispatchEvent\(new CustomEvent\('board-checkout'/);
-  assert.match(app, /selectProject\(project\.id\);\s+setInstallFor\(project\.id\);/);
-  assert.match(app, /onInstall=\{setInstallFor\}/);
+  assert.match(app, /selectProject\(project\.id\);\s+openMachines\(project\.id\);/, 'after an import nothing is preselected');
+  assert.match(app, /onInstall=\{openMachines\}/);
   assert.match(app, /<InstallDepsDialog/);
 });
 
 const logic = () => import('../../web/src/projectMachines.js');
 const runnerRow = (over = {}) => ({
-  machine: 'devbox', kind: 'runner', reason: null, autoClone: true, present: true, deferred: false, install: 'yes',
+  machine: 'devbox', kind: 'runner', reason: null, authorised: true, present: true, checkout: 'ready', nodeModules: false, deferred: false, install: 'yes',
   job: { status: 'idle', step: null, error: null, code: null }, ...over,
 });
 const failedJob = (code = null) => ({ status: 'failed', step: null, error: 'boom', code });
-
-test('a saved yes can be run again, unless something else already covers it', async () => {
-  const { canRunAgain } = await logic();
-  assert.equal(canRunAgain(runnerRow()), true, 'nothing ran since the board started');
-  assert.equal(canRunAgain(runnerRow({ job: failedJob() })), true);
-  assert.equal(canRunAgain(runnerRow(), 'no'), false, 'an unsaved change goes through Save');
-  assert.equal(canRunAgain(runnerRow({ install: 'no' })), false);
-  assert.equal(canRunAgain(runnerRow({ install: null })), false);
-  for (const status of ['queued', 'running']) {
-    assert.equal(canRunAgain(runnerRow({ job: { status } })), false, status);
-  }
-  assert.equal(canRunAgain(runnerRow({ job: { status: 'done' }, installed: true, nodeModules: true })), false);
-  assert.equal(canRunAgain(runnerRow({ job: { status: 'done' }, installed: true, nodeModules: null })), false, 'unknown is not gone');
-  for (const kind of ['runner', 'local']) {
-    assert.equal(canRunAgain(runnerRow({ kind, job: { status: 'done' }, installed: true, nodeModules: false })), true, `${kind}: node_modules is gone`);
-  }
-  assert.equal(canRunAgain(runnerRow({ job: { status: 'done' }, installed: false })), true, 'it ended without installing');
-  assert.equal(canRunAgain(runnerRow({ kind: 'local', nodeModules: true })), false);
-  assert.equal(canRunAgain(runnerRow({ kind: 'local', nodeModules: false })), true);
-  const install = read('web/src/components/InstallDepsDialog.jsx');
-  assert.match(install, /retryable = canRunAgain\(row, draft\[row\.machine\]\)/);
-  assert.match(install, /onClick=\{\(\) => runAgain\(row\.machine\)\}/);
-});
 
 test('dismissing an import with warnings still counts as imported, so the install question follows', async () => {
   const { dismissOf } = await logic();
@@ -125,24 +127,27 @@ test('a card says «deferred» only of work the board will run again, and offers
   assert.equal(cloneState(s, deferred, true), s.deferred);
   const byHand = runnerRow({ job: failedJob('upgrading'), reason: 'explicit_path' });
   assert.equal(cloneState(s, byHand, true), s.failed.replace('{message}', 'boom'));
-  assert.deepEqual(cloneActions(byHand), { failed: true, byConvention: false, canClone: true, wraps: true });
+  assert.deepEqual(cloneActions(byHand), { failed: true, asksFirst: false, canClone: true, wraps: true });
+  for (const authorised of [null, false]) {
+    assert.equal(cloneActions(runnerRow({ authorised, present: false })).asksFirst, true, String(authorised));
+    assert.equal(cloneState(s, runnerRow({ authorised, present: false }), true), s.notAllowed);
+  }
   assert.equal(cloneActions(runnerRow({ reason: 'explicit_path', present: false })).canClone, false);
   assert.equal(cloneActions(runnerRow({ present: false })).canClone, true);
   assert.equal(cloneActions(runnerRow()).canClone, false);
   assert.equal(cloneState(s, runnerRow({ reason: 'default_project', present: false }), true), s.explicitPath);
 });
 
-test('the install question says it installed, and keeps the warning for a node_modules it did not make', async () => {
+test('a row says it installed only after an install that ran and left its node_modules', async () => {
   const { restingNote } = await logic();
-  const done = { job: { status: 'done' }, nodeModules: true };
+  const done = { job: { status: 'done' }, nodeModules: true, installOutcome: 'ran' };
   for (const kind of ['local', 'runner']) {
-    assert.equal(restingNote(runnerRow({ ...done, kind, installed: true })), 'installed', kind);
+    assert.equal(restingNote(runnerRow({ ...done, kind })), 'installed', kind);
   }
-  assert.equal(restingNote(runnerRow({ ...done, kind: 'local', installed: false })), 'nodeModules');
-  assert.equal(restingNote(runnerRow({ ...done, installed: false })), null);
-  assert.equal(restingNote(runnerRow({ ...done, installed: true, nodeModules: false })), null, 'nothing to install, or gone');
-  assert.equal(restingNote(runnerRow({ kind: 'local', nodeModules: true, installed: false, job: failedJob() })), 'nodeModules');
-  assert.equal(restingNote(runnerRow({ ...done, kind: 'local', installed: true, job: { status: 'running' } })), null);
+  assert.equal(restingNote(runnerRow({ ...done, installOutcome: 'present' })), null);
+  assert.equal(restingNote(runnerRow({ ...done, nodeModules: false })), null, 'gone since');
+  assert.equal(restingNote(runnerRow({ ...done, job: { status: 'running' } })), null);
+  assert.equal(restingNote(runnerRow({ ...done, job: failedJob() })), null);
 });
 
 test('a job that only looks at an existing checkout is not called cloning', async () => {

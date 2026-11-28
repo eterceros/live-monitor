@@ -5,12 +5,15 @@ import path from 'node:path';
 import { createServer } from 'node:http';
 
 import { config, configEvents } from '../src/config.js';
-import { saveProjects, setMachineAutoClone, setInstallChoice } from '../src/projects.js';
+import {
+  saveProjects, listProjects, setMachineAuthorised, setInstallChoice, machineOptionsOf,
+  removeProject, removedProjectFor, withoutAuthorisations,
+} from '../src/projects.js';
 import { registerRunnerClient } from '../src/machine.js';
 import { RunnerMachine, runnerEvents, forgetRunnerHealth } from '../src/runner-client.js';
 import { ensureCheckout, checkoutStatus, checkoutsBusy, checkoutHooks, resetCheckouts } from '../src/checkout.js';
 import {
-  sweep, retryTick, retryClone, machineRow, machineRows, startBgClone, resetBgClone,
+  sweep, retryTick, retryClone, machineRow, machineRows, applyMachineChoices, startBgClone, resetBgClone,
 } from '../src/bgclone.js';
 
 const saved = config.machines;
@@ -21,7 +24,10 @@ after(() => {
 });
 
 const who = { assignee: 'a', reviewer: 'r' };
-const entry = (id, repo) => ({ id, name: id, ...who, repo, repoPath: `/board/${id}`, worktreeRoot: `/board/${id}-wt` });
+const entry = (id, repo) => ({
+  id, name: id, ...who, repo, repoPath: `/board/${id}`, worktreeRoot: `/board/${id}-wt`,
+  machines: { devbox: { authorised: true } },
+});
 const register = () => saveProjects([entry('ehr', 'o/ehr'), entry('notes', 'o/notes')]);
 
 const yes = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '' });
@@ -126,8 +132,8 @@ test('a folder that is already there is not touched, not even fetched', async ()
   assert.equal(checkoutStatus('devbox', 'ehr').status, 'idle');
 });
 
-test('excluded runners, projectsRoot:false and explicit paths are not cloned', async () => {
-  setMachineAutoClone('ehr', 'devbox', false);
+test('unauthorised runners, projectsRoot:false and explicit paths are not cloned', async () => {
+  setMachineAuthorised('ehr', 'devbox', false);
   const box = useBox(fakeBox(), { projects: { notes: { repoPath: '/srv/notes', worktreeRoot: '/srv/notes-wt' } } });
   assert.deepEqual(await sweep(), []);
   useBox(box, { projectsRoot: false });
@@ -161,7 +167,7 @@ test('a failed clone is not retried by the timer, but is by a new sweep or by ha
   await sweep(undefined, 'ehr');
   await idle();
   assert.equal(checkoutStatus('devbox', 'ehr').status, 'failed');
-  setMachineAutoClone('notes', 'devbox', false);
+  setMachineAuthorised('notes', 'devbox', false);
   await retryTick();
   await retryTick();
   assert.equal(clones(box).length, 1);
@@ -169,9 +175,11 @@ test('a failed clone is not retried by the timer, but is by a new sweep or by ha
   assert.deepEqual(pairs(await sweep()), ['devbox/ehr']);
   await idle();
   box.cloneError = null;
-  setMachineAutoClone('ehr', 'devbox', false);
+  setMachineAuthorised('ehr', 'devbox', false);
+  await assert.rejects(retryClone('devbox', 'ehr'), { code: 'not_authorised', status: 403 });
+  setMachineAuthorised('ehr', 'devbox', true);
   const state = await retryClone('devbox', 'ehr');
-  assert.equal(state.status, 'running', 'by hand works even when excluded');
+  assert.equal(state.status, 'running');
   await idle();
   assert.equal(checkoutStatus('devbox', 'ehr').status, 'done');
 });
@@ -226,7 +234,7 @@ test('a failed install is not retried by a sweep, even after a later clone-only 
   await idle();
   assert.deepEqual(await sweep(undefined, 'ehr'), []);
   assert.equal(box.shells.length, 1);
-  assert.equal((await machineRow('ehr', 'devbox')).installed, false, 'still offered by hand');
+  assert.equal((await machineRow('ehr', 'devbox')).installOutcome, 'failed', 'still offered by hand');
 });
 
 test('an install that never started, behind a failed fetch, runs at a later sweep but not by the timer', async () => {
@@ -255,10 +263,10 @@ test('the row says when node_modules is gone after an install, on a runner too',
   await sweep(undefined, 'ehr');
   await idle();
   let row = await machineRow('ehr', 'devbox');
-  assert.deepEqual([row.installed, row.nodeModules], [true, true]);
+  assert.deepEqual([row.installOutcome, row.nodeModules], ['ran', true]);
   box.files.delete(modules);
   row = await machineRow('ehr', 'devbox');
-  assert.deepEqual([row.installed, row.nodeModules], [true, false]);
+  assert.deepEqual([row.installOutcome, row.nodeModules], ['ran', false]);
 });
 
 test('a new clone in the same path owes the install again', async () => {
@@ -270,7 +278,7 @@ test('a new clone in the same path owes the install again', async () => {
   box.dirs.delete('/home/zoe/src/ehr');
   await ensureCheckout('devbox', 'ehr');   // a chat clones it again
   await idle();
-  assert.equal((await machineRow('ehr', 'devbox')).installed, false);
+  assert.equal((await machineRow('ehr', 'devbox')).installOutcome, null);
   assert.deepEqual(pairs(await sweep(undefined, 'ehr')), ['devbox/ehr']);
   await idle();
   assert.equal(box.shells.length, 2);
@@ -298,7 +306,7 @@ test('an install the update put off runs later, although the checkout is already
   await idle();
   assert.equal(checkoutStatus('devbox', 'ehr').code, 'upgrading');
   assert.equal(box.shells.length, 0);
-  setMachineAutoClone('notes', 'devbox', false);
+  setMachineAuthorised('notes', 'devbox', false);
   checkoutHooks.holdsNewWork = () => false;
   await retryTick();
   await until(() => checkoutStatus('devbox', 'ehr').status === 'done');
@@ -316,7 +324,7 @@ async function heldQueue(box = useBox(fakeBox())) {
 }
 
 for (const [what, change] of [
-  ['its runner is excluded', () => setMachineAutoClone('notes', 'devbox', false)],
+  ['its permission is removed', () => setMachineAuthorised('notes', 'devbox', false)],
   ['its project is removed', () => saveProjects([entry('ehr', 'o/ehr')])],
   ['the convention is turned off', () => { config.machines.devbox.projectsRoot = false; }],
 ]) {
@@ -329,21 +337,14 @@ for (const [what, change] of [
   });
 }
 
-test('a queued clone a chat or a task joined runs although the runner is excluded meanwhile', async () => {
+test('a queued clone a chat or a task joined fails as not authorised once the permission is removed', async () => {
   const { box, release } = await heldQueue();
   const joined = ensureCheckout('devbox', 'notes');
-  setMachineAutoClone('notes', 'devbox', false);
+  joined.catch(() => {});
+  setMachineAuthorised('notes', 'devbox', false);
   await release();
-  assert.equal((await joined).cloned, true);
-  assert.deepEqual(clones(box), ['o/ehr', 'o/notes']);
-});
-
-test('a queued clone retried by hand runs although the runner is excluded', async () => {
-  const { box, release } = await heldQueue();
-  setMachineAutoClone('notes', 'devbox', false);
-  await retryClone('devbox', 'notes');
-  await release();
-  assert.deepEqual(clones(box), ['o/ehr', 'o/notes']);
+  await assert.rejects(joined, { code: 'not_authorised' });
+  assert.deepEqual(clones(box), ['o/ehr']);
 });
 
 const clonedInto = (box) => [...box.dirs.keys()].sort();
@@ -393,48 +394,50 @@ for (const infoFails of [false, true]) {
     if (infoFails) box.info = async () => { throw new Error('refused'); };
   };
 
-  test(`an excluded runner is not cloned to when a reload forgot its home ${how}`, async () => {
+  test(`a runner whose permission was removed is not cloned to when a reload forgot its home ${how}`, async () => {
     const { box, release } = await heldQueue();
-    setMachineAutoClone('notes', 'devbox', false);
+    setMachineAuthorised('notes', 'devbox', false);
     forget(box);
     await release();
     assert.deepEqual(clones(box), ['o/ehr']);
   });
 
-  test(`an excluded runner gets no queued install when a reload forgot its home ${how}`, async () => {
+  test(`a runner whose permission was removed gets no queued install when a reload forgot its home ${how}`, async () => {
     const dir = '/home/zoe/src/notes';
     setInstallChoice('notes', 'devbox', 'yes');
     const { box, release } = await heldQueue(useBox(fakeBox({
       dirs: { [dir]: 'https://github.com/o/notes.git' }, files: [`${dir}/package-lock.json`],
     })));
-    setMachineAutoClone('notes', 'devbox', false);
+    setMachineAuthorised('notes', 'devbox', false);
     forget(box);
     await release();
     assert.equal(box.shells.length, 0);
   });
 }
 
-test('an install skipped while excluded runs once the runner is taken back in', async () => {
-  const lock = '/home/zoe/src/notes/package-lock.json';
+test('an install skipped without permission runs once it is given back', async () => {
+  const dir = '/home/zoe/src/notes';
   setInstallChoice('notes', 'devbox', 'yes');
-  const { box, release } = await heldQueue(useBox(fakeBox({ files: [lock] })));
-  // A chat needs it, so the clone runs; the install is still the board's own idea.
+  const { box, release } = await heldQueue(useBox(fakeBox({
+    dirs: { [dir]: 'https://github.com/o/notes.git' }, files: [`${dir}/package-lock.json`],
+  })));
+  // A chat uses the checkout that is there; the install is still the board's own idea.
   const joined = ensureCheckout('devbox', 'notes');
-  setMachineAutoClone('notes', 'devbox', false);
+  setMachineAuthorised('notes', 'devbox', false);
   await release();
   await joined;
   assert.equal(box.shells.length, 0);
   assert.equal(checkoutStatus('devbox', 'notes').status, 'done');
-  assert.equal((await machineRow('notes', 'devbox')).installed, false);
+  assert.equal((await machineRow('notes', 'devbox')).installOutcome, null);
   // A later clone-only job must not make the board forget what it owes.
   await ensureCheckout('devbox', 'notes');
   await idle();
 
-  setMachineAutoClone('notes', 'devbox', true);
+  setMachineAuthorised('notes', 'devbox', true);
   assert.deepEqual(pairs(await sweep('devbox', 'notes')), ['devbox/notes']);
   await idle();
   assert.equal(box.shells.length, 1);
-  assert.equal((await machineRow('notes', 'devbox')).installed, true);
+  assert.equal((await machineRow('notes', 'devbox')).installOutcome, 'ran');
   // This install leaves no `node_modules` (nothing to put there): not repeated.
   assert.deepEqual(await sweep('devbox', 'notes'), []);
 });
@@ -457,11 +460,11 @@ test('a clone the update put off is deferred only while the sweep will run it ag
   assert.equal(checkoutStatus('devbox', 'notes').code, 'upgrading');
   assert.equal((await machineRow('notes', 'devbox')).deferred, true);
 
-  setMachineAutoClone('notes', 'devbox', false);
-  assert.equal((await machineRow('notes', 'devbox')).deferred, false, 'excluded: only by hand');
+  setMachineAuthorised('notes', 'devbox', false);
+  assert.equal((await machineRow('notes', 'devbox')).deferred, false, 'no permission: only by hand');
 
   // There by now and no install accepted: the sweep has nothing to run.
-  setMachineAutoClone('notes', 'devbox', true);
+  setMachineAuthorised('notes', 'devbox', true);
   box.dirs.set('/home/zoe/src/notes', 'https://github.com/o/notes.git');
   assert.equal((await machineRow('notes', 'devbox')).deferred, false);
   checkoutHooks.holdsNewWork = () => false;
@@ -560,21 +563,187 @@ test('the real client says `reachable` on the first answer and after an outage, 
   }
 });
 
+const IDLE = { status: 'idle', step: null, error: null, code: null, skipped: { take: null, install: null } };
+
 test('the rows say what each machine has of a project', async () => {
-  setMachineAutoClone('ehr', 'devbox', false);
+  setMachineAuthorised('ehr', 'devbox', false);
   setInstallChoice('ehr', 'devbox', 'no');
   useBox(fakeBox({ dirs: { '/home/zoe/src/ehr': 'x' } }));
   const rows = await machineRows('ehr');
   assert.deepEqual(rows.map((r) => r.machine), ['local', 'devbox']);
   assert.equal(rows[0].reason, 'local');
-  assert.equal(rows[0].nodeModules, false);
+  assert.deepEqual([rows[0].checkout, rows[0].nodeModules, rows[0].authorised], ['missing', false, null]);
   assert.deepEqual(rows[1], {
-    machine: 'devbox', kind: 'runner', eligible: false, reason: 'excluded', autoClone: false, present: true,
-    job: { status: 'idle', step: null, error: null, code: null }, deferred: false, install: 'no', installed: false, nodeModules: false,
+    machine: 'devbox', kind: 'runner', eligible: false, reason: 'not_authorised', authorised: false, present: true,
+    checkout: 'wrong_origin', repoPath: '/home/zoe/src/ehr', nodeModules: false, installer: null, noLockfile: null,
+    installOutcome: null, job: IDLE, deferred: false, install: 'no',
   });
   assert.deepEqual(await machineRow('ehr', 'devbox'), rows[1]);
   await assert.rejects(machineRows('ghost'), { status: 404 });
   await assert.rejects(machineRow('ehr', 'nowhere'), { status: 404 });
+});
+
+const DIR = '/home/zoe/src/ehr';
+const OURS = { [DIR]: 'https://github.com/o/ehr.git' };
+const undecided = () => saveProjects(['ehr', 'notes'].map((id) => ({ ...entry(id, `o/${id}`), machines: undefined })));
+const authorisedOn = (project) => machineOptionsOf(project, 'devbox').authorised;
+
+test('a row says what a ready checkout installs with, and records an undecided one as authorised', async () => {
+  undecided();
+  useBox(fakeBox({ dirs: OURS, files: [`${DIR}/pnpm-lock.yaml`] }));
+  const row = await machineRow('ehr', 'devbox');
+  assert.deepEqual(
+    [row.checkout, row.installer, row.noLockfile, row.authorised, row.eligible],
+    ['ready', 'pnpm', false, true, true],
+  );
+  assert.equal(authorisedOn('ehr'), true);
+  const missing = await machineRow('notes', 'devbox');
+  assert.deepEqual([missing.checkout, missing.noLockfile, missing.authorised], ['missing', null, null]);
+  useBox(fakeBox({ dirs: OURS }));
+  assert.equal((await machineRow('ehr', 'devbox')).noLockfile, true);
+});
+
+for (const [kind, spec] of [
+  ['a convention path', {}],
+  ['a path written in the config', { projects: { ehr: { repoPath: DIR, worktreeRoot: `${DIR}-wt` } } }],
+]) {
+  test(`a sweep records a correct copy on ${kind} as authorised, without fetching or starting a job`, async () => {
+    undecided();
+    const box = useBox(fakeBox({ dirs: OURS }), spec);
+    assert.deepEqual(await sweep(), []);
+    assert.equal(authorisedOn('ehr'), true);
+    assert.equal(authorisedOn('notes'), null);
+    assert.equal(fetches(box).length, 0);
+    assert.equal(checkoutStatus('devbox', 'ehr').status, 'idle');
+  });
+}
+
+test('a sweep never grants again what was removed, nor takes another repository for a copy', async () => {
+  undecided();
+  setMachineAuthorised('ehr', 'devbox', false);
+  useBox(fakeBox({ dirs: { ...OURS, '/home/zoe/src/notes': 'https://github.com/o/other.git' } }));
+  await sweep();
+  assert.deepEqual([authorisedOn('ehr'), authorisedOn('notes')], [false, null]);
+});
+
+test('a permission removed stays removed when the project is removed and imported again, although the copy is there', async () => {
+  undecided();
+  const box = useBox(fakeBox({ dirs: OURS }));
+  setMachineAuthorised('ehr', 'devbox', false);
+  removeProject('ehr');
+  // As the import route restores it.
+  const { machines: choices, ...old } = removedProjectFor({ id: 'ehr' });
+  saveProjects([...listProjects(), { ...old, machines: withoutAuthorisations(choices) }]);
+  await sweep();
+  assert.equal((await machineRow('ehr', 'devbox')).authorised, false);
+  assert.equal(authorisedOn('ehr'), false);
+  assert.deepEqual(clones(box).filter((r) => r === 'o/ehr'), []);
+});
+
+/** A runner whose worktree folder cannot be made: the install step fails before any installer. */
+function noWorktreeRoot() {
+  const box = withLock();
+  const real = box.fs.mkdir;
+  box.fs.mkdir = async () => { throw new Error('disk full'); };
+  return { box, mend: () => { box.fs.mkdir = real; } };
+}
+
+test('a failure before any installer starts is no install outcome, and the sweeps still leave it to be retried by hand', async () => {
+  setInstallChoice('ehr', 'devbox', 'yes');
+  const { box, mend } = noWorktreeRoot();
+  await sweep(undefined, 'ehr');
+  await idle();
+  assert.equal(checkoutStatus('devbox', 'ehr').status, 'failed');
+  assert.equal((await machineRow('ehr', 'devbox')).installOutcome, null);
+  mend();
+  await retryTick();
+  await idle();
+  await ensureCheckout('devbox', 'ehr');   // a later clone-only job
+  assert.deepEqual(await sweep(undefined, 'ehr', { retryFailed: false }), []);
+  assert.deepEqual(await sweep(undefined, 'ehr'), []);
+  assert.equal(box.shells.length, 0);
+  await retryClone('devbox', 'ehr');
+  await idle();
+  assert.equal(box.shells.length, 1);
+});
+
+test('apply saves every choice and starts only what is not there', async () => {
+  undecided();
+  const box = useBox(fakeBox());
+  const out = await applyMachineChoices('ehr', { devbox: { take: true } });
+  assert.deepEqual(out.results, { devbox: { outcome: 'started' } });
+  assert.deepEqual(out.machines.map((r) => r.machine), ['local', 'devbox']);
+  await idle();
+  assert.deepEqual(clones(box), ['o/ehr']);
+  assert.equal((await applyMachineChoices('ehr', { devbox: { take: true } })).results.devbox.outcome, 'already_there');
+  assert.equal((await applyMachineChoices('ehr', { devbox: { take: false } })).results.devbox.outcome, 'saved');
+  assert.equal(authorisedOn('ehr'), false);
+  assert.equal(clones(box).length, 1);
+});
+
+test('apply installs where dependencies are missing, and starts nothing where they are there', async () => {
+  undecided();
+  const box = useBox(fakeBox({ dirs: OURS, files: [`${DIR}/package-lock.json`] }));
+  box.shell = async (command) => { box.shells.push(command); box.files.add(`${DIR}/node_modules`); return yes(); };
+  assert.equal((await applyMachineChoices('ehr', { devbox: { install: 'yes' } })).results.devbox.outcome, 'started');
+  await idle();
+  assert.equal((await applyMachineChoices('ehr', { devbox: { install: 'yes' } })).results.devbox.outcome, 'already_there');
+  await idle();
+  assert.equal(box.shells.length, 1);
+  assert.deepEqual(clones(box), []);
+});
+
+test('apply clones with the install, and says why it cannot start', async () => {
+  undecided();
+  const box = useBox(fakeBox({ files: [`${DIR}/package-lock.json`] }));
+  assert.equal((await applyMachineChoices('ehr', { devbox: { take: true, install: 'yes' } })).results.devbox.outcome, 'started');
+  await idle();
+  assert.deepEqual([clones(box).length, box.shells.length], [1, 1]);
+
+  useBox(fakeBox(), { projects: { notes: { repoPath: '/srv/notes', worktreeRoot: '/srv/notes-wt' } } });
+  const written = (await applyMachineChoices('notes', { devbox: { take: true } })).results.devbox;
+  assert.deepEqual([written.outcome, written.code], ['refused', 'missing']);
+
+  undecided();
+  const other = useBox(fakeBox({ dirs: { [DIR]: 'https://github.com/o/other.git' } }));
+  const wrong = (await applyMachineChoices('ehr', { devbox: { take: true } })).results.devbox;
+  assert.deepEqual([wrong.outcome, wrong.code], ['refused', 'wrong_origin']);
+  assert.deepEqual(clones(other), []);
+
+  checkoutHooks.holdsNewWork = () => true;
+  useBox(fakeBox());
+  const held = (await applyMachineChoices('ehr', { devbox: { take: true } })).results.devbox;
+  assert.deepEqual([held.outcome, held.code], ['refused', 'upgrading']);
+});
+
+test('apply just saves the choices for a runner that is offline', async () => {
+  undecided();
+  const box = useBox(fakeBox());
+  box.home = null;
+  box.info = async () => { throw new Error('connection refused'); };
+  box.fs.exists = async () => { throw new Error('connection refused'); };
+  const out = await applyMachineChoices('ehr', { devbox: { take: true, install: 'yes' } });
+  assert.deepEqual(out.results.devbox, { outcome: 'saved' });
+  assert.deepEqual(machineOptionsOf('ehr', 'devbox'), { authorised: true, install: 'yes' });
+  assert.equal(checkoutsBusy().length, 0);
+});
+
+test('apply checks the whole request before saving any of it', async () => {
+  undecided();
+  useBox(fakeBox());
+  const good = { take: true };
+  for (const [status, choices] of [
+    [400, undefined], [400, {}], [400, []],
+    [404, { devbox: good, nowhere: good }],
+    [400, { devbox: good, local: { take: true } }],
+    [400, { devbox: { take: 'yes' } }],
+    [400, { devbox: { take: true, install: null } }],
+    [400, { devbox: { authorised: true } }],
+  ]) {
+    await assert.rejects(applyMachineChoices('ehr', choices), { status }, JSON.stringify(choices));
+  }
+  assert.deepEqual(machineOptionsOf('ehr', 'devbox'), { authorised: null, install: null });
+  await assert.rejects(applyMachineChoices('ghost', { devbox: good }), { status: 404 });
 });
 
 test('a runner that does not answer leaves `present` unknown', async () => {

@@ -8,7 +8,7 @@ import { config } from '../src/config.js';
 import { saveProjects, listProjects } from '../src/projects.js';
 import { machines, registerRunnerClient } from '../src/machine.js';
 import { startPrepare, prepareStatus, resetPrepare, PrepareError } from '../src/prepare.js';
-import { checkoutHooks, ensureCheckout } from '../src/checkout.js';
+import { checkoutHooks, ensureCheckout, installOutcome } from '../src/checkout.js';
 import { tempDir } from './teardown.mjs';
 
 // Checkouts on the board's own machine, with real files.
@@ -21,11 +21,12 @@ after(() => {
 });
 
 const who = { assignee: 'a', reviewer: 'r' };
+const authorised = { devbox: { authorised: true } };
 saveProjects([
-  { id: 'hfs', name: 'hfs', ...who, repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot },
-  { id: 'ehr', name: 'EHR', ...who, repo: 'eterceros/EHR', repoPath: 'C:/Users/edson/src/EHR', worktreeRoot: 'C:/Users/edson/src/EHR-wt' },
-  { id: 'notes', name: 'notes', ...who, repo: 'eterceros/notes', repoPath: 'C:/Users/edson/src/notes', worktreeRoot: 'C:/Users/edson/src/notes-wt' },
-  { id: 'norepo', name: 'norepo', ...who, repo: null, repoPath: 'C:/Users/edson/src/norepo', worktreeRoot: 'C:/Users/edson/src/norepo-wt' },
+  { id: 'hfs', name: 'hfs', ...who, machines: authorised, repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot },
+  { id: 'ehr', name: 'EHR', ...who, machines: authorised, repo: 'eterceros/EHR', repoPath: 'C:/Users/edson/src/EHR', worktreeRoot: 'C:/Users/edson/src/EHR-wt' },
+  { id: 'notes', name: 'notes', ...who, machines: authorised, repo: 'eterceros/notes', repoPath: 'C:/Users/edson/src/notes', worktreeRoot: 'C:/Users/edson/src/notes-wt' },
+  { id: 'norepo', name: 'norepo', ...who, machines: authorised, repo: null, repoPath: 'C:/Users/edson/src/norepo', worktreeRoot: 'C:/Users/edson/src/norepo-wt' },
   { id: 'gone', name: 'gone', ...who, repo: null, repoPath: path.join(here, 'gone'), worktreeRoot: path.join(here, 'gone-wt') },
 ]);
 
@@ -226,7 +227,7 @@ test('refusals: an unknown machine or project, and a runner project without a Gi
   await assert.rejects(() => startPrepare('nowhere', 'ehr'), (e) => e.status === 404);
   await assert.rejects(() => startPrepare('devbox', 'ghost'), (e) => e.status === 404);
   await assert.rejects(() => startPrepare('devbox', 'norepo'), (e) => e.status === 400 && /no GitHub repository/.test(e.message));
-  assert.deepEqual(prepareStatus('devbox', 'ehr'), { status: 'idle', step: null, lines: [], error: null });
+  assert.deepEqual(prepareStatus('devbox', 'ehr'), { status: 'idle', step: null, lines: [], error: null, skipped: { take: null, install: null } });
 });
 
 /**
@@ -259,20 +260,21 @@ test('the machine of the board only installs: no clone, no worktree root, no rep
   assert.ok(!existsSync(`${repo}-wt`));
 });
 
-test('a local install is refused when node_modules exists, or there is no checkout', async () => {
+test('where there is a node_modules nothing is installed and nothing fails; no checkout is still refused', async () => {
   const { repo, calls } = useLocal();
   mkdirSync(path.join(repo, 'node_modules'));
-  await assert.rejects(() => startPrepare('local', 'here'),
-    (e) => e instanceof PrepareError && e.status === 409 && e.code === 'node_modules_exists');
   await assert.rejects(() => startPrepare('local', 'gone'), (e) => e.status === 400 && e.code === 'repo_path_missing');
+  await startPrepare('local', 'here');
+  const end = await finished('local', 'here');
+  assert.equal(end.status, 'done', end.error);
+  assert.deepEqual(end.skipped, { take: null, install: 'present' });
   assert.equal(calls.length, 0);
-  assert.equal(prepareStatus('local', 'here').status, 'idle');
 });
 
-test('node_modules that appears after the request fails the run before installing', async () => {
+test('node_modules that appears after the request is left alone', async () => {
   const { repo, calls } = useLocal();
   const local = machines().local;
-  // It appears while the job is looking for the lockfile, before its second look.
+  // It appears while the job is looking for the lockfile, before it looks for it.
   const real = local.fs;
   local.fs = {
     exists: async (p) => {
@@ -282,9 +284,88 @@ test('node_modules that appears after the request fails the run before installin
   };
   await startPrepare('local', 'here');
   const end = await finished('local', 'here');
-  assert.equal(end.status, 'failed');
-  assert.equal(end.code, 'node_modules_exists');
+  assert.equal(end.status, 'done', end.error);
+  assert.equal(end.skipped.install, 'present');
   assert.equal(calls.length, 0);
+});
+
+/** A runner whose first install fails and leaves a node_modules behind. */
+function halfInstalled(lockfile) {
+  const dir = '/home/zoe/src/EHR';
+  const box = fakeBox({ files: [dir, `${dir}/.git`, `${dir}/${lockfile}`] });
+  let failing = true;
+  box.shell = async (command) => {
+    box.calls.push(['shell', command]);
+    box.files.add(`${dir}/node_modules`);
+    return failing ? { ok: false, code: 1, stdout: '', stderr: 'boom' } : { ok: true, code: 0, stdout: '', stderr: '' };
+  };
+  useBox(box);
+  const run = async () => { await startPrepare('devbox', 'ehr'); return finished('devbox', 'ehr'); };
+  return { box, dir, run, mend: () => { failing = false; }, shells: () => box.calls.filter((c) => c[0] === 'shell').length };
+}
+
+test('after a failed install pnpm runs again in place', async () => {
+  const { dir, run, mend, shells } = halfInstalled('pnpm-lock.yaml');
+  assert.equal((await run()).status, 'failed');
+  mend();
+  const end = await run();
+  assert.equal(end.status, 'done', end.error);
+  assert.equal(shells(), 2);
+  assert.equal(installOutcome('devbox', 'ehr', dir), 'ran');
+  await run();
+  assert.equal(shells(), 2, 'and is not repeated once it ran');
+  assert.equal(installOutcome('devbox', 'ehr', dir), 'present');
+});
+
+test('after a failed install npm asks for node_modules to be removed by hand, every time until it is', async () => {
+  const { box, dir, run, mend, shells } = halfInstalled('package-lock.json');
+  assert.equal((await run()).status, 'failed');
+  mend();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const end = await run();
+    assert.deepEqual([end.status, end.code], ['failed', 'partial_install']);
+    assert.match(end.error, /by hand/);
+  }
+  assert.equal(shells(), 1);
+  assert.ok(box.files.has(`${dir}/node_modules`), 'nothing was deleted');
+  box.files.delete(`${dir}/node_modules`);
+  assert.equal((await run()).status, 'done');
+  assert.equal(shells(), 2);
+});
+
+test('a run that fails before any installer leaves a healthy node_modules healthy', async () => {
+  const dir = '/home/zoe/src/EHR';
+  const box = fakeBox({ files: [dir, `${dir}/.git`, `${dir}/package-lock.json`, `${dir}/node_modules`] });
+  useBox(box);
+  const mkdir = box.fs.mkdir;
+  box.fs.mkdir = async () => { throw new Error('disk full'); };
+  await startPrepare('devbox', 'ehr');
+  assert.equal((await finished('devbox', 'ehr')).status, 'failed');
+  assert.equal(installOutcome('devbox', 'ehr', dir), null);
+  box.fs.mkdir = mkdir;
+  await startPrepare('devbox', 'ehr');
+  const end = await finished('devbox', 'ehr');
+  assert.deepEqual([end.status, end.code ?? null, end.skipped.install], ['done', null, 'present']);
+});
+
+test('a missing pnpm is no failed install: a node_modules the owner makes afterwards is left alone', async () => {
+  const { repo, calls } = useLocal({ lockfile: 'pnpm-lock.yaml', platform: 'win32', pnpm: false });
+  await startPrepare('local', 'here');
+  assert.equal((await finished('local', 'here')).code, 'installer_missing');
+  mkdirSync(path.join(repo, 'node_modules'));
+  await startPrepare('local', 'here');
+  const end = await finished('local', 'here');
+  assert.deepEqual([end.status, end.skipped.install], ['done', 'present'], end.error);
+  assert.deepEqual(calls, [['where', 'pnpm']]);
+});
+
+test('without a lockfile the outcome is that there is nothing to install', async () => {
+  const dir = '/home/zoe/src/EHR';
+  useBox(fakeBox({ files: [dir, `${dir}/.git`] }));
+  await startPrepare('devbox', 'ehr');
+  const end = await finished('devbox', 'ehr');
+  assert.deepEqual(end.skipped, { take: 'present', install: 'nothing' });
+  assert.equal(installOutcome('devbox', 'ehr', dir), 'nothing');
 });
 
 test('a second request during a local install joins it, although node_modules is there by then', async () => {

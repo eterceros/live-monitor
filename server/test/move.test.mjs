@@ -419,6 +419,13 @@ test('un destino que no contesta y uno cuyo git worktree list falla son un bloqu
     const ghost = await move.moveBlockers(task, 'ghost');
     assert.match(ghost.find((b) => b.code === 'target_git')?.text ?? '', /worktree list/, JSON.stringify(ghost));
 
+    // Not authorised there: that is the blocker, instead of the Prepare one.
+    const unasked = await move.moveBlockers(task, 'vacio');
+    assert.ok(unasked.some((b) => b.code === 'project_not_authorised' && /authorise/.test(b.text)), JSON.stringify(unasked));
+    assert.ok(!unasked.some((b) => b.code === 'project_not_prepared'), JSON.stringify(unasked));
+
+    const { setMachineAuthorised } = await import('../src/projects.js');
+    setMachineAuthorised(task.project, 'vacio', true);
     const vacio = await move.moveBlockers(task, 'vacio');
     const missing = vacio.find((b) => b.code === 'project_not_prepared')?.text ?? '';
     assert.match(missing, /not on vacio yet.*Use Prepare/, JSON.stringify(vacio));

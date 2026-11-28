@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { machines, machineFor, ensureHome, declaredProject, DEFAULT_PROJECTS_ROOT } from './machine.js';
-import { projectOf, baseBranchOf, machineOptionsOf } from './projects.js';
+import { projectOf, baseBranchOf, machineOptionsOf, adoptMachine } from './projects.js';
 import { config } from './config.js';
 import { DEFAULT_PROJECT_ID } from './keys.js';
 import { parseGitHubRemote, detectRepo } from './repo-identity.js';
@@ -18,6 +18,11 @@ import { classifyRepoState } from './worktree.js';
  * reserved sibling directory, checked there, and only then renamed into place.
  * Whatever already sits at the final path is never deleted or overwritten: it is checked, and
  * what is wrong with it is reported.
+ *
+ * A project only arrives on a runner the owner authorised for it
+ * ({@link assertAuthorised}). Nothing else is gated: a checkout already there
+ * keeps working, and a correct one counts as that permission while the owner
+ * has not decided ({@link adoptCheckout}).
  *
  * On the board's own machine there is nothing to clone or check: only a caller
  * that passes `install` gets a job there, and it just runs the install.
@@ -46,6 +51,60 @@ export const checkoutHooks = {
   readiness: checkoutReadiness,
 };
 
+/**
+ * Refuses to put a project on a runner nobody authorised it for. The board's
+ * own machine passes: nothing is ever cloned there.
+ *
+ * @param {string} machine
+ * @param {string} project
+ * @throws {CheckoutError} `not_authorised` (403), with `.machine` and `.project`.
+ */
+export function assertAuthorised(machine, project) {
+  if (machine === 'local' || machines()[machine]?.kind === 'local') return;
+  if (machineOptionsOf(project, machine).authorised === true) return;
+  const error = new CheckoutError(
+    `The project "${project}" is not authorised on ${machine}, so it is not cloned there: authorise it for that runner and retry`,
+    'not_authorised',
+    403,
+  );
+  throw Object.assign(error, { machine, project });
+}
+
+/**
+ * The refusal a caller must see at once rather than on a job: a runner with no
+ * checkout and no permission to get one. A runner that cannot be asked passes,
+ * and its job says what is wrong.
+ *
+ * @param {object} machine the project's view of it (`machineFor`).
+ * @param {string} project
+ * @throws {CheckoutError} `not_authorised`.
+ */
+export async function assertArrivalAllowed(machine, project) {
+  if (machineOptionsOf(project, machine.name).authorised === true) return;
+  let there;
+  try {
+    there = await machine.fs.exists(machine.repoPath);
+  } catch {
+    return;
+  }
+  if (!there) assertAuthorised(machine.name, project);
+}
+
+/**
+ * A correct copy already on a runner counts as permission: stores it while the
+ * owner has not decided. A permission removed (`false`) is never granted again.
+ */
+export function adoptCheckout(machine, project) {
+  if (machines()[machine]?.kind !== 'runner' || !projectOf(project)) return;
+  if (machineOptionsOf(project, machine).authorised !== null) return;
+  try {
+    adoptMachine(project, machine);
+  } catch (e) {
+    // The copy keeps working without it; it is looked at again next time.
+    console.error(`[checkout] could not record that ${project} is on ${machine}: ${e.message}`);
+  }
+}
+
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const KEEP_LINES = 30;
 
@@ -53,7 +112,7 @@ const KEEP_LINES = 30;
 const NO_ACCESS_RE = /could not resolve to a repository|repository not found|not logged in|gh auth login|authentication failed|permission denied \(publickey\)|could not read (username|password)|terminal prompts disabled|HTTP 40[134]|correct access rights|write access to repository not granted/i;
 
 /**
- * `change` fires with `{machine, project, status, step, error, code}` each time
+ * `change` fires with `{machine, project, status, step, error, code, skipped}` each time
  * a job's status or step changes; never for a log line.
  */
 export const checkoutEvents = new EventEmitter();
@@ -110,32 +169,11 @@ export async function checkoutReadiness(machine, {
   repo, baseBranch = 'main', repoPath = machine.repoPath, onLine, fetchTimeoutMs = checkoutHooks.fetchTimeoutMs,
 } = {}) {
   const where = `${repoPath} on ${machine.name}`;
-  const not = (code, reason, error = new CheckoutError(reason, code)) => ({ ready: false, code, reason, error });
   const git = (args, timeoutMs = checkoutHooks.probeTimeoutMs, extra = {}) => machine.exec('git', ['-C', repoPath, ...args], { timeoutMs, ...extra });
 
   if (!repo) return not('no_repo', 'the project has no GitHub repository (owner/name) set: set it in the project settings');
-  if (!await machine.fs.exists(repoPath)) return not('missing', `there is no checkout at ${where}`);
-  const incomplete = () => not('incomplete',
-    `${where} exists but is not a complete git checkout (an interrupted clone, or something else): it was left untouched. Move it away or fix it, then retry.`);
-  if (!await machine.fs.exists(machine.path.join(repoPath, '.git'))) return incomplete();
-  // A non-empty `--show-cdup` means git skipped a broken `.git` and found a parent repository.
-  const top = await git(['rev-parse', '--show-cdup']);
-  if (!top.ok || top.stdout.trim()) return incomplete();
-
-  // Every git call below runs inside `repoPath`.
-  const view = { repoPath, exec: (...args) => machine.exec(...args) };
-  const state = async () => classifyRepoState(view, baseBranch);
-
-  const origin = await git(['remote', 'get-url', 'origin']);
-  if (!origin.ok) {
-    const error = await state();
-    if (error?.code === 'no_remote') return not(error.code, error.message, error);
-    return not('no_remote', `the checkout at ${where} has no origin remote: ${tail(origin)}`);
-  }
-  const found = originRepo(origin.stdout);
-  if (!found || found.toLowerCase() !== repo.toLowerCase()) {
-    return not('wrong_origin', `the checkout at ${where} has origin ${found ?? (origin.stdout.trim() || '(none)')}, not ${repo}: it was left untouched`);
-  }
+  const wrong = await shapeProblem(machine, { repo, baseBranch, repoPath });
+  if (wrong) return wrong;
 
   const fetched = await git(['fetch', '--prune', 'origin'], fetchTimeoutMs, { onLine });
   if (!fetched.ok) {
@@ -148,16 +186,65 @@ export async function checkoutReadiness(machine, {
 
   const base = await git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${baseBranch}`]);
   if (!base.ok) {
-    const error = await state();
+    const error = await repoState(machine, repoPath, baseBranch);
     if (error) return not(error.code, error.message, error);
     return not('base_missing', `origin/${baseBranch} does not resolve in ${where}: check the project's base branch`);
   }
   return { ready: true };
 }
 
+/**
+ * What sits at the checkout's path, without the network: `missing`, `ready` (a
+ * git checkout of `repo`; nothing is fetched), `incomplete` or `wrong_origin`
+ * (another `origin`, or none).
+ *
+ * @returns {Promise<'missing'|'ready'|'incomplete'|'wrong_origin'>}
+ * @throws if the runner cannot be reached.
+ */
+export async function checkoutShape(machine, { repo, baseBranch = 'main', repoPath = machine.repoPath } = {}) {
+  const wrong = await shapeProblem(machine, { repo, baseBranch, repoPath });
+  if (!wrong) return 'ready';
+  return wrong.code === 'missing' || wrong.code === 'incomplete' ? wrong.code : 'wrong_origin';
+}
+
+const not = (code, reason, error = new CheckoutError(reason, code)) => ({ ready: false, code, reason, error });
+
+// Every git call of it runs inside `repoPath`.
+const repoState = (machine, repoPath, baseBranch) => classifyRepoState(
+  { repoPath, exec: (...args) => machine.exec(...args) }, baseBranch,
+);
+
+/** The part of {@link checkoutReadiness} that needs no network: what is wrong, or null. */
+async function shapeProblem(machine, { repo, baseBranch, repoPath }) {
+  const where = `${repoPath} on ${machine.name}`;
+  const git = (args) => machine.exec('git', ['-C', repoPath, ...args], { timeoutMs: checkoutHooks.probeTimeoutMs });
+
+  if (!await machine.fs.exists(repoPath)) return not('missing', `there is no checkout at ${where}`);
+  const incomplete = () => not('incomplete',
+    `${where} exists but is not a complete git checkout (an interrupted clone, or something else): it was left untouched. Move it away or fix it, then retry.`);
+  if (!await machine.fs.exists(machine.path.join(repoPath, '.git'))) return incomplete();
+  // A non-empty `--show-cdup` means git skipped a broken `.git` and found a parent repository.
+  const top = await git(['rev-parse', '--show-cdup']);
+  if (!top.ok || top.stdout.trim()) return incomplete();
+
+  const origin = await git(['remote', 'get-url', 'origin']);
+  if (!origin.ok) {
+    const error = await repoState(machine, repoPath, baseBranch);
+    if (error?.code === 'no_remote') return not(error.code, error.message, error);
+    return not('no_remote', `the checkout at ${where} has no origin remote: ${tail(origin)}`);
+  }
+  const found = originRepo(origin.stdout);
+  if (!found || found.toLowerCase() !== repo.toLowerCase()) {
+    return not('wrong_origin', `the checkout at ${where} has origin ${found ?? (origin.stdout.trim() || '(none)')}, not ${repo}: it was left untouched`);
+  }
+  return null;
+}
+
+const nothingSkipped = () => ({ take: null, install: null });
+
 // `code` appears only on a failure that has one.
 const view = (job) => ({
-  status: job.status, step: job.step, lines: [...job.lines], error: job.error,
+  status: job.status, step: job.step, lines: [...job.lines], error: job.error, skipped: { ...job.skipped },
   ...(job.code ? { code: job.code } : {}),
 });
 
@@ -170,7 +257,7 @@ function update(job, patch = {}) {
   const { machine, project, status, step, error, code } = job;
   // A listener that fails must not fail the job.
   try {
-    checkoutEvents.emit('change', { machine, project, status, step, error, code });
+    checkoutEvents.emit('change', { machine, project, status, step, error, code, skipped: { ...job.skipped } });
   } catch (e) {
     console.error(`[checkout] change listener failed: ${e.message}`);
   }
@@ -179,11 +266,13 @@ function update(job, patch = {}) {
 /**
  * The last (or current) job of this project on this machine. `status`: idle,
  * queued, running, done, failed. A failed job also carries the error's `code`,
- * when it has one.
+ * when it has one. `skipped` says what the job found already there: `take`
+ * (`present`: the checkout) and `install` (`present`: `node_modules`;
+ * `nothing`: no lockfile).
  */
 export function checkoutStatus(machineName, projectId) {
   const job = jobs.get(keyOf(machineName, projectId));
-  return job ? view(job) : { status: 'idle', step: null, lines: [], error: null };
+  return job ? view(job) : { status: 'idle', step: null, lines: [], error: null, skipped: nothingSkipped() };
 }
 
 const unfinished = (job) => job.status === 'queued' || job.status === 'running';
@@ -216,17 +305,29 @@ function deferred() {
 
 /**
  * How the last install attempted in each checkout ended since the board started:
- * `ran` or `failed`, by pair and path. It outlives the job (a later clone-only
- * job, or a skipped install, says nothing about it) but not a new clone there.
- * An install the board's update put off was never attempted.
+ * `ran`, `failed`, or why no installer ran (`present`, `nothing`), by pair and
+ * path. It outlives the job (a later clone-only job, or an install no longer
+ * wanted, says nothing about it) but not a new clone there. An install the
+ * board's update put off was never attempted.
  */
 const installOutcomes = new Map();
+/** Same keys: an install asked there that failed before any installer started, so it has no outcome. */
+const failedEarly = new Set();
 
 const installKey = (machineName, projectId, repoPath) => `${keyOf(machineName, projectId)}\n${repoPath}`;
 
-/** `ran`, `failed` or null when no install was attempted there; see `installOutcomes`. */
+/** `ran`, `failed`, `present`, `nothing`, or null when none was attempted there; see `installOutcomes`. */
 export function installOutcome(machineName, projectId, repoPath) {
   return installOutcomes.get(installKey(machineName, projectId, repoPath)) ?? null;
+}
+
+/**
+ * True once an install was tried there, also one that failed before any
+ * installer started: either way the board does not try it again by itself.
+ */
+export function installTried(machineName, projectId, repoPath) {
+  const key = installKey(machineName, projectId, repoPath);
+  return installOutcomes.has(key) || failedEarly.has(key);
 }
 
 /** True when this pair's last job got as far as having the checkout there. */
@@ -262,8 +363,8 @@ async function dropIfUnwanted(job) {
 }
 
 /**
- * Makes sure the checkout of a project is on a machine, cloning it if missing.
- * Does not create the worktree root. The job is registered before this returns
+ * Makes sure the checkout of a project is on a machine, cloning it if missing
+ * and authorised there (else `not_authorised`). Does not create the worktree root. The job is registered before this returns
  * its promise, so {@link checkoutStatus} sees it at once.
  *
  * A checkout is cloned only where the runner's `projectsRoot` convention put
@@ -278,9 +379,11 @@ async function dropIfUnwanted(job) {
  * @param {string} projectId
  * @param {object} [options]
  * @param {(line: string) => void} [options.onLine] progress, including what the job already said.
- * @param {(machine, tools: {push: Function, setStep: Function}) => Promise<void>} [options.install]
- *   runs on the queue once the checkout is ready. Only the callers that pass one
- *   wait for it (and see it fail); the others are answered at "ready".
+ * @param {(machine, tools: {push: Function, setStep: Function, started: Function, lastOutcome: string|null}) => Promise<'present'|'nothing'|void>} [options.install]
+ *   runs on the queue once the checkout is ready, and answers why it ran no
+ *   installer (nothing when it did). It calls `started` right before running
+ *   one: a failure before that is no install outcome. Only the callers that pass one wait for it
+ *   (and see it fail); the others are answered at "ready".
  * @param {{clone: () => boolean, install: () => boolean, settled?: () => void}} [options.stillWanted]
  *   passed by a caller nobody asked (background cloning). While only such
  *   callers hold a job, `clone` and `install` are asked again at its turn in the
@@ -313,7 +416,7 @@ export async function ensureCheckout(machineName, projectId, { onLine, install, 
       machine: machineName, project: projectId, repo, local,
       status: 'running', step: local ? 'install' : 'check', lines: [], error: null, code: null,
       listeners: new Set(), install: null, ready: deferred(), done: deferred(),
-      asked: false, installAsked: false, stillWanted: null, checkoutReady: false,
+      asked: false, installAsked: false, stillWanted: null, checkoutReady: false, skipped: nothingSkipped(),
     };
     jobs.set(key, job);
   }
@@ -378,16 +481,23 @@ async function runJob(job) {
         }
         assertNotUpgrading();
         const where = installKey(job.machine, job.project, machine.repoPath);
+        let skipped;
+        let started = false;
         try {
-          await job.install(machine, {
+          skipped = await job.install(machine, {
             push: (line) => push(job, line),
             setStep: (step) => update(job, { step }),
+            started: () => { started = true; },
+            lastOutcome: installOutcomes.get(where) ?? null,
           });
         } catch (e) {
-          installOutcomes.set(where, 'failed');
+          // With no installer run, what was known about this checkout still holds.
+          if (started) installOutcomes.set(where, 'failed');
+          else failedEarly.add(where);
           throw e;
         }
-        installOutcomes.set(where, 'ran');
+        job.skipped.install = skipped ?? null;
+        installOutcomes.set(where, skipped ?? 'ran');
       });
     }
     // No `await` between reading `job.install` and this, or between the install's turn and this.
@@ -436,7 +546,7 @@ function offConvention(machineName, projectId) {
  * Whether the board may clone this project on this machine on its own, and if
  * not, the first reason why: `unknown_machine`, `local`, `unknown_project`,
  * `no_repo`, `default_project`, `explicit_path`, `projects_root_off`,
- * `excluded` or `home_unknown`. `home_unknown` goes away once the runner has
+ * `not_authorised` or `home_unknown`. `home_unknown` goes away once the runner has
  * answered `/info` (`ensureHome`). Looks at nothing on the runner and asks it
  * nothing.
  *
@@ -454,10 +564,13 @@ export function backgroundEligible(machineName, projectId) {
   const declared = config.machines?.[machineName]?.projectsRoot;
   const root = declared === undefined ? DEFAULT_PROJECTS_ROOT : declared;
   if (typeof root !== 'string' || !root.trim()) return no('projects_root_off');
-  if (!machineOptionsOf(projectId, machineName).autoClone) return no('excluded');
-  if (!declaredProject(machineName, projectId)) {
-    return no(root.trim().startsWith('~') && !base.home ? 'home_unknown' : 'projects_root_off');
-  }
+  const paths = declaredProject(machineName, projectId);
+  // A `~` root gives no path until the runner has told its home.
+  const homeUnknown = !paths && root.trim().startsWith('~') && !base.home;
+  // A runner that can never hold it says so before any permission is asked for.
+  if (!paths && !homeUnknown) return no('projects_root_off');
+  if (machineOptionsOf(projectId, machineName).authorised !== true) return no('not_authorised');
+  if (homeUnknown) return no('home_unknown');
   return { eligible: true, reason: null };
 }
 
@@ -469,6 +582,8 @@ async function bringCheckout(job) {
   const check = async () => {
     const state = await checkoutHooks.readiness(machine, options);
     if (!state.ready) throw state.error;
+    job.skipped.take = 'present';
+    adoptCheckout(job.machine, job.project);
   };
 
   let cloned = false;
@@ -476,6 +591,8 @@ async function bringCheckout(job) {
   if (await machine.fs.exists(repoPath)) {
     await check();
   } else {
+    // A job nobody asked for is given up at its turn instead (`dropIfUnwanted`).
+    if (job.asked) assertAuthorised(job.machine, job.project);
     if (!job.install && !isConventionPath(job.machine, job.project)) {
       throw new CheckoutError(
         `There is no checkout at ${repoPath} on ${job.machine}. That path is set in the board's config, so it is not cloned automatically: `
@@ -491,10 +608,12 @@ async function bringCheckout(job) {
         await check();
         return false;
       }
+      assertAuthorised(job.machine, job.project);
       assertNotUpgrading();
       update(job, { step: 'clone' });
       await clone(job, machine, options);
       installOutcomes.delete(installKey(job.machine, job.project, repoPath));
+      failedEarly.delete(installKey(job.machine, job.project, repoPath));
       return true;
     });
   }
@@ -502,6 +621,7 @@ async function bringCheckout(job) {
 }
 
 async function clone(job, machine, options) {
+  assertAuthorised(job.machine, job.project);
   const { repoPath, path } = machine;
   const parent = path.dirname(repoPath);
   // A name only this step creates, so a leftover of an interrupted run is ours to remove.
@@ -523,6 +643,9 @@ async function clone(job, machine, options) {
     }
     const state = await checkoutHooks.readiness(machine, { ...options, repoPath: temp });
     if (!state.ready) throw state.error;
+
+    // Removed while it was cloning: it does not arrive, and only the clone's own folder goes.
+    assertAuthorised(job.machine, job.project);
 
     // `-n` and `-T`: never over, nor inside, something that appeared meanwhile.
     // `mv -n` may exit 0 without moving, so the outcome is read from the disk.
@@ -557,4 +680,5 @@ export function resetCheckouts() {
   jobs.clear();
   queues.clear();
   installOutcomes.clear();
+  failedEarly.clear();
 }

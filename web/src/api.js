@@ -315,12 +315,19 @@ export const api = {
     if (!res.ok) throw Object.assign(new Error(data.error ?? res.statusText), { status: res.status, data });
     return data;
   },
-  // Each machine's copy of a project: clone state, whether the board clones it
-  // there unasked, and the remembered install answer.
+  // Each machine's copy of a project: clone state, whether the project is
+  // allowed there, and the remembered install answer.
   projectMachines: (project) => get(`/api/projects/${encodeURIComponent(project)}/machines`),
   retryClone: (project, machine) => send(`/api/projects/${encodeURIComponent(project)}/machines/${encodeURIComponent(machine)}/clone`),
-  // `{ autoClone?, install? }`; answers the machine's row.
+  // `{ authorised?, install? }`; answers the machine's row.
   setMachineOptions: (project, machine, options) => send(`/api/projects/${encodeURIComponent(project)}/machines/${encodeURIComponent(machine)}/options`, options),
+  // `{ [machine]: { take?, install? } }`, what the machines table confirmed;
+  // answers `{ results, machines }`.
+  applyMachines: (project, machines) => send(`/api/projects/${encodeURIComponent(project)}/machines/apply`, { machines }),
+  // A project chat stopped because its runner may not take the project: run the
+  // waiting message, or drop it. A chat is named by its `blocked.key` and `chatId`.
+  resumeBlockedChat: ({ key, chatId }) => send('/api/chats/blocked/resume', { key, chatId }),
+  discardBlockedChat: ({ key, chatId }) => send('/api/chats/blocked/discard', { key, chatId }),
   moveTask: (project, issue, body) => send(`${T(project, issue)}/move`, body),
   retryMove: (project, issue) => send(`${T(project, issue)}/move/retry`),
   discardMove: (project, issue) => send(`${T(project, issue)}/move/discard`),

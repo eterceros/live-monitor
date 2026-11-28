@@ -541,39 +541,64 @@ test('per-machine choices are validated, stored only when they say something, an
   const first = await withProjectsFile(undefined);
   await capturingLog(async () => first.saveProjects([entry({ id: 'beta' }), entry({ id: 'cat' })]));
   assert.equal(Object.hasOwn(first.projectOf('cat'), 'machines'), false);
-  assert.deepEqual(first.machineOptionsOf('cat', 'devbox'), { autoClone: true, install: null });
-  assert.deepEqual(first.machineOptionsOf('cat', 'constructor'), { autoClone: true, install: null });
+  assert.deepEqual(first.machineOptionsOf('cat', 'devbox'), { authorised: null, install: null });
+  assert.deepEqual(first.machineOptionsOf('cat', 'constructor'), { authorised: null, install: null });
 
   const before = first.projectOf('cat');
   await capturingLog(async () => {
-    first.setMachineAutoClone('cat', 'devbox', false);
+    first.setMachineAuthorised('cat', 'devbox', false);
     first.setInstallChoice('cat', 'devbox', 'yes');
     first.setInstallChoice('cat', 'local', 'no');
   });
   assert.equal(Object.hasOwn(before, 'machines'), false, 'an entry already handed out is not edited');
-  const expected = { devbox: { autoClone: false, install: 'yes' }, local: { install: 'no' } };
+  const expected = { devbox: { authorised: false, install: 'yes' }, local: { install: 'no' } };
   assert.deepEqual(JSON.parse(readFileSync(FILE, 'utf8'))[1].machines, expected);
 
   seq += 1;
   const again = await import(`../src/projects.js?case=${seq}`);
   assert.deepEqual(again.projectOf('cat').machines, expected);
-  assert.deepEqual(again.machineOptionsOf('cat', 'devbox'), { autoClone: false, install: 'yes' });
-  assert.deepEqual(again.machineOptionsOf('beta', 'devbox'), { autoClone: true, install: null });
+  assert.deepEqual(again.machineOptionsOf('cat', 'devbox'), { authorised: false, install: 'yes' });
+  assert.deepEqual(again.machineOptionsOf('beta', 'devbox'), { authorised: null, install: null });
 
+  await capturingLog(async () => again.setMachineAuthorised('cat', 'devbox', true));
+  assert.equal(again.machineOptionsOf('cat', 'devbox').authorised, true);
   await capturingLog(async () => {
-    again.setMachineAutoClone('cat', 'devbox', true);
+    again.setMachineAuthorised('cat', 'devbox', null);
     again.setInstallChoice('cat', 'devbox', null);
     again.setInstallChoice('cat', 'local', null);
   });
   assert.equal(Object.hasOwn(JSON.parse(readFileSync(FILE, 'utf8'))[1], 'machines'), false, 'back to the defaults, no field');
 
-  assert.throws(() => again.setMachineAutoClone('nobody', 'devbox', false), /no project is registered as/);
-  assert.throws(() => again.setMachineAutoClone('cat', 'devbox', 'no'), /true or false/);
-  assert.throws(() => again.setMachineAutoClone('cat', '', false), /machine name/);
+  assert.throws(() => again.setMachineAuthorised('nobody', 'devbox', false), /no project is registered as/);
+  assert.throws(() => again.setMachineAuthorised('cat', 'devbox', 'no'), /true, false or null/);
+  assert.throws(() => again.setMachineAuthorised('cat', 'local', true), /own machine/);
+  assert.throws(() => again.setMachineAuthorised('cat', '', false), /machine name/);
   assert.throws(() => again.setInstallChoice('cat', 'devbox', 'maybe'), /"yes", "no" or null/);
   assert.throws(() => again.setInstallChoice('cat', '__proto__', 'yes'), /machine name/);
-  for (const bad of [[], 'x', { devbox: 'yes' }, { devbox: { autoClone: 'no' } }, { devbox: { install: true } }]) {
+  for (const bad of [[], 'x', { devbox: 'yes' }, { devbox: { authorised: 'no' } }, { devbox: { install: true } }]) {
     assert.throws(() => again.saveProjects([entry({ machines: bad })]), /\.machines/, JSON.stringify(bad));
   }
   rmSync(FILE, { force: true });
+});
+
+test('the old autoClone key is dropped, never read as permission; the local machine keeps no permission', async () => {
+  const projects = await withProjectsFile([entry({
+    machines: { devbox: { autoClone: true }, other: { autoClone: false, install: 'no' }, local: { authorised: true } },
+  })]);
+  await capturingLog(async () => {
+    assert.deepEqual(projects.projectOf('beta').machines, { other: { install: 'no' } });
+    assert.equal(projects.machineOptionsOf('beta', 'devbox').authorised, null);
+    assert.equal(projects.machineOptionsOf('beta', 'other').authorised, null);
+  });
+  rmSync(FILE, { force: true });
+});
+
+test('withoutAuthorisations drops the permissions given, and keeps the removed ones and the install answers', async () => {
+  const projects = await withProjectsFile(undefined);
+  assert.deepEqual(
+    projects.withoutAuthorisations({ a: { authorised: true, install: 'yes' }, b: { authorised: false } }),
+    { a: { install: 'yes' }, b: { authorised: false } },
+  );
+  assert.equal(projects.withoutAuthorisations({ b: { authorised: true } }), undefined);
+  assert.equal(projects.withoutAuthorisations(undefined), undefined);
 });

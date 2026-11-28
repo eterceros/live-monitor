@@ -5,6 +5,13 @@ export default {
   asker: { board: 'Das Board fragt', claude: 'Claude fragt' },
 
   panel: {
+    blockedText: '{machine} darf dieses Projekt nicht übernehmen. Deine Nachricht wartet hier und wurde nicht gesendet.',
+    blockedReady: '{machine} ist jetzt erlaubt. Deine Nachricht wartet noch hier.',
+    blockedFailed: 'Die wartende Nachricht konnte nicht gesendet werden: {error}',
+    blockedBusy: 'Die Nachricht wartet noch und wurde nicht gesendet: {reason}',
+    blockedContinue: 'Erlaubt: fortfahren',
+    blockedDiscard: 'Verwerfen',
+    placeholderBlocked: 'Eine Nachricht wartet: Was du schreibst, wird eingereiht',
     modelSwitch: {
       title: 'Modell wechseln',
       text: 'Ein Modellwechsel liest die ganze Unterhaltung ohne Cache neu ein. Fortfahren?',
@@ -137,6 +144,7 @@ export default {
       pending: 'erreicht ihn im nächsten Schritt',
       inline: 'mitten im Zug zugestellt',
       next: 'am Ende des Zugs gesendet',
+      discarded: 'verworfen: wurde nicht gesendet',
     },
     qStatus: {
       pending: 'wartet auf deine Antwort',

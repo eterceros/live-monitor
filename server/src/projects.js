@@ -193,10 +193,14 @@ function strOrNull(value, where) {
 /** What may be remembered about installing dependencies on one machine. */
 const INSTALL_CHOICES = ['yes', 'no'];
 
+/** The board's own machine: nothing is cloned there, so there is nothing to authorise. */
+const isLocalMachine = (name) => name === 'local' || config.machines?.[name]?.kind === 'local';
+
 /**
  * The per-machine choices of a project in canonical shape, or `undefined` when
- * they say nothing. Only what differs from the default is kept: `autoClone:
- * false` (excluded from background cloning) and `install`.
+ * they say nothing. Only what was decided is kept: `authorised` (either way: a
+ * removed permission is not the same as none) and `install`. Other keys, the
+ * old `autoClone` among them, are dropped.
  */
 function machinesOf(raw, where) {
   if (!isPlainObject(raw)) throw new Error(`${where}: expected an object, not ${JSON.stringify(raw)}`);
@@ -206,11 +210,11 @@ function machinesOf(raw, where) {
     if (!name || name === '__proto__') throw new Error(`${where}: invalid machine name ${JSON.stringify(name)}`);
     if (!isPlainObject(value)) throw new Error(`${at}: expected an object, not ${JSON.stringify(value)}`);
     const choice = {};
-    if (value.autoClone !== undefined && value.autoClone !== null) {
-      if (typeof value.autoClone !== 'boolean') {
-        throw new Error(`${at}.autoClone: expected true or false, not ${JSON.stringify(value.autoClone)}`);
+    if (value.authorised !== undefined && value.authorised !== null) {
+      if (typeof value.authorised !== 'boolean') {
+        throw new Error(`${at}.authorised: expected true or false, not ${JSON.stringify(value.authorised)}`);
       }
-      if (!value.autoClone) choice.autoClone = false;
+      if (name !== 'local') choice.authorised = value.authorised;
     }
     if (value.install !== undefined && value.install !== null) {
       if (!INSTALL_CHOICES.includes(value.install)) {
@@ -424,6 +428,21 @@ function load() {
 /* -------------------------------------------------------------------------
  * The API
  * ---------------------------------------------------------------------- */
+
+/** `${id}\n${machine}`: correct copies found while there is no `projects.json`; see {@link adoptMachine}. */
+const adopted = new Set();
+const adoptedKey = (id, machine) => `${id}\n${machine}`;
+
+/**
+ * True while there is no `projects.json` to read: the registry is derived from
+ * `config` and follows its edits.
+ *
+ * @returns {boolean}
+ */
+export function registryIsSeeded() {
+  load();
+  return cache === null;
+}
 
 /**
  * Every registered project, in file order — which is display order for the
@@ -658,12 +677,14 @@ export function setGhAccount(id, { ghUser, assignee } = {}) {
  *
  * @param {string} projectId
  * @param {string} machine
- * @returns {{autoClone: boolean, install: 'yes'|'no'|null}}
+ * @returns {{authorised: boolean|null, install: 'yes'|'no'|null}} `authorised`
+ *   is null while the owner has not decided.
  */
 export function machineOptionsOf(projectId, machine) {
   const all = projectOf(projectId)?.machines;
   const own = all && Object.hasOwn(all, machine) ? all[machine] : undefined;
-  return { autoClone: own?.autoClone !== false, install: own?.install ?? null };
+  const found = adopted.has(adoptedKey(projectId, machine)) ? true : null;
+  return { authorised: own?.authorised ?? found, install: own?.install ?? null };
 }
 
 /** Writes one per-machine choice through the single writer; the cached entry is never edited in place. */
@@ -681,18 +702,59 @@ function setMachineChoice(fn, id, machine, patch) {
 }
 
 /**
- * Includes a machine in background cloning of a project, or excludes it. Only
- * the exclusion is stored.
+ * Authorises a project to be put on a runner (`true`), removes that permission
+ * (`false`, which the board never grants again by itself) or forgets the
+ * decision (`null`).
  *
  * @param {string} id
  * @param {string} machine
- * @param {boolean} value
+ * @param {boolean|null} value
  * @returns {Project} the saved entry.
- * @throws {Error} on an unknown project, no machine name or a non-boolean.
+ * @throws {Error} on an unknown project, no machine name, the board's own
+ *   machine or another value.
  */
-export function setMachineAutoClone(id, machine, value) {
-  if (typeof value !== 'boolean') throw new Error(`setMachineAutoClone: expected true or false, not ${JSON.stringify(value)}`);
-  return setMachineChoice('setMachineAutoClone', id, machine, { autoClone: value });
+export function setMachineAuthorised(id, machine, value) {
+  if (value !== null && typeof value !== 'boolean') {
+    throw new Error(`setMachineAuthorised: expected true, false or null, not ${JSON.stringify(value)}`);
+  }
+  if (isLocalMachine(machine)) throw new Error(`setMachineAuthorised: ${machine} is the board's own machine`);
+  const saved = setMachineChoice('setMachineAuthorised', id, machine, { authorised: value });
+  // The owner's word replaces what was found, `null` included.
+  adopted.delete(adoptedKey(id, machine));
+  return saved;
+}
+
+/**
+ * Records that a runner has a correct copy of a project the owner never decided
+ * about, which counts as permission. On a board with no `projects.json` this is
+ * only kept in memory: writing the file would freeze the config seed, and
+ * `config.json` edits would stop applying. A restart finds the copy again.
+ *
+ * @param {string} id
+ * @param {string} machine
+ * @throws {Error} as {@link setMachineAuthorised}.
+ */
+export function adoptMachine(id, machine) {
+  if (registryIsSeeded()) adopted.add(adoptedKey(id, machine));
+  else setMachineAuthorised(id, machine, true);
+}
+
+/**
+ * The per-machine choices a project keeps when it is imported again: all but
+ * the permissions given, which are asked for again. A removed one stays
+ * removed, so a copy still there does not grant it back.
+ *
+ * @param {Project['machines']} choices
+ * @returns {Project['machines']|undefined}
+ */
+export function withoutAuthorisations(choices) {
+  const kept = Object.entries(choices ?? {})
+    .map(([name, choice]) => {
+      const { authorised, ...rest } = choice;
+      return [name, authorised === false ? choice : rest];
+    })
+    .filter(([, rest]) => Object.keys(rest).length);
+  return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
 /**
@@ -854,6 +916,7 @@ export function removeProject(id) {
   // re-import of the same checkout restores them. Written only here, on remove.
   const kept = readRemoved().filter((r) => r.id !== gone.id && repoKey(r.repoPath) !== repoKey(gone.repoPath));
   writeRemoved([...kept, structuredClone(gone)]);
+  for (const key of adopted) if (key.startsWith(adoptedKey(id, ''))) adopted.delete(key);
   return saveProjects(list.filter((p) => p.id !== id));
 }
 

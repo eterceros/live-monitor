@@ -21,6 +21,7 @@ import MoveDialog from './components/MoveDialog.jsx';
 import PrTitleDialog from './components/PrTitleDialog.jsx';
 import ReviewerDialog from './components/ReviewerDialog.jsx';
 import { ASK_EVERY_TIME, readyPick, settingsPick } from './reviewerRules.js';
+import { authorisedNow } from './projectMachines.js';
 import { actionKey, createInflight } from './inflight.js';
 import ModelsDialog from './components/ModelsDialog.jsx';
 import CloseIssueDialog from './components/CloseIssueDialog.jsx';
@@ -141,7 +142,8 @@ export default function App() {
   // The project dialogs live here: the empty state, the bar and the manager all open them.
   const [importOpen, setImportOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
-  const [installFor, setInstallFor] = useState(null); // project id
+  // The machines table: { project, focusMachine?, then? }; `then` is what a missing permission blocked.
+  const [installFor, setInstallFor] = useState(null);
   const [crView, setCrView] = useState(null);   // { issue, reviewId }
   const [pollStarting, setPollStarting] = useState(false); // between the click and the first answer
   const [refreshingGit, setRefreshingGit] = useState(false);
@@ -422,6 +424,29 @@ export default function App() {
   /** What to call a project on screen; a registry the server has not sent yet leaves the id. */
   const projectName = (id) => projects.find((p) => p.id === id)?.name || id;
 
+  const openMachines = (project, focusMachine = null, then = null) => setInstallFor({ project, focusMachine, then });
+
+  // What waited goes on once, and only when the confirmation left its machine allowed.
+  const machinesApplied = (asked) => (response) => {
+    if (!authorisedNow(response, asked.focusMachine)) return;
+    const { then } = asked;
+    asked.then = null;
+    then?.();
+  };
+
+  const createWorktree = (project, issue) => api.createWorktree(project, issue).catch((e) => {
+    if (e.data?.code !== 'not_authorised' || !e.data.machine) return say(e);
+    return openMachines(project, e.data.machine, () => createWorktree(project, issue));
+  });
+
+  // A card stopped for lack of permission: a failed run is retried; with no
+  // failed run to retry, what was refused is creating the worktree.
+  const authoriseTask = (task) => openMachines(task.project, task.errorInfo?.machine ?? task.machine, () => (
+    task.state === 'error'
+      ? api.retry(task.project, task.issue).catch(say)
+      : createWorktree(task.project, task.issue)
+  ));
+
   /**
    * Changing project changes everything on screen: what is open belongs to the
    * project being left, so the panels and dialogs close rather than show
@@ -490,7 +515,7 @@ export default function App() {
     if (!project?.id) return;
     setProjects((list) => (list.some((p) => p.id === project.id) ? list : [...list, project]));
     selectProject(project.id);
-    setInstallFor(project.id);
+    openMachines(project.id);
     // And then the registry as the server has it, in case it filled in more.
     api.projects()
       .then((r) => { const list = Array.isArray(r) ? r : r?.projects; if (Array.isArray(list)) setProjects(list); })
@@ -1152,7 +1177,8 @@ export default function App() {
             side.expand();
             api.draftCrReplies(activeProject, issue, reviewId).catch(say);
           }}
-          onCreateWorktree={(issue) => api.createWorktree(activeProject, issue).catch(say)}
+          onCreateWorktree={(issue) => createWorktree(activeProject, issue)}
+          onAuthorise={authoriseTask}
           onStartStack={(issue) => api.startStack(activeProject, issue).catch(say)}
           onStopStack={(issue) => api.stopStack(activeProject, issue).catch(say)}
           onDeleteWorktree={async (issue) => {
@@ -1194,6 +1220,7 @@ export default function App() {
           machines={machines}
           machineStatus={machineStatus}
           initialTo={moveDialog.to}
+          onAuthorise={openMachines}
           onClose={() => setMoveDialog(null)}
         />
       )}
@@ -1207,12 +1234,17 @@ export default function App() {
           projects={projects} activeProject={activeProject} onClose={() => setManageOpen(false)}
           onImport={() => setImportOpen(true)} onSelect={selectProject}
           onToggleRestricted={toggleRestricted} onRemove={removeProject}
-          machines={machines} machineStatus={machineStatus} onInstall={setInstallFor}
+          machines={machines} machineStatus={machineStatus} onInstall={openMachines}
         />
       )}
       {/* After the manager, so it opens on top of it. */}
       {installFor && (
-        <InstallDepsDialog key={installFor} project={installFor} name={projectName(installFor)} onClose={() => setInstallFor(null)} />
+        <InstallDepsDialog
+          key={`${installFor.project}:${installFor.focusMachine ?? ''}`}
+          project={installFor.project} name={projectName(installFor.project)} focusMachine={installFor.focusMachine}
+          onApplied={installFor.then ? machinesApplied(installFor) : undefined}
+          onClose={() => setInstallFor(null)}
+        />
       )}
       {metricsOpen && <MetricsDialog project={activeProject} onClose={() => setMetricsOpen(false)} />}
 
@@ -1351,7 +1383,8 @@ export default function App() {
               onClose={() => setChatView(null)}
               onSend={(chatId, text, attachments, options) =>
                 wsRef.current?.sendChat(chatTask, chatId, text, attachments, options)}
-              onCreateWorktree={(issue) => api.createWorktree(chatTask.project, issue).catch(say)}
+              onCreateWorktree={(issue) => createWorktree(chatTask.project, issue)}
+              onAuthorise={openMachines}
               // The board's plan bubble in the chat opens the task's own plan
               // dialog, the same one as the card's «📝 Revisar plan».
               onReviewTaskPlan={() => setTaskDialog({ project: chatTask.project, issue: chatTask.issue, kind: 'plan' })}

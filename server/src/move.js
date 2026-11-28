@@ -15,7 +15,7 @@ import {
   worktreePathFor, localBranchExists, dirtyPaths, fetchBranch, aheadBehind, fastForwardTo, wipCommit,
   foreignWorktreeFor, dirSize,
 } from './worktree.js';
-import { baseBranchOf } from './projects.js';
+import { baseBranchOf, machineOptionsOf } from './projects.js';
 import { checkoutReadiness, projectRepo } from './checkout.js';
 import {
   assertMachineReady, gitBusyReason, closeTaskSessions, closeLiveSession, continuationContext,
@@ -594,6 +594,11 @@ function blockersFrom(task, to, source, target, { discardTargetLocal = false, re
     return blockers;
   }
   if (target.noCheckout) {
+    if (machineOptionsOf(task.project, to).authorised !== true) {
+      add('project_not_authorised',
+        `The project "${task.project}" is not on ${to}, and it is not authorised there: authorise it for that runner so it can be cloned`);
+      return blockers;
+    }
     add('project_not_prepared',
       `The project "${task.project}" is not on ${to} yet: nothing at ${target.noCheckout}. Use Prepare to clone it there and install its dependencies`);
     return blockers;
