@@ -53,7 +53,8 @@ const POSIX_INSTALLERS = [
     label: 'pnpm',
     // Where pnpm is missing this relies on corepack, which newer Node releases no
     // longer ship; it reads `packageManager`, and the user-level dir needs no sudo.
-    command: 'command -v pnpm >/dev/null 2>&1 || corepack enable --install-directory "$HOME/.local/bin"; '
+    // corepack does not create that dir, so on a fresh machine it is made first.
+    command: 'command -v pnpm >/dev/null 2>&1 || { mkdir -p "$HOME/.local/bin" && corepack enable --install-directory "$HOME/.local/bin"; }; '
       + 'export PATH="$HOME/.local/bin:$PATH"; pnpm install --frozen-lockfile',
   },
   NPM,

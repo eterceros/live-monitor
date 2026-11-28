@@ -347,4 +347,6 @@ test('on Windows npm needs no lookup; elsewhere pnpm keeps the corepack fallback
   assert.equal((await finished('local', 'here')).status, 'done');
   assert.equal(posix.calls.length, 1);
   assert.match(posix.calls[0][1], /corepack enable.*pnpm install --frozen-lockfile$/);
+  // `corepack enable --install-directory` fails on a directory that is not there.
+  assert.match(posix.calls[0][1], /mkdir -p "\$HOME\/\.local\/bin" && corepack enable --install-directory "\$HOME\/\.local\/bin"/);
 });
