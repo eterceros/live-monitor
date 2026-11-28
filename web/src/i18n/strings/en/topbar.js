@@ -109,6 +109,7 @@ export default {
     cloneNow: 'Clone now',
     machinesFailed: 'Could not read the state of the machines: {message}',
     cloneState: {
+      elsewhere: 'Something else is at {path}: fix it by hand',
       cloned: 'Cloned',
       notCloned: 'Not cloned',
       checking: 'Checking…',
