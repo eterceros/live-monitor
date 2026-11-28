@@ -121,7 +121,7 @@ export default function Topbar({
               {gitRefresh.busy ? <span className="tb-spin" aria-hidden="true"><Icon name="branch"/></span> : <Icon name="branch"/>}
             </button>
           )}
-          <span className="tb-poll-msg" aria-live="polite">{poll.msg ?? ''}</span>
+          <span className="tb-poll-msg" aria-live="polite" title={poll.msg || undefined}>{poll.msg ?? ''}</span>
         </div>
 
         <div className="tb-live" role="group" aria-label={t.topbar.bar.liveGroup}>

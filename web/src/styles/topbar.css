@@ -315,3 +315,44 @@ button.tb-chip:hover { background: var(--tint-neutral-hover); }
   .tb-metrics-text { display: none; }
   .tb-actions { gap: 0; }
 }
+
+/* ---- above the phone: a crowded bar gives way instead of overlapping ----
+   The search keeps a usable width; the live zone shrinks and, if that is still
+   not enough, scrolls, so its buttons stay reachable. */
+@media (min-width: 781px) {
+  /* A zero basis: the search takes what is left, the live zone only gives way when nothing is. */
+  .tb-search-zone { flex-basis: 0; min-width: 280px; }
+  .tb-search { min-width: 100px; }
+  .tb-poll-msg { flex: 0 1 auto; min-width: 0; }
+  .tb-live { flex: 0 1 auto; min-width: 0; overflow-x: auto; padding: 4px 0; }
+  .tb-live > * { flex: none; }
+  .tb-live .pl-chips { flex-wrap: nowrap; }
+  .tb-live .pl-chip-text { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (min-width: 781px) and (max-width: 1439px) {
+  .tb-brand-name, .tb-live .pl-chip-text { display: none; }
+}
+@media (min-width: 781px) and (max-width: 1099px) {
+  .tb-machine-name, .tb-conn-text { display: none; }
+}
+
+/* The same on the phone: search, refresh and git keep their size; the live zone
+   and a long project name are what give way. */
+@media (max-width: 780px) {
+  .tb-search-zone { flex: 1 0 auto; }
+  .tb-live { min-width: 44px; overflow-x: auto; padding: 4px 0; }
+  .tb-live > * { flex: none; }
+  .tb-live .pl-chips { flex-wrap: nowrap; }
+  .tb-live .pl-chip, .tb-live .pl-chip-machine { flex: none; }
+  .tb-identity { min-width: 0; }
+  .tb-picker { flex: 0 1 auto; max-width: 100%; overflow: hidden; }
+  .tb-picker-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+/* The narrowest phones: the two decorative icons make room for the project's name. */
+@media (max-width: 430px) {
+  .tb-brand-icon, .tb-picker > svg:first-child { display: none; }
+  .tb-brand { margin: 0; }
+  .tb { gap: 2px; padding-left: 8px; padding-right: 4px; }
+  .tb-identity { gap: 0; min-width: 76px; }
+  .tb-picker { gap: 2px; padding-left: 4px; padding-right: 4px; }
+}
