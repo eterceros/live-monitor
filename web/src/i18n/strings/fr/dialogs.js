@@ -119,6 +119,7 @@ export default {
     no: 'Ne pas installer',
     nodeModules: 'node_modules existe déjà : rien n’est installé ici.',
     installNow: 'Installer maintenant',
+    installed: 'Dépendances installées.',
     saving: 'Enregistrement…',
     loadFailed: 'Impossible de lire les machines : {message}',
     working: 'Préparation…',
@@ -126,6 +127,7 @@ export default {
     deferred: 'Le tableau se met à jour : réessaie quand la mise à jour sera terminée.',
     step: {
       queued: 'En attente…',
+      check: 'Vérification…',
       clone: 'Clonage…',
       worktrees: 'Création du dossier des worktrees…',
       install: 'Installation des dépendances…',

@@ -111,6 +111,7 @@ export default {
     cloneState: {
       cloned: 'Cloné',
       notCloned: 'Non cloné',
+      checking: 'Vérification…',
       cloning: 'Clonage…',
       queued: 'En attente…',
       installing: 'Installation des dépendances…',

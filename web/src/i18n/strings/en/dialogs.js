@@ -119,6 +119,7 @@ export default {
     no: 'Do not install',
     nodeModules: 'node_modules already exists: nothing is installed here.',
     installNow: 'Install now',
+    installed: 'Dependencies installed.',
     saving: 'Saving…',
     loadFailed: 'Could not read the machines: {message}',
     working: 'Preparing…',
@@ -126,6 +127,7 @@ export default {
     deferred: 'The board is updating: retry when the update has finished.',
     step: {
       queued: 'Queued…',
+      check: 'Checking…',
       clone: 'Cloning…',
       worktrees: 'Creating the worktrees folder…',
       install: 'Installing dependencies…',

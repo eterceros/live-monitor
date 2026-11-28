@@ -189,7 +189,7 @@ test('importing clones on the runner without waiting for the clone, and announce
   await until(() => held.length === 1, 'the runner to be asked to clone');
   assert.deepEqual(clones, ['nobody/widget']);
   await jobIs('widget', 'running');
-  const running = await until(() => checkoutMessages().find((m) => m.status === 'running'), 'the running message');
+  const running = await until(() => checkoutMessages().find((m) => m.step === 'clone'), 'the cloning message');
   assert.deepEqual(
     [running.project, running.machine, running.step, running.error],
     ['widget', 'devbox', 'clone', null],

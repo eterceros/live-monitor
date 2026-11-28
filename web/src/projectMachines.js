@@ -30,6 +30,17 @@ export function canRunAgain(row, drafted) {
 }
 
 /**
+ * What the install question says about a row at rest: `installed` once an
+ * install ran there and left its `node_modules`, `nodeModules` for the board's
+ * own machine when one it did not make is in the way, else nothing.
+ */
+export function restingNote(row) {
+  if (isBusy(row.job)) return null;
+  if (row.installed && row.nodeModules && row.job?.status !== 'failed') return 'installed';
+  return row.kind === 'local' && row.nodeModules ? 'nodeModules' : null;
+}
+
+/**
  * One line saying how a runner's copy of the project stands. A job in progress
  * or failed says more than what is on disk. «Deferred» is only said of work the
  * board will run again on its own (`row.deferred`).
@@ -37,7 +48,10 @@ export function canRunAgain(row, drafted) {
 export function cloneState(s, row, online) {
   const { job } = row;
   if (job?.status === 'queued') return s.queued;
-  if (isBusy(job)) return job.step === 'install' ? s.installing : s.cloning;
+  if (isBusy(job)) {
+    if (job.step === 'install') return s.installing;
+    return job.step === 'check' ? s.checking : s.cloning;
+  }
   if (job?.status === 'failed') return row.deferred ? s.deferred : fill(s.failed, { message: job.error });
   if (online === false || row.reason === 'home_unknown') return s.unreachable;
   if (row.present) return s.cloned;

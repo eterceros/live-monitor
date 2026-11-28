@@ -119,6 +119,7 @@ export default {
     no: 'Nicht installieren',
     nodeModules: 'node_modules existiert bereits: Hier wird nichts installiert.',
     installNow: 'Jetzt installieren',
+    installed: 'Abhängigkeiten installiert.',
     saving: 'Wird gespeichert…',
     loadFailed: 'Die Rechner konnten nicht gelesen werden: {message}',
     working: 'Wird vorbereitet…',
@@ -126,6 +127,7 @@ export default {
     deferred: 'Das Board wird aktualisiert: Versuche es erneut, wenn das Update fertig ist.',
     step: {
       queued: 'In der Warteschlange…',
+      check: 'Wird geprüft…',
       clone: 'Wird geklont…',
       worktrees: 'Worktree-Ordner wird angelegt…',
       install: 'Abhängigkeiten werden installiert…',

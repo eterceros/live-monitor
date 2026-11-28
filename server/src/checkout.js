@@ -311,7 +311,7 @@ export async function ensureCheckout(machineName, projectId, { onLine, install, 
   if (fresh) {
     job = {
       machine: machineName, project: projectId, repo, local,
-      status: 'running', step: local ? 'install' : 'clone', lines: [], error: null, code: null,
+      status: 'running', step: local ? 'install' : 'check', lines: [], error: null, code: null,
       listeners: new Set(), install: null, ready: deferred(), done: deferred(),
       asked: false, installAsked: false, stillWanted: null, checkoutReady: false,
     };
@@ -485,13 +485,14 @@ async function bringCheckout(job) {
     }
     cloned = await inMachineTurn(job, async () => {
       await dropIfUnwanted(job);
-      update(job, { step: 'clone' });
       // Looked at again: it may have appeared while this waited.
       if (await machine.fs.exists(repoPath)) {
+        update(job, { step: 'check' });
         await check();
         return false;
       }
       assertNotUpgrading();
+      update(job, { step: 'clone' });
       await clone(job, machine, options);
       installOutcomes.delete(installKey(job.machine, job.project, repoPath));
       return true;

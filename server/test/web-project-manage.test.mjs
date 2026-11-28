@@ -132,6 +132,26 @@ test('a card says «deferred» only of work the board will run again, and offers
   assert.equal(cloneState(s, runnerRow({ reason: 'default_project', present: false }), true), s.explicitPath);
 });
 
+test('the install question says it installed, and keeps the warning for a node_modules it did not make', async () => {
+  const { restingNote } = await logic();
+  const done = { job: { status: 'done' }, nodeModules: true };
+  for (const kind of ['local', 'runner']) {
+    assert.equal(restingNote(runnerRow({ ...done, kind, installed: true })), 'installed', kind);
+  }
+  assert.equal(restingNote(runnerRow({ ...done, kind: 'local', installed: false })), 'nodeModules');
+  assert.equal(restingNote(runnerRow({ ...done, installed: false })), null);
+  assert.equal(restingNote(runnerRow({ ...done, installed: true, nodeModules: false })), null, 'nothing to install, or gone');
+  assert.equal(restingNote(runnerRow({ kind: 'local', nodeModules: true, installed: false, job: failedJob() })), 'nodeModules');
+  assert.equal(restingNote(runnerRow({ ...done, kind: 'local', installed: true, job: { status: 'running' } })), null);
+});
+
+test('a job that only looks at an existing checkout is not called cloning', async () => {
+  const { cloneState } = await logic();
+  const s = (await cat('en')).manage.cloneState;
+  const busy = (step) => cloneState(s, runnerRow({ job: { status: 'running', step } }), true);
+  assert.deepEqual([busy('check'), busy('clone'), busy('install')], [s.checking, s.cloning, s.installing]);
+});
+
 test('the four catalogs carry the same new keys and holes', async () => {
   const es = await cat('es');
   for (const l of LANGS) {

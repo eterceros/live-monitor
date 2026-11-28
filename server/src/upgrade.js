@@ -397,7 +397,7 @@ export function idleReasons() {
   for (const job of checkoutsBusy()) {
     let text = `preparing ${job.repo} on ${job.machine} (${job.step})`;
     if (job.status === 'queued') text = `${job.repo} is waiting for its checkout on ${job.machine}`;
-    else if (job.step === 'clone') text = `cloning or checking ${job.repo} on ${job.machine}`;
+    else if (job.step === 'clone' || job.step === 'check') text = `cloning or checking ${job.repo} on ${job.machine}`;
     reasons.push({ project: job.project, issue: null, text, machine: job.machine });
   }
   return { reasons, warnings };

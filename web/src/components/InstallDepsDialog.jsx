@@ -3,7 +3,7 @@ import Dialog from './Dialog.jsx';
 import { useStrings } from '../i18n/useStrings.js';
 import { api } from '../api.js';
 import { fill } from '../i18n/index.js';
-import { isBusy, hostsProject, canRunAgain } from '../projectMachines.js';
+import { isBusy, hostsProject, canRunAgain, restingNote } from '../projectMachines.js';
 
 /**
  * The per-machine rows of one project (`GET /api/projects/:p/machines`), kept
@@ -151,6 +151,7 @@ export default function InstallDepsDialog({ project, name, onClose }) {
         const choice = draft[row.machine] ?? row.install ?? null;
         const failed = row.job?.status === 'failed';
         const retryable = canRunAgain(row, draft[row.machine]);
+        const resting = restingNote(row);
         const label = local ? fill(d.boardMachine, { machine: row.machine }) : row.machine;
         const option = (value, text, disabled) => (
           <label>
@@ -167,7 +168,7 @@ export default function InstallDepsDialog({ project, name, onClose }) {
             <legend>{label}</legend>
             {option('yes', d.yes, refused || busy)}{' '}
             {option('no', d.no, false)}
-            {refused && !busy && <p className="modal-caption">{d.nodeModules}</p>}
+            {resting && <p className="modal-caption" aria-live="polite">{d[resting]}</p>}
             {note && <p className="modal-caption" aria-live="polite">{busy && <span className="spinner" />} {note}</p>}
             {retryable && (
               <button type="button" className="btn btn-sm" disabled={saving}

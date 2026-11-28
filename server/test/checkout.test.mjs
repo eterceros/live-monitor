@@ -401,7 +401,7 @@ test('change events follow status and step, not log lines; a broken listener fai
       setStep('install');
     },
   });
-  assert.deepEqual(seen.map((e) => `${e.status}/${e.step}`), ['running/clone', 'running/install', 'done/null']);
+  assert.deepEqual(seen.map((e) => `${e.status}/${e.step}`), ['running/check', 'running/clone', 'running/install', 'done/null']);
   assert.deepEqual(seen.at(-1), { machine: 'devbox', project: 'ehr', status: 'done', step: null, error: null, code: null });
 
   seen.length = 0;
