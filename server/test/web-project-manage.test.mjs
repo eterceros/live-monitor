@@ -157,6 +157,19 @@ test('a job that only looks at an existing checkout is not called cloning', asyn
   assert.deepEqual([busy('check'), busy('clone'), busy('install')], [s.checking, s.cloning, s.installing]);
 });
 
+test('a card never calls cloned a folder that is not this project', async () => {
+  const { cloneState, cloneActions } = await logic();
+  const s = (await cat('en')).manage.cloneState;
+  for (const checkout of ['wrong_origin', 'incomplete']) {
+    const row = runnerRow({ checkout, present: true, repoPath: '/home/zoe/src/ehr' });
+    assert.equal(cloneState(s, row, true), s.elsewhere.replace('{path}', '/home/zoe/src/ehr'), checkout);
+    const actions = cloneActions(row);
+    assert.equal(actions.canClone, false, 'nothing is cloned over it');
+    assert.equal(actions.wraps, true, 'the path is read whole');
+  }
+  assert.equal(cloneState(s, runnerRow({ checkout: 'ready' }), true), s.cloned);
+});
+
 test('the four catalogs carry the same new keys and holes', async () => {
   const es = await cat('es');
   for (const l of LANGS) {

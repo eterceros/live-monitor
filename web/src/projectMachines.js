@@ -17,6 +17,9 @@ export const hostsProject = (row) => row.kind === 'local' || !['projects_root_of
 /** The copy is there and is the project's: nothing is left to take. */
 const hasCopy = (row) => row.checkout === 'ready';
 
+/** Something sits at the path that is not a usable copy of this project. */
+const otherThingThere = (row) => row.checkout === 'incomplete' || row.checkout === 'wrong_origin';
+
 /** A path the config itself sets: the server clones there only together with an install. */
 const setInConfig = (row) => row.reason === 'explicit_path' || row.reason === 'default_project';
 
@@ -53,7 +56,7 @@ export function cellOf(row, column, draft = {}) {
   if (column === 'take') {
     if (row.kind === 'local') return null;
     if (hasCopy(row)) return row.authorised === false ? grey(false, 'revoked') : grey(true, 'already');
-    if (row.checkout === 'incomplete' || row.checkout === 'wrong_origin') return grey(false, 'elsewhere');
+    if (otherThingThere(row)) return grey(false, 'elsewhere');
     if (isBusy(row.job)) return grey(true, 'progress');
     // Unknown is what an unreachable runner answers; it can still be allowed.
     return open(row.authorised === true, mine.take, row.checkout == null ? 'offline' : null);
@@ -228,6 +231,8 @@ export function cloneState(s, row, online) {
   }
   if (job?.status === 'failed') return row.deferred ? s.deferred : fill(s.failed, { message: job.error });
   if (online === false || row.reason === 'home_unknown') return s.unreachable;
+  // Something at the path is not yet a clone of this project.
+  if (otherThingThere(row)) return fill(s.elsewhere, { path: row.repoPath ?? '' });
   if (row.present) return s.cloned;
   if (row.authorised !== true) return s.notAllowed;
   // The default project's path is one the config sets too.
@@ -247,8 +252,8 @@ export function cloneActions(row) {
     // Without permission, a button that clones asks for it first.
     asksFirst: row.authorised !== true,
     canClone: !isBusy(row.job) && (retry || (byConvention && (failed || !row.present))),
-    // A failure carries the server's message: it wraps, never truncates.
-    wraps: failed && !row.deferred,
+    // A failure carries the server's message, and a foreign folder its path: both wrap.
+    wraps: (failed && !row.deferred) || (!failed && !isBusy(row.job) && otherThingThere(row)),
   };
 }
 

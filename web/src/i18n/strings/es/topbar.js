@@ -112,6 +112,7 @@ export default {
     cloneNow: 'Clonar ahora',
     machinesFailed: 'No se pudo leer el estado de las máquinas: {message}',
     cloneState: {
+      elsewhere: 'Hay otra cosa en {path}: arréglalo a mano',
       cloned: 'Clonado',
       notCloned: 'Sin clonar',
       checking: 'Comprobando…',
