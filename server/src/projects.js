@@ -366,9 +366,11 @@ function seed() {
     name: 'hfs',
     repoPath: config.project.repoPath,
     worktreeRoot: config.project.worktreeRoot,
-    repo: config.github.repo ?? null,
+    repo: config.github.repo || null,
     assignee: config.github.assignee,
-    reviewer: config.github.reviewer,
+    // The checked-in config says `""` for "nobody", which the registry refuses:
+    // left as is, no list holding the seed could ever be saved.
+    reviewer: config.github.reviewer || null,
     overrides: {},
   };
 }

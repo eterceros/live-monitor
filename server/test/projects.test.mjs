@@ -602,3 +602,16 @@ test('withoutAuthorisations drops the permissions given, and keeps the removed o
   assert.equal(projects.withoutAuthorisations({ b: { authorised: true } }), undefined);
   assert.equal(projects.withoutAuthorisations(undefined), undefined);
 });
+
+test('an empty configured reviewer seeds as null, so a list holding the seed can be saved', async () => {
+  const { listProjects, saveProjects } = await withProjectsFile(undefined);
+  const antes = config.github.reviewer;
+  try {
+    config.github.reviewer = '';
+    assert.equal(listProjects()[0].reviewer, null);
+    assert.equal(saveProjects([...listProjects(), entry()]).length, 2);
+  } finally {
+    config.github.reviewer = antes;
+    rmSync(FILE, { force: true });
+  }
+});

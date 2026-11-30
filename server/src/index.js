@@ -535,10 +535,36 @@ app.get('/api/projects/:project/tasks', (req, res) => {
 });
 
 /**
+ * Refuses a worktrees root that holds, or sits inside, the project's checkout,
+ * or any folder of another project: worktrees are named after branches and
+ * issues (`_proyecto`, `.qa/<issue>`), so two projects there would take, and
+ * delete, each other's.
+ */
+function assertOwnWorktreeRoot(project, others) {
+  // `path.relative` already ignores case on Windows.
+  const holds = (a, b) => {
+    const rel = path.relative(path.resolve(a), path.resolve(b));
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  const root = project.worktreeRoot;
+  const taken = [
+    ['the checkout', project.repoPath],
+    // A repeated id is left to the registry, which says so in its own words.
+    ...others.filter((p) => p.id !== project.id).flatMap((p) => [[`the checkout of "${p.id}"`, p.repoPath], [`the worktrees root of "${p.id}"`, p.worktreeRoot]]),
+  ];
+  for (const [what, dir] of taken) {
+    if (dir && (holds(root, dir) || holds(dir, root))) {
+      throw new Error(`worktreeRoot ${JSON.stringify(root)} overlaps ${what} (${dir})`);
+    }
+  }
+}
+
+/**
  * Importing a project: `{repoPath}` and as little else as possible, because
  * the checkout already knows the rest — the `origin` remote gives `repo`, the
  * convention gives `worktreeRoot` (`<checkout>-wt`), the last path segment
- * gives the id. 400 carries the registry's own refusal, word for word: it is
+ * gives the id and the name. Each of those four can be stated in the request,
+ * and what it states wins. 400 carries the registry's own refusal, word for word: it is
  * the one that knows why a forbidden override or a duplicate id is refused.
  *
  * The GitHub account (`ghUser`) is the one the remote already authenticates
@@ -563,15 +589,28 @@ app.post('/api/projects', async (req, res) => {
     if (requested && !isProfileId(requested)) throw new Error(`Perfil desconocido: ${requested}`);
     const kind = requested ?? detectProfile(repoPath);
     const segment = path.basename(repoPath);
+    const asked = {
+      id: pickText(body.id),
+      name: pickText(body.name),
+      repo: pickText(body.repo),
+      // Trailing separators go, except the one that makes a disk's root.
+      worktreeRoot: pickText(body.worktreeRoot)?.replace(/(?<=[^\\/:])[\\/]+$/, '') ?? null,
+    };
+    if (asked.repo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(asked.repo)) {
+      throw new Error(`repo must be owner/name, not ${JSON.stringify(asked.repo)}`);
+    }
+    if (asked.worktreeRoot && !path.isAbsolute(asked.worktreeRoot)) {
+      throw new Error(`worktreeRoot must be an absolute path, not ${JSON.stringify(asked.worktreeRoot)}`);
+    }
     const ghUser = pickText(body.ghUser) ?? await detectGhUser(repoPath);
     const entry = {
-      id: segment.toLowerCase(),
-      name: segment,
+      id: asked.id ?? segment.toLowerCase(),
+      name: asked.name ?? segment,
       repoPath,
-      worktreeRoot: `${repoPath}-wt`,
+      worktreeRoot: asked.worktreeRoot ?? `${repoPath}-wt`,
       // null when the remote is not a GitHub one the board can read; the
       // registry accepts that and `github.js` decides what to do about it.
-      repo: detectRepo(repoPath),
+      repo: asked.repo ?? detectRepo(repoPath),
       // The assignee comes from the request, else the project's account, else
       // the board's; the reviewer is never inherited from hfs: a new project
       // has none until a person picks one (`needsReviewer` on «Listo para revisión»).
@@ -594,13 +633,21 @@ app.post('/api/projects', async (req, res) => {
     // A project removed earlier comes back with its settings; what the request
     // states explicitly wins, and `restricted` stays cleared. So do the runners
     // it was authorised on, or removed from: that is asked again.
-    const old = removedProjectFor({ id: entry.id, repoPath });
+    const sameCheckout = removedProjectFor({ repoPath });
+    const old = sameCheckout ?? removedProjectFor({ id: entry.id });
     let toSave = entry;
     if (old) {
       const { restricted: _r, machines: choices, ...rest } = old;
       const keptChoices = withoutAuthorisations(choices);
       if (keptChoices) rest.machines = keptChoices;
-      toSave = { ...rest, ...entry, name: rest.name ?? entry.name, id: entry.id };
+      toSave = { ...rest, ...entry, name: asked.name ?? rest.name ?? entry.name };
+      // Only for the checkout they were set on: the same id elsewhere is a
+      // different folder, with its own remote and its own worktrees.
+      if (sameCheckout) {
+        for (const k of ['id', 'worktreeRoot']) if (rest[k] && !asked[k]) toSave[k] = rest[k];
+        // The remote may have changed since: what the checkout says now wins.
+        toSave.repo = entry.repo ?? rest.repo ?? null;
+      }
       for (const k of ['assignee', 'reviewer', 'language', 'baseBranch', 'ghUser']) {
         if (rest[k] !== undefined && pickText(body[k]) === null) toSave[k] = rest[k];
       }
@@ -616,12 +663,14 @@ app.post('/api/projects', async (req, res) => {
         missing: ['assignee'],
       });
     }
+    // On the final value: the default and a restored one can overlap too.
+    assertOwnWorktreeRoot(toSave, listProjects());
     const saved = saveProjects([...listProjects(), toSave]);
-    forgetRemovedProject({ id: entry.id, repoPath });
+    forgetRemovedProject({ id: toSave.id, repoPath });
     broadcast({ type: 'snapshot', ...snapshot() });
     // Not awaited: the import never waits on a runner. `sweep` never rejects.
-    void sweep(undefined, entry.id);
-    const project = saved.find((p) => p.id === entry.id);
+    void sweep(undefined, toSave.id);
+    const project = saved.find((p) => p.id === toSave.id);
     const warnings = await accountWarnings(project);
     return res.status(201).json(warnings.length ? { ...project, warnings } : project);
   } catch (e) {
