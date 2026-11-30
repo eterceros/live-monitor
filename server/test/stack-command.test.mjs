@@ -541,3 +541,71 @@ test('publicStack quita los registros de parada y las sobras, y deja lo demás',
   assert.ok(stack.services.a.stop && stack.leftover, 'no toca el original');
   assert.equal(publicStack(null), null);
 });
+
+/**
+ * Stands for another board's server on the port this start picked: it answers
+ * only once our own service has ended, so the outcome does not hang on timing.
+ */
+async function squatAfterExit(t, name) {
+  const { createServer } = await import('node:http');
+  assert.ok(await until(() => t.stack?.services?.[name]?.port), 'a port was picked');
+  const srv = createServer((q, r) => { r.statusCode = t.stack?.services?.[name]?.exited ? 200 : 503; r.end('foreign'); });
+  await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(t.stack.services[name].port, '127.0.0.1', resolve); });
+  return () => new Promise((resolve) => { srv.closeAllConnections(); srv.close(resolve); });
+}
+const only = (command, over = {}) => ({ portRange: PORTS, healthTimeoutMinutes: 1, services: { app: { label: 'App', command, ...over } } });
+
+test('a service that died is not healthy because another process answers on its port', async () => {
+  const t = taskIn(worktree('wt-squat'));
+  await withStack(only('node -e "setTimeout(()=>process.exit(1),500)"'), async () => {
+    startStack(t.issue);
+    const release = await squatAfterExit(t, 'app');
+    try {
+      assert.ok(await until(() => t.stack.status !== 'starting'), 'the start ended');
+      assert.equal(t.stack.status, 'error');
+      assert.match(t.stack.error, /App exited \(code 1\) while the stack was starting/);
+    } finally { await release(); }
+  });
+});
+
+test('a launcher with a stopCommand that exits 0 is not a death: the start goes on', async () => {
+  const t = taskIn(worktree('wt-launcher'));
+  await withStack(only('node -e "setTimeout(()=>process.exit(0),500)"', { stopCommand: 'node -e "0"' }), async () => {
+    startStack(t.issue);
+    const release = await squatAfterExit(t, 'app');
+    try {
+      assert.ok(await until(() => t.stack.status !== 'starting'), 'the start ended');
+      assert.equal(t.stack.status, 'running', t.stack.error ?? '');
+      await stopStack(t.issue);
+    } finally { await release(); }
+  });
+});
+
+test('exiting 0 without a stopCommand is a death like any other', async () => {
+  const t = taskIn(worktree('wt-exit0'));
+  await withStack(only('node -e "setTimeout(()=>process.exit(0),500)"'), async () => {
+    startStack(t.issue);
+    const release = await squatAfterExit(t, 'app');
+    try {
+      assert.ok(await until(() => t.stack.status !== 'starting'), 'the start ended');
+      assert.equal(t.stack.status, 'error');
+      assert.match(t.stack.error, /App exited \(code 0\)/);
+    } finally { await release(); }
+  });
+});
+
+test('a late exit from a replaced stack leaves the new one alone', async () => {
+  const wt = worktree('wt-late-exit');
+  const t = taskIn(wt);
+  await withStack(only('node srv.cjs app {port}'), async () => {
+    await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+    const old = await rec(wt, 'app');
+    // What a newer start leaves behind: other records under the same names.
+    t.stack = { ...t.stack, services: { app: { ...t.stack.services.app } } };
+    process.kill(old.pid);
+    assert.ok(await until(() => t.log.some((l) => /\[app\] process exited/.test(l.line))), 'the old exit arrived');
+    assert.equal(t.stack.status, 'running');
+    assert.equal(t.stack.services.app.exited, undefined);
+    await stopStack(t.issue);
+  });
+});

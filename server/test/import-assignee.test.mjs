@@ -129,3 +129,61 @@ test('no assignee configured: the account in the checkout origin URL is used, no
   assert.equal(r.status, 201);
   assert.equal(r.body.assignee, 'octocat');
 });
+
+test('id, name, repo and worktreeRoot stated in the request win, and survive a remove and re-import', async () => {
+  const board = await startBoard({ repo: 'nobody/nothing-at-all', assignee: 'me' });
+  const worktreeRoot = path.join(board.dir, 'own-wt');
+  const r = await importProject(board, { id: 'mine', name: 'My project', repo: 'octocat/hello', worktreeRoot: `${worktreeRoot}/` });
+  assert.equal(r.status, 201, r.body.error);
+  const wanted = { id: 'mine', name: 'My project', repo: 'octocat/hello', worktreeRoot };
+  const pick = (p) => Object.fromEntries(Object.keys(wanted).map((k) => [k, p[k]]));
+  assert.deepEqual(pick(registry(board)[0]), wanted);
+
+  const gone = await fetch(`http://127.0.0.1:${board.port}/api/projects/mine`, { method: 'DELETE' });
+  assert.equal(gone.status, 200);
+  const back = await importProject(board, {});
+  assert.equal(back.status, 201, back.body.error);
+  assert.deepEqual(pick(back.body), wanted);
+});
+
+test('a worktreeRoot or repo that cannot work is refused, registry untouched', async () => {
+  const board = await startBoard({ repo: 'nobody/nothing-at-all', assignee: 'me' });
+  for (const [body, message] of [
+    [{ worktreeRoot: 'relative/wt' }, /absolute path/],
+    [{ worktreeRoot: board.checkout }, /overlaps the checkout/],
+    [{ repo: 'not a repo' }, /owner\/name/],
+  ]) {
+    const r = await importProject(board, body);
+    assert.equal(r.status, 400, JSON.stringify(body));
+    assert.match(r.body.error, message);
+  }
+  assert.deepEqual(registry(board), []);
+});
+
+test('a worktreeRoot that overlaps a checkout or another project is refused', async () => {
+  const board = await startBoard({ repo: 'nobody/nothing-at-all', assignee: 'me' });
+  const other = path.join(board.dir, 'other');
+  mkdirSync(other);
+  assert.equal((await importProject(board, { repoPath: other })).status, 201);
+  for (const worktreeRoot of [
+    path.join(board.checkout, 'wt'), board.dir, '/', other, path.join(other, 'wt'),
+    `${other}-wt`, path.join(`${other}-wt`, 'inside'),
+  ]) {
+    const r = await importProject(board, { worktreeRoot });
+    assert.equal(r.status, 400, worktreeRoot);
+    assert.match(r.body.error, /overlaps/, worktreeRoot);
+  }
+  assert.equal(registry(board).length, 1);
+});
+
+test('re-import: the checkout remote as it is now wins over the remembered repo', async () => {
+  const board = await startBoard({ repo: 'nobody/nothing-at-all', assignee: 'me' });
+  const git = (...args) => execFileSync('git', ['-C', board.checkout, ...args], { stdio: 'ignore' });
+  git('init', '-q');
+  git('remote', 'add', 'origin', 'https://github.com/octocat/before.git');
+  const first = await importProject(board, {});
+  assert.equal(first.body.repo, 'octocat/before', first.body.error);
+  await fetch(`http://127.0.0.1:${board.port}/api/projects/${first.body.id}`, { method: 'DELETE' });
+  git('remote', 'set-url', 'origin', 'https://github.com/octocat/after.git');
+  assert.equal((await importProject(board, {})).body.repo, 'octocat/after');
+});

@@ -455,13 +455,18 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
       machine: machine.name,
     };
   }
+  // This launch's own record. An exit can arrive after a newer start replaced
+  // it (a runner's `kill` returns before the process is gone).
+  const own = task.stack.services[name];
   const handle = await machine.daemon.spawn(bin, { cwd, env, args });
   handle.on('line', (line) => log(`[${tag}] ${line}`));
   handle.on('exit', (code) => {
     log(`[${tag}] process exited (code ${code})`);
-    const svc = task.stack?.services?.[name];
-    if (svc) { svc.healthy = false; svc.exited = true; }
-    if (task.stack?.status === 'running') {
+    if (task.stack?.services?.[name] !== own) return;
+    own.healthy = false;
+    own.exited = true;
+    own.exitCode = code;
+    if (task.stack.status === 'running') {
       task.stack.status = 'error';
       task.stack.error = `${spec.label} stopped (code ${code})`;
     }
@@ -476,6 +481,22 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
 /** Test seam: how long the health and start loops sleep between looks. */
 export const stackHooks = { pollMs: 3000, stopGraceMs: 5000 };
 
+/**
+ * Throws when a service ended while the stack was starting. Whatever answers on
+ * its port afterwards is some other process — another board picks ports from
+ * the same range — so a health check cannot be trusted to notice. A service
+ * with a `stopCommand` that exits 0 is not a death: it declares that it leaves
+ * something running, as a launcher of a detached server does.
+ */
+function assertStillStarting(task, stack) {
+  for (const [name, spec] of Object.entries(stack.services)) {
+    const svc = task.stack.services[name];
+    if (!svc?.exited || (spec.stopCommand !== undefined && svc.exitCode === 0)) continue;
+    svc.healthy = false;
+    throw new Error(`${spec.label ?? name} exited (code ${svc.exitCode}) while the stack was starting; its log says why (port ${svc.port} may have been taken)`);
+  }
+}
+
 async function waitHealthy(task, log, stack) {
   const deadline = Date.now() + (stack.healthTimeoutMinutes ?? 5) * 60 * 1000;
   const pending = new Map(Object.entries(stack.services));
@@ -483,7 +504,10 @@ async function waitHealthy(task, log, stack) {
   while (pending.size && Date.now() < deadline) {
     for (const [name, spec] of [...pending]) {
       const svc = task.stack.services[name];
-      if (await answers(svc, spec)) {
+      const up = await answers(svc, spec);
+      // After asking, not before: the answer counts only if ours is still alive.
+      assertStillStarting(task, stack);
+      if (up) {
         svc.healthy = true;
         store.touch(task);
         log(`${spec.label} responds at ${svc.url}`);
@@ -492,6 +516,7 @@ async function waitHealthy(task, log, stack) {
     }
     if (pending.size) await new Promise((r) => setTimeout(r, stackHooks.pollMs));
   }
+  assertStillStarting(task, stack);
   if (pending.size) {
     log(`⚠️ no response from: ${[...pending.keys()].join(', ')} (the links stay anyway)`);
   }
