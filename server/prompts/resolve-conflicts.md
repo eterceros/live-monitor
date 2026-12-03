@@ -11,7 +11,7 @@ Qué hacer:
 1. Ejecuta `git merge origin/{{baseBranch}}` en este worktree. No uses rebase y no reescribas la historia de la rama.
 2. Resuelve cada archivo en conflicto conservando lo que hace esta rama **y** lo que trae la rama base. Ninguna de las dos partes se descarta sin decirlo. Si ambas tocaron la misma lógica, combínalas de modo que se sigan cumpliendo las dos intenciones.
 3. Comprueba que lo que tocaste compila o pasa su comprobación más rápida (un comando acotado, no la suite completa: la suite la corre el tablero después).
-4. Commitea el merge con el mensaje que git propone. Debe quedar un único commit de merge que tenga como padres el HEAD de la rama y `origin/{{baseBranch}}`.
+4. Commitea el merge con este mensaje, **en inglés** (se ve en GitHub): la primera línea `Merge origin/{{baseBranch}} into {{branch}}`, una línea en blanco y, debajo, una línea por archivo en conflicto con la forma `- <ruta>: <cómo lo resolviste>` (qué conservaste de cada lado; si tuviste que quedarte con el comportamiento de uno solo, cuál y por qué). Sin nada más. Debe quedar un único commit de merge que tenga como padres el HEAD de la rama y `origin/{{baseBranch}}`. El tablero copia esas líneas al chat de la tarea: es lo que una persona leerá para saber qué decidiste.
 
 Reglas:
 - No hagas push: lo hace el tablero cuando verifique el resultado.

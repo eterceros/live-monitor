@@ -45,6 +45,20 @@ const UNSAFE = UNSAFE_GLOBS.map(globToRegExp);
 /** The conflicting files a person has to look at, in the order given. */
 export const unsafeConflicts = (files) => files.filter((f) => UNSAFE.some((re) => re.test(f)));
 
+/**
+ * How each file was resolved, from the merge commit's message: the lines under
+ * its subject (`- <path>: <how>`, as resolve-conflicts.md asks). The commit is
+ * the one record: it shows on GitHub without notifying anybody, and the board
+ * copies it to the task's chat. Empty when the session left only the subject.
+ */
+export const resolutionNotes = (message) => String(message ?? '')
+  .split(/\r?\n/)
+  .slice(1)
+  .map((l) => l.trim())
+  .filter((l) => l && !l.startsWith('#') && !/^(Co-Authored-By|Signed-off-by):/i.test(l))
+  .slice(0, 30)
+  .map((l) => (l.length > 300 ? `${l.slice(0, 299)}…` : l));
+
 /** The number the project allows at once, 5 when absent or not a positive integer. */
 export const maxParallelOf = (limits) => {
   const n = Number(limits?.maxConflictResolutions);
