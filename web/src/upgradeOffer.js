@@ -1,6 +1,7 @@
-// When the board offers a newer Claude SDK, as pure functions (the web has no
-// test runner of its own; server/test/upgrade-offer.test.mjs imports this).
-import { strings } from './i18n/index.js';
+// When the board offers a newer Claude SDK, and what the upgrade dialog can
+// already tell before asking, as pure functions (the web has no test runner of
+// its own; server/test/upgrade-offer.test.mjs imports this).
+import { fill, plural, strings } from './i18n/index.js';
 
 // A job in these states is still going; mirrors UNFINISHED in UpgradeDialog.jsx.
 const RUNNING = new Set(['waiting', 'running', 'laptop']);
@@ -8,7 +9,9 @@ const RUNNING = new Set(['waiting', 'running', 'laptop']);
 /**
  * The automatic offer's gates on the detection itself: nothing newer, nothing
  * installable from here, a version already skipped or seen, a live snooze, a
- * job in flight, or a failure for this very version on screen. The callers
+ * job in flight, a failure for this very version on screen, a board that
+ * cannot update itself, or a Linux board whose origin/main does not pin the
+ * new version yet. The callers
  * keep the gates that are about the page (offered once, another dialog open).
  */
 export function autoOfferBlocked(upgrade, now = Date.now()) {
@@ -20,6 +23,11 @@ export function autoOfferBlocked(upgrade, now = Date.now()) {
   if (prefs.snoozedUntil && now <= Date.parse(prefs.snoozedUntil)) return true;
   if (job && RUNNING.has(job.state)) return true;
   if (job?.state === 'failed' && !job.acknowledged && job.target?.sdk === sdk.latest) return true;
+  // A board that cannot replace its own SDK has nothing to offer by itself.
+  if (upgrade.selfUpdate?.mode === 'none') return true;
+  // A Linux board takes the version origin/main pins: until the Windows board
+  // has pushed that bump, the offer could only be refused.
+  if (upgrade.selfUpdate?.mode === 'follow' && upgrade.git?.originSdk !== sdk.latest) return true;
   return false;
 }
 
@@ -53,4 +61,32 @@ export function manualCheckOutcome(prev, next) {
     kind: 'uptodate',
     versions: { sdk: sdk.current ?? null, latest: sdk.latest, cli: sdk.cli ?? null, machines: machinesOf(next.machines) },
   };
+}
+
+/**
+ * How this board replaces its own SDK, as the server says (`selfUpdate.mode`):
+ * `windows` (upgrade.ps1, commits and pushes), `follow` (Linux: follows
+ * origin/main, commits nothing) or `none`. A server too old to say is Windows.
+ */
+export const selfUpdateMode = (upgrade) => upgrade?.selfUpdate?.mode ?? 'windows';
+
+/**
+ * What the last known git state already says the precheck will refuse. A
+ * Linux board also needs origin/main to carry the target and nothing local
+ * on top of it; a runner-only job (`installsSdk` false) needs neither.
+ */
+export function localBlockers(upgrade, installsSdk = true) {
+  const git = upgrade?.git ?? {};
+  const t = strings().ops.upgrade.blockers;
+  const list = [];
+  if (git.branch && git.branch !== 'main') list.push({ code: 'branch', text: fill(t.branch, { branch: git.branch }) });
+  if ((git.dirty ?? []).length) list.push({ code: 'dirty', text: fill(t.dirty, { files: git.dirty.join(', ') }) });
+  if (installsSdk && selfUpdateMode(upgrade) === 'follow') {
+    if (git.unpushed > 0) list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
+    const target = upgrade?.sdk?.latest;
+    if (target && git.originMain && git.originSdk !== target) {
+      list.push({ code: 'bump', text: fill(t.bumpFirst, { pinned: git.originSdk ?? '?', target }) });
+    }
+  }
+  return list;
 }

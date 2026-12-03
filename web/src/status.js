@@ -133,8 +133,12 @@ export const modelEffortLabel = (model, effort) => `${model || strings().shared.
 
 /**
  * The steps of an SDK upgrade, as the upgrade dialog lists them. Runner steps
- * carry the machine in their `detail`; an unknown name shows as it came.
+ * carry the machine in their `detail`; an unknown name shows as it came. A job
+ * in mode `follow` (a Linux board) reads `<name>_linux` where there is one:
+ * there is no `claude.exe` to verify.
  */
-export const upgradeStepLabel = (name) => (Object.hasOwn(strings().shared.upgradeStep, name)
-  ? strings().shared.upgradeStep[name]
-  : String(name ?? ''));
+export function upgradeStepLabel(name, mode = null) {
+  const labels = strings().shared.upgradeStep;
+  if (mode === 'follow' && Object.hasOwn(labels, `${name}_linux`)) return labels[`${name}_linux`];
+  return Object.hasOwn(labels, name) ? labels[name] : String(name ?? '');
+}
