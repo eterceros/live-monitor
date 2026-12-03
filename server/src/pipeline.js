@@ -694,8 +694,8 @@ export async function refreshClassification(task, steps = CLASSIFY_STEPS) {
   const withdrawn = Boolean(task.reopenedAt && task.issueClosed);
   const verdict = classifyPrs(prs, existing.branches, { since: withdrawn ? null : task.cycleStartedAt });
   task.classified = true;
-  // Persisted on the task (it is saved by the touches below, never touched on
-  // its own) so a restart does not re-ask about every finished card.
+  // Persisted on the task (saved by the touches below, or by a plain persist
+  // when nothing else moved) so a restart does not re-ask about every finished card.
   const classifiedNow = Date.now();
   task.classifiedAt = classifiedNow;
   quietChecks.set(key, classifiedNow);
@@ -753,6 +753,11 @@ export async function refreshClassification(task, steps = CLASSIFY_STEPS) {
     store.addLog(task, 'guard', existing.reasons.join('; ') || 'no prior work on GitHub');
   } else if (changed) {
     store.touch(task);
+  } else {
+    // Nothing a card shows moved, only `classifiedAt`: saved without a touch
+    // (no new `updatedAt`, no broadcast to every board), but saved. Left to the
+    // store's sweep it was found as «changed without persist» on every poll.
+    store.persist(task);
   }
 }
 

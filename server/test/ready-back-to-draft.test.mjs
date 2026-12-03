@@ -52,3 +52,22 @@ test('pr_draft + PR draft stays pr_draft', async () => {
   await pipeline.refreshClassification(task, github('DRAFT'));
   assert.equal(task.state, 'pr_draft');
 });
+
+test('a reclassification that changes nothing is still saved: the sweep finds nothing changed behind the store', async () => {
+  const task = readyTask();
+  await pipeline.refreshClassification(task, github('OPEN'));
+  store.flush();
+  const errors = [];
+  const original = console.error;
+  console.error = (...a) => errors.push(a.join(' '));
+  try {
+    await new Promise((r) => setTimeout(r, 5));   // a later Date.now(), so classifiedAt really moves
+    await pipeline.refreshClassification(task, github('OPEN'));
+    assert.equal(task.state, 'ready');
+    const moved = await store.sweep();
+    assert.ok(!moved.includes(`hfs#${task.issue}`), `swept as changed without persist: ${moved}`);
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(errors.filter((e) => /sin store\.persist/.test(e)), []);
+});
