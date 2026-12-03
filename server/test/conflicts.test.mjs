@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
 
-const { unsafeConflicts, decide, pickToStart, maxParallelOf, maxAttemptsOf } = await import('../src/conflicts.js');
+const { unsafeConflicts, decide, pickToStart, maxParallelOf, maxAttemptsOf, resolutionNotes } = await import('../src/conflicts.js');
 const { verifyMergeResolution, rollbackMergeAttempt, resolveRef } = await import('../src/worktree.js');
 const { LocalMachine } = await import('../src/machine.js');
 const { config } = await import('../src/config.js');
@@ -217,7 +217,7 @@ function taskOf(fields = {}) {
 }
 
 /** The git and the session as scripted fakes; `calls` records what ran, in order. */
-function fakes({ verifyOk = true, testFails = false, pushFails = false, quota = false, clean = false, same = false } = {}) {
+function fakes({ verifyOk = true, testFails = false, pushFails = false, quota = false, clean = false, same = false, message = 'Merge origin/main into fix/x\n' } = {}) {
   const calls = [];
   conflictHooks.isProjectWorktree = async () => true;
   conflictHooks.resolveRef = async () => 'm1';
@@ -232,6 +232,7 @@ function fakes({ verifyOk = true, testFails = false, pushFails = false, quota = 
   conflictHooks.testPhase = async (t) => { calls.push(['test', t.e2ePassedAt]); if (testFails) throw new Error('The e2e tests still fail after 3 attempts'); };
   conflictHooks.push = async () => { calls.push(['push']); if (pushFails) throw new Error('rejected'); };
   conflictHooks.rollback = async (_m, _c, before) => { calls.push(['rollback', before]); head = before; return true; };
+  conflictHooks.mergeMessage = async () => message;
   return calls;
 }
 
@@ -420,4 +421,40 @@ test('setResolveConflicts valida el modo', () => {
   const task = taskOf();
   assert.equal(setResolveConflicts(keyOf(task), 'off'), 'off');
   assert.throws(() => setResolveConflicts(keyOf(task), 'quizá'), /auto, on or off/);
+});
+
+test('resolutionNotes: las líneas bajo el asunto del merge, sin trailers, comentarios ni líneas vacías', () => {
+  const msg = "Merge origin/main into fix/1-x\n\n- src/a.rs: kept both the new retry and main's timeout\n# Conflicts:\n#\tsrc/a.rs\n- src/b.rs: took main's rename, re-applied our call\n\nCo-Authored-By: Claude <x@y>\n";
+  assert.deepEqual(resolutionNotes(msg), ["- src/a.rs: kept both the new retry and main's timeout", "- src/b.rs: took main's rename, re-applied our call"]);
+  assert.deepEqual(resolutionNotes('Merge origin/main into fix/1-x\n'), [], 'solo el asunto: nada que enseñar');
+  assert.deepEqual(resolutionNotes(null), []);
+  assert.equal(resolutionNotes(`s\n- ${'x'.repeat(400)}`)[0].length, 300, 'una línea se recorta');
+});
+
+test('el prompt pide el mensaje del merge en inglés, una línea por archivo en conflicto', () => {
+  const vars = Object.fromEntries(ALLOWED['resolve-conflicts'].map((k) => [k, k === 'baseBranch' ? 'main' : k === 'branch' ? 'fix/1-x' : `<${k}>`]));
+  const text = renderPrompt('resolve-conflicts', vars);
+  assert.ok(text.includes('Merge origin/main into fix/1-x'));
+  assert.ok(text.includes('**en inglés**'));
+  assert.ok(text.includes('- <ruta>: <cómo lo resolviste>'));
+  assert.ok(!text.includes('con el mensaje que git propone'));
+});
+
+test('si el commit del merge explica cada archivo, el chat, el log y la resolución lo dicen', async () => {
+  const task = taskOf();
+  fakes({ message: "Merge origin/main into fix/x\n\n- src/a.rs: kept both changes\n- src/b.rs: took main's version of the helper, our call adapted\n" });
+  await withAutostart(async () => { conflictTick(); await settled(task); });
+  assert.equal(task.conflictRun.status, 'resolved');
+  assert.deepEqual(task.conflictRun.notes, ['- src/a.rs: kept both changes', "- src/b.rs: took main's version of the helper, our call adapted"]);
+  const chat = chatOf(task).find((m) => m.includes('Resolved the conflict'));
+  assert.ok(chat.includes('- src/a.rs: kept both changes'), chat);
+  assert.ok(chat.includes("took main's version of the helper"), chat);
+});
+
+test('con solo el asunto en el commit del merge, el chat sigue con la lista de archivos', async () => {
+  const task = taskOf();
+  fakes();
+  await withAutostart(async () => { conflictTick(); await settled(task); });
+  assert.deepEqual(task.conflictRun.notes, []);
+  assert.ok(chatOf(task).find((m) => m.includes('Resolved the conflict')).includes('- `src/a.rs`\n- `src/b.rs`'));
 });

@@ -52,7 +52,7 @@ import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from '.
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
 import { hasScopes, planScopes, describePlan } from './testscope.js';
 import { withVoiceRule } from './voice.js';
-import { IDLE_PR_STATES, decide as decideConflict, pickToStart, maxParallelOf, maxAttemptsOf, unsafeConflicts } from './conflicts.js';
+import { IDLE_PR_STATES, decide as decideConflict, pickToStart, maxParallelOf, maxAttemptsOf, unsafeConflicts, resolutionNotes } from './conflicts.js';
 import { choosePrTitle, prTypeFor, PR_TITLE_MAX } from './prtitle.js';
 import { canAutoStart, modeOf, resumeStateFor, keepsForced, newestFirst, SETTABLE_MODES } from './mode.js';
 import {
@@ -2058,6 +2058,11 @@ export const conflictHooks = {
     return Boolean(mine && mine === theirs);
   },
   verify: (...args) => verifyMergeResolution(...args),
+  /** The message of the commit at HEAD (the merge the session made). */
+  mergeMessage: async (machine, cwd) => {
+    const r = await machine.exec('git', ['log', '-1', '--format=%B'], { cwd });
+    return r.ok ? r.stdout : '';
+  },
   rollback: (...args) => rollbackMergeAttempt(...args),
   push: (task, machine, cwd) => withInfraRetries(task, 'merge', 'the push', () => pushBranch(machine, cwd, task.branch, { onLine: (l) => store.addLog(task, 'merge', l) })),
   getIssue: (issue, project) => getIssue(issue, project),
@@ -2247,6 +2252,7 @@ async function runConflictResolution(task) {
 
     const check = await conflictHooks.verify(machine, cwd, { headBefore, mainSha, files: verdict.conflicts });
     if (!check.ok) throw new Error(`the resolution did not pass its checks: ${check.problems.join('; ')}`);
+    run.notes = resolutionNotes(await conflictHooks.mergeMessage(machine, cwd).catch(() => ''));
 
     // The merge can leave the branch with nothing of its own: the work already
     // landed in the base by another road (its PR merged, a cherry-pick). There
@@ -2282,8 +2288,11 @@ async function runConflictResolution(task) {
   }
 
   task.conflictRun = { ...run, status: 'resolved', said: true, resolvedAt: new Date().toISOString(), reason: null };
-  store.addLog(task, 'merge', `origin/${base} merged and pushed (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed`);
-  say(`✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${verdict.conflicts.map((f) => `- \`${f}\``).join('\n')}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`);
+  const notes = run.notes ?? [];
+  store.addLog(task, 'merge', `origin/${base} merged and pushed (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
+  // How each file was resolved, as the merge commit says it; the bare list when the commit says nothing more.
+  const how = notes.length ? notes.join('\n') : verdict.conflicts.map((f) => `- \`${f}\``).join('\n');
+  say(`✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`);
   store.touch(task);
 }
 
