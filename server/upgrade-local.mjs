@@ -1,0 +1,665 @@
+#!/usr/bin/env node
+// The Linux side of «Actualizar» for the board itself: what upgrade.ps1 is on
+// Windows, for a board that runs under a systemd user unit.
+//
+// The board starts this script in a transient unit (`systemd-run --user`), so
+// stopping the board's own unit leaves it running. It follows origin/main and
+// commits nothing: the Windows board makes the commit that pins the new SDK,
+// and this one only takes it.
+//
+//   laptop_stop       systemctl --user stop <unit>, port free
+//   laptop_guard      main, tracked tree clean, origin/main pins the target,
+//                     a fast-forward, nobody else in node_modules
+//   laptop_pull       git merge --ff-only origin/main
+//   laptop_install    npm ci where a lockfile changed
+//   laptop_verify     the SDK and its bundled claude are the target's
+//   laptop_cli        skipped: the claude on the PATH is not the board's
+//   laptop_build      npm run build in web/ when web/ changed
+//   laptop_rollback   on a failure after the pull: git reset --keep, npm ci, build
+//   laptop_start      systemctl --user start <unit>, /api/upgrade answers
+//
+// The job file is shared with the board, as with upgrade.ps1: the script owns
+// it from the moment the board is stopped until it writes `done` or `failed`;
+// the lock (`<root>/.hfs-monitor.upgrading`) says the script is alive. The
+// board that starts afterwards watches both and adopts the result.
+//
+// Builtins only (and procscan.js, which is builtins only too): this file runs
+// while `server/node_modules` is being replaced.
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync,
+} from 'node:fs';
+import { createConnection } from 'node:net';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { checkoutUse, checkoutUseProblems } from './src/procscan.js';
+
+const JOB_ID_RE = /^u-[0-9a-z]+$/;
+const UNIT_RE = /^[A-Za-z0-9@_.:-]+\.service$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const VERSION_RE = /^\d+\.\d+\.\d+$/;
+const SDK_LOCK_KEY = 'node_modules/@anthropic-ai/claude-agent-sdk';
+const MAX_LOG_TAIL = 40;
+
+const { values: opts } = parseArgs({
+  options: {
+    job: { type: 'string' },
+    unit: { type: 'string' },
+    port: { type: 'string' },
+    root: { type: 'string' },
+    data: { type: 'string' },
+    // The safety net systemd runs when this script's unit stops (ExecStopPost).
+    'ensure-started': { type: 'boolean', default: false },
+    // Waits, in milliseconds; the tests shorten them.
+    'board-save-ms': { type: 'string', default: '15000' },
+    'port-free-ms': { type: 'string', default: '30000' },
+    'guard-wait-ms': { type: 'string', default: '60000' },
+    'start-wait-ms': { type: 'string', default: '180000' },
+    'npm-timeout-ms': { type: 'string', default: '1200000' },
+  },
+});
+
+function fatal(message) {
+  process.stderr.write(`upgrade-local: ${message}\n`);
+  process.exit(2);
+}
+
+/**
+ * `--ensure-started --unit U --root R`: what the transient unit runs as its
+ * ExecStopPost, however the script ended — killed by the OOM killer, say —
+ * so the board is never left stopped. A no-op on a board already active
+ * (`systemctl start`), and nothing at all while another live process holds
+ * the checkout's lock: that one is mid-update and starts the board itself.
+ */
+if (opts['ensure-started']) {
+  if (!UNIT_RE.test(String(opts.unit))) fatal(`invalid --unit: ${opts.unit}`);
+  if (!opts.root || !path.isAbsolute(opts.root)) fatal(`invalid --root: ${opts.root}`);
+  let holder = NaN;
+  try { holder = Number(JSON.parse(readFileSync(path.join(opts.root, '.hfs-monitor.upgrading'), 'utf8')).pid); } catch { /* no lock */ }
+  let alive = false;
+  if (Number.isInteger(holder) && holder > 0 && holder !== process.pid) {
+    try { process.kill(holder, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+  }
+  if (alive) {
+    process.stderr.write(`upgrade-local: pid ${holder} holds the lock; leaving ${opts.unit} to it\n`);
+    process.exit(0);
+  }
+  const r = spawnSync('systemctl', ['--user', 'start', opts.unit], { stdio: 'inherit', timeout: 120_000 });
+  process.exit(r.status ?? 1);
+}
+
+const JOB_ID = opts.job;
+const UNIT = opts.unit;
+const PORT = Number(opts.port);
+const ROOT = opts.root;
+const DATA_DIR = opts.data;
+if (!JOB_ID_RE.test(String(JOB_ID))) fatal(`invalid --job: ${JOB_ID}`);
+if (!UNIT_RE.test(String(UNIT))) fatal(`invalid --unit: ${UNIT}`);
+if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) fatal(`invalid --port: ${opts.port}`);
+if (!ROOT || !path.isAbsolute(ROOT)) fatal(`invalid --root: ${ROOT}`);
+if (!DATA_DIR || !path.isAbsolute(DATA_DIR)) fatal(`invalid --data: ${DATA_DIR}`);
+const ms = (name) => {
+  const n = Number(opts[name]);
+  if (!Number.isFinite(n) || n < 0) fatal(`invalid --${name}: ${opts[name]}`);
+  return n;
+};
+const BOARD_SAVE_MS = ms('board-save-ms');
+const PORT_FREE_MS = ms('port-free-ms');
+const GUARD_WAIT_MS = ms('guard-wait-ms');
+const START_WAIT_MS = ms('start-wait-ms');
+const NPM_TIMEOUT_MS = ms('npm-timeout-ms');
+
+const jobFile = path.join(DATA_DIR, 'upgrade.json');
+const logDir = path.join(DATA_DIR, 'upgrade');
+const logFile = path.join(logDir, `${JOB_ID}.log`);
+const pidFile = path.join(logDir, `${JOB_ID}.pid`);
+const lockFile = path.join(ROOT, '.hfs-monitor.upgrading');
+const serverDir = path.join(ROOT, 'server');
+const webDir = path.join(ROOT, 'web');
+const nativeDir = path.join(serverDir, 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${process.arch}`);
+const sdkBin = path.join(nativeDir, 'claude');
+
+// git must never wait for a password nobody will type.
+process.env.GIT_TERMINAL_PROMPT = '0';
+
+const sleep = (n) => new Promise((r) => { setTimeout(r, n); });
+const nowIso = () => new Date().toISOString();
+const short = (sha) => (sha ? String(sha).slice(0, 7) : '?');
+
+// ---- log and job ------------------------------------------------------------
+
+function log(text) {
+  for (const line of String(text).split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const stamped = `${nowIso()} ${line.trimEnd()}`;
+    try { appendFileSync(logFile, `${stamped}\n`, 'utf8'); } catch { /* the job still says what happened */ }
+    process.stdout.write(`${stamped}\n`);
+  }
+}
+
+function logTail() {
+  try {
+    return readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).slice(-MAX_LOG_TAIL);
+  } catch {
+    return [];
+  }
+}
+
+function readJob() {
+  if (!existsSync(jobFile)) return null;
+  const text = readFileSync(jobFile, 'utf8').replace(/^﻿/, '');
+  if (!text.trim()) return null;
+  const parsed = JSON.parse(text);
+  return parsed && typeof parsed === 'object' ? parsed : null;
+}
+
+/** Temp file, fsync, rename: the board never parses half a file. */
+function writeJob(value) {
+  const tmp = `${jobFile}.${process.pid}.tmp`;
+  const fd = openSync(tmp, 'w');
+  try {
+    writeSync(fd, JSON.stringify(value, null, 2));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(tmp, jobFile);
+}
+
+const state = {
+  job: null,
+  writable: false,
+  steps: new Map(),
+  current: null,
+  failedStep: null,
+  error: null,
+  final: 'laptop',
+  endedAt: null,
+  laptop: { commit: null, pushed: null, pushError: null, rolledBack: false },
+  headBefore: null,
+  touched: false,
+  rolledBack: false,
+  installed: [],
+  built: false,
+};
+
+/** Re-reads the job and writes back only what this script owns; steps merge by name. */
+function saveJob() {
+  let job = null;
+  try { job = readJob(); } catch (e) { log(`upgrade.json unreadable, rewriting it: ${e.message}`); }
+  if (!job) job = state.job;
+  const merged = [];
+  for (const s of Array.isArray(job.steps) ? job.steps : []) {
+    if (!s || state.steps.has(String(s.name))) continue;
+    // This script running is what proves the handover worked.
+    if (s.name === 'laptop_launch' && s.state === 'running') s.state = 'ok';
+    merged.push(s);
+  }
+  merged.push(...state.steps.values());
+  Object.assign(job, {
+    state: state.final,
+    step: state.current,
+    steps: merged,
+    failedStep: state.failedStep,
+    error: state.error,
+    laptop: { ...(job.laptop ?? {}), ...state.laptop },
+    scriptPid: process.pid,
+    logTail: logTail(),
+  });
+  if (state.endedAt) job.endedAt = state.endedAt;
+  writeJob(job);
+}
+
+function setStep(name, stepState, detail = '') {
+  const prev = state.steps.get(name);
+  const entry = { name, state: stepState, detail, at: prev?.at ?? nowIso() };
+  if (stepState !== 'running') entry.endedAt = nowIso();
+  state.steps.set(name, entry);
+  state.current = name;
+  log(`[${name}] ${stepState}${detail ? `: ${detail}` : ''}`);
+  // A failed write must never skip a rollback or the start that follows.
+  if (state.writable) {
+    try { saveJob(); } catch (e) { log(`upgrade.json write failed: ${e.message}`); }
+  }
+}
+
+/** The first failure names the job's failedStep; later ones only add to error. */
+function failStep(name, message) {
+  if (!state.failedStep) {
+    state.failedStep = name;
+    state.error = message;
+  } else if (!String(state.error).includes(message)) {
+    state.error = `${state.error}; ${name}: ${message}`;
+  }
+  setStep(name, 'failed', message);
+}
+
+class StepFailed extends Error {}
+const fail = (name, message) => { failStep(name, message); throw new StepFailed(message); };
+
+// ---- commands ---------------------------------------------------------------
+
+/**
+ * Runs a command with a time limit, its output into the log unless `quiet`.
+ * Never rejects: `{ code, stdout, stderr }`, `code` -1 when it could not run
+ * and -2 when it timed out (its process group is killed).
+ */
+function sh(file, args, { cwd = ROOT, timeoutMs = 600_000, quiet = false } = {}) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let child;
+    try {
+      child = spawn(file, args, { cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    } catch (e) {
+      resolve({ code: -1, stdout, stderr: e.message });
+      return;
+    }
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: `${stderr}${e.message}` }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (!quiet) log([stdout, stderr].join('\n').split(/\r?\n/).slice(-30).join('\n'));
+      resolve({ code: timedOut ? -2 : (code ?? -1), stdout, stderr });
+    });
+  });
+}
+
+const lastLine = (r) => String(r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-2).join(' | ');
+const git = (args, o = {}) => sh('git', args, { quiet: true, ...o });
+const systemctl = (args, o = {}) => sh('systemctl', ['--user', ...args], { timeoutMs: 120_000, ...o });
+
+async function unitActive() {
+  const r = await systemctl(['is-active', UNIT], { quiet: true, timeoutMs: 20_000 });
+  return r.stdout.trim() === 'active';
+}
+
+function portInUse() {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: '127.0.0.1', port: PORT });
+    const done = (v) => { socket.destroy(); resolve(v); };
+    socket.setTimeout(2000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+async function boardAnswers() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${PORT}/api/upgrade`, { signal: AbortSignal.timeout(5000) });
+    return res.status >= 200 && res.status < 300;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(check, totalMs, everyMs = 1000) {
+  const deadline = Date.now() + totalMs;
+  for (;;) {
+    if (await check()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(everyMs);
+  }
+}
+
+function pinnedSdk(lockText) {
+  try {
+    const v = JSON.parse(lockText)?.packages?.[SDK_LOCK_KEY]?.version;
+    return VERSION_RE.test(String(v)) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function installedSdk() {
+  try {
+    return JSON.parse(readFileSync(path.join(serverDir, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'), 'utf8')).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** null when the SDK's bundled claude exists and reports `wantCli` (any version when empty). */
+async function sdkBinaryProblem(wantCli) {
+  if (!existsSync(sdkBin)) return `claude is missing from ${path.basename(nativeDir)}`;
+  const r = await sh(sdkBin, ['--version'], { quiet: true, timeoutMs: 20_000 });
+  const v = r.code === 0 ? r.stdout.trim().split(/\s+/)[0] : null;
+  if (!v || !VERSION_RE.test(v)) return 'claude --version gave no version';
+  if (wantCli && v !== wantCli) return `claude is ${v}, expected ${wantCli}`;
+  return null;
+}
+
+// ---- steps ------------------------------------------------------------------
+
+/** Read-only: the job must be this one, handed over and waiting for us. */
+function openJob() {
+  let j = null;
+  try { j = readJob(); } catch (e) { log(`upgrade.json unreadable: ${e.message}`); }
+  if (!j) {
+    log('upgrade.json is missing or empty');
+    return false;
+  }
+  if (String(j.id) !== JOB_ID || j.state !== 'laptop') {
+    log(`upgrade.json holds job '${j.id}' in state '${j.state}', not '${JOB_ID}' in 'laptop'`);
+    return false;
+  }
+  if (j.mode !== 'follow') {
+    log(`job ${JOB_ID} is in mode '${j.mode}', not 'follow'`);
+    return false;
+  }
+  state.job = j;
+  return true;
+}
+
+/**
+ * The board's last write names this PID: wait for it, so ours come after.
+ * Without it the handover is not this one — the board failed the launch, or
+ * a later job took the file — and nothing is touched, the board included.
+ */
+async function boardHandedOver() {
+  const ours = () => {
+    try {
+      const j = readJob();
+      return j?.id === JOB_ID && j.state === 'laptop' && j.scriptPid === process.pid ? j : null;
+    } catch {
+      return null;
+    }
+  };
+  await waitFor(() => Boolean(ours()), BOARD_SAVE_MS, 200);
+  const j = ours();
+  if (!j) {
+    log(`upgrade.json does not name job ${JOB_ID} in 'laptop' with scriptPid ${process.pid}: not handed over to this script`);
+    return false;
+  }
+  state.job = j;
+  return true;
+}
+
+async function stepStop() {
+  setStep('laptop_stop', 'running', UNIT);
+  const r = await systemctl(['stop', UNIT]);
+  // From here the board writes nothing: the file is ours.
+  state.writable = true;
+  if (r.code !== 0) fail('laptop_stop', `systemctl --user stop ${UNIT} exited ${r.code}: ${lastLine(r)}`);
+  if (await unitActive()) fail('laptop_stop', `${UNIT} is still active after systemctl stop`);
+  if (!(await waitFor(async () => !(await portInUse()), PORT_FREE_MS))) {
+    fail('laptop_stop', `port ${PORT} is still in use after ${Math.round(PORT_FREE_MS / 1000)} s`);
+  }
+  setStep('laptop_stop', 'ok', `${UNIT} stopped, port ${PORT} free`);
+}
+
+async function stepGuard() {
+  setStep('laptop_guard', 'running');
+  const target = state.job.target ?? {};
+  if (!VERSION_RE.test(String(target.sdk)) || !VERSION_RE.test(String(target.cli))) {
+    fail('laptop_guard', `invalid target in upgrade.json (sdk '${target.sdk}', cli '${target.cli}')`);
+  }
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (branch.stdout.trim() !== 'main') fail('laptop_guard', `the checkout is on '${branch.stdout.trim() || '?'}', not main`);
+  const status = await git(['status', '--porcelain', '--untracked-files=no']);
+  if (status.code !== 0) fail('laptop_guard', `git status exited ${status.code}`);
+  if (status.stdout.trim()) {
+    const files = status.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.slice(3).trim());
+    fail('laptop_guard', `tracked files are modified: ${files.join(', ')}`);
+  }
+  const fetched = await git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 120_000 });
+  if (fetched.code !== 0) fail('laptop_guard', `git fetch origin main exited ${fetched.code}: ${lastLine(fetched)}`);
+  const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
+  const origin = (await git(['rev-parse', '--verify', 'origin/main'])).stdout.trim();
+  if (!SHA_RE.test(head) || !SHA_RE.test(origin)) fail('laptop_guard', 'could not read HEAD or origin/main');
+  if ((await git(['merge-base', '--is-ancestor', head, origin])).code !== 0) {
+    fail('laptop_guard', `HEAD ${short(head)} is not an ancestor of origin/main ${short(origin)}: no fast-forward`);
+  }
+  const pinned = pinnedSdk((await git(['show', `${origin}:server/package-lock.json`])).stdout);
+  if (pinned !== target.sdk) {
+    fail('laptop_guard', `origin/main pins SDK ${pinned ?? '(unreadable)'}, not ${target.sdk}: update the Windows board first`);
+  }
+  let problems = [];
+  const free = await waitFor(() => {
+    problems = checkoutUseProblems(checkoutUse(ROOT));
+    return problems.length === 0;
+  }, GUARD_WAIT_MS, 2000);
+  if (!free) fail('laptop_guard', `still in use after ${Math.round(GUARD_WAIT_MS / 1000)} s: ${problems.join('; ')}`);
+  state.headBefore = head;
+  state.origin = origin;
+  setStep('laptop_guard', 'ok', `${short(head)} → ${short(origin)}, SDK ${pinned}, nobody else in the checkout`);
+}
+
+async function stepPull() {
+  setStep('laptop_pull', 'running', `origin/main ${short(state.origin)}`);
+  if (state.headBefore === state.origin) {
+    setStep('laptop_pull', 'skipped', `already at ${short(state.origin)}`);
+    return;
+  }
+  // From here a failure rolls back.
+  state.touched = true;
+  const r = await git(['merge', '--ff-only', state.origin], { quiet: false });
+  if (r.code !== 0) fail('laptop_pull', `git merge --ff-only exited ${r.code}: ${lastLine(r)}`);
+  setStep('laptop_pull', 'ok', `${short(state.headBefore)} → ${short(state.origin)}`);
+}
+
+async function changed(paths) {
+  if (state.headBefore === state.origin) return false;
+  const r = await git(['diff', '--name-only', state.headBefore, state.origin, '--', ...paths]);
+  return r.code !== 0 || Boolean(r.stdout.trim());
+}
+
+async function npmCi(dir) {
+  return sh('npm', ['ci'], { cwd: dir, timeoutMs: NPM_TIMEOUT_MS });
+}
+
+/**
+ * Looked at again right before each `npm ci`: the runner sharing the checkout
+ * may have opened a session since the guard. Forward, that fails the step;
+ * in a rollback it is only logged — leaving the board on a half-replaced
+ * install would be worse than a session that sees its files change.
+ */
+function checkoutBusy() {
+  const problems = checkoutUseProblems(checkoutUse(ROOT));
+  return problems.length ? problems.join('; ') : null;
+}
+
+async function stepInstall() {
+  setStep('laptop_install', 'running', `@anthropic-ai/claude-agent-sdk@${state.job.target.sdk}`);
+  const dirs = [];
+  // Also when the SDK on disk is not the target, whatever the lockfile did:
+  // an install left behind by an earlier, cut attempt.
+  if (await changed(['server/package-lock.json']) || !existsSync(path.join(serverDir, 'node_modules'))
+    || installedSdk() !== state.job.target.sdk) dirs.push('server');
+  if (await changed(['web/package-lock.json'])) dirs.push('web');
+  if (!dirs.length) {
+    setStep('laptop_install', 'skipped', 'no lockfile changed');
+    return;
+  }
+  state.touched = true;
+  for (const dir of dirs) {
+    const busy = checkoutBusy();
+    if (busy) fail('laptop_install', `before npm ci in ${dir}/: ${busy}`);
+    state.installed.push(dir);
+    const r = await npmCi(path.join(ROOT, dir));
+    if (r.code === -2) fail('laptop_install', `npm ci in ${dir}/ timed out after ${Math.round(NPM_TIMEOUT_MS / 1000)} s`);
+    if (r.code !== 0) fail('laptop_install', `npm ci in ${dir}/ exited ${r.code}: ${lastLine(r)}`);
+  }
+  const detail = `npm ci in ${dirs.map((d) => `${d}/`).join(', ')}`;
+  // Another process started from server/ (the runner, on dev-worker1) keeps
+  // the modules it loaded. Not this script's to restart: say so.
+  const siblings = dirs.includes('server') ? checkoutUse(ROOT).siblings : [];
+  if (siblings.length) {
+    const who = siblings.map((p) => `pid ${p.pid} (${p.what})`).join(', ');
+    setStep('laptop_install', 'warn', `${detail}; ${who} also runs from server/ and still has the previous modules loaded: if it is livemon-runner.service, restart it from the msi board (this script does not)`);
+    return;
+  }
+  setStep('laptop_install', 'ok', detail);
+}
+
+async function stepVerify() {
+  const { sdk, cli } = state.job.target;
+  setStep('laptop_verify', 'running', `SDK ${sdk}, claude ${cli}`);
+  const have = installedSdk();
+  if (have !== sdk) fail('laptop_verify', `the installed SDK is ${have ?? '(none)'}, expected ${sdk}`);
+  const problem = await sdkBinaryProblem(cli);
+  if (problem) fail('laptop_verify', problem);
+  setStep('laptop_verify', 'ok', `SDK ${sdk}, claude ${cli}`);
+}
+
+async function stepBuild() {
+  setStep('laptop_build', 'running', 'web/');
+  const needed = await changed(['web/']) || !existsSync(path.join(webDir, 'dist', 'index.html'));
+  if (!needed) {
+    setStep('laptop_build', 'skipped', 'web/ did not change');
+    return;
+  }
+  state.touched = true;
+  if (!existsSync(path.join(webDir, 'node_modules')) && !state.installed.includes('web')) {
+    const busy = checkoutBusy();
+    if (busy) fail('laptop_build', `before npm ci in web/: ${busy}`);
+    state.installed.push('web');
+    const ci = await npmCi(webDir);
+    if (ci.code !== 0) fail('laptop_build', `npm ci in web/ exited ${ci.code}: ${lastLine(ci)}`);
+  }
+  state.built = true;
+  const r = await sh('npm', ['run', 'build'], { cwd: webDir, timeoutMs: NPM_TIMEOUT_MS });
+  if (r.code !== 0) fail('laptop_build', `npm run build exited ${r.code}: ${lastLine(r)}`);
+  setStep('laptop_build', 'ok', 'web/dist rebuilt');
+}
+
+async function rollback() {
+  if (!state.touched || state.rolledBack) return;
+  state.rolledBack = true;
+  setStep('laptop_rollback', 'running', `back to ${short(state.headBefore)}`);
+  const problems = [];
+  if (state.headBefore) {
+    const r = await git(['reset', '--keep', state.headBefore], { quiet: false });
+    if (r.code !== 0) problems.push(`git reset --keep exited ${r.code}: ${lastLine(r)}`);
+  }
+  for (const dir of state.installed) {
+    const busy = checkoutBusy();
+    if (busy) log(`rolling back npm ci in ${dir}/ although ${busy}`);
+    const r = await npmCi(path.join(ROOT, dir));
+    if (r.code !== 0) problems.push(`npm ci in ${dir}/ exited ${r.code}`);
+  }
+  // Back means the SDK the starting commit pins, not merely some SDK.
+  const pinnedBefore = state.headBefore
+    ? pinnedSdk((await git(['show', `${state.headBefore}:server/package-lock.json`])).stdout)
+    : null;
+  const have = installedSdk();
+  if (!pinnedBefore) problems.push(`could not read the SDK ${short(state.headBefore)} pins`);
+  else if (have !== pinnedBefore) problems.push(`the installed SDK is ${have ?? '(none)'}, ${short(state.headBefore)} pins ${pinnedBefore}`);
+  if (state.built) {
+    const r = await sh('npm', ['run', 'build'], { cwd: webDir, timeoutMs: NPM_TIMEOUT_MS });
+    if (r.code !== 0) problems.push(`npm run build exited ${r.code}`);
+  }
+  const binary = await sdkBinaryProblem('');
+  if (binary) problems.push(binary);
+  state.laptop.rolledBack = true;
+  if (problems.length) {
+    state.error = `${state.error ?? ''}; rollback: ${problems.join('; ')}`.replace(/^; /, '');
+    setStep('laptop_rollback', 'failed', problems.join('; '));
+  } else {
+    setStep('laptop_rollback', 'ok', `${short(state.headBefore)}, SDK ${installedSdk() ?? '?'}`);
+  }
+}
+
+/** start (restart when it is somehow up) and wait for /api/upgrade. */
+async function startBoard() {
+  const r = await systemctl([(await unitActive()) ? 'restart' : 'start', UNIT]);
+  if (r.code !== 0) log(`systemctl --user start ${UNIT} exited ${r.code}: ${lastLine(r)}`);
+  return waitFor(boardAnswers, START_WAIT_MS, 1000);
+}
+
+async function stepStart() {
+  setStep('laptop_start', 'running', `${UNIT}, port ${PORT}`);
+  if (await startBoard()) {
+    setStep('laptop_start', 'ok', `the board answers on port ${PORT}`);
+    return;
+  }
+  let msg = `the board did not answer on port ${PORT} within ${Math.round(START_WAIT_MS / 1000)} s`;
+  if (state.touched && !state.rolledBack) {
+    await systemctl(['stop', UNIT]);
+    await rollback();
+    msg += (await startBoard()) ? '; it answered after the rollback' : ', not even after the rollback';
+  }
+  fail('laptop_start', msg);
+}
+
+// ---- main -------------------------------------------------------------------
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+let lockWritten = false;
+let exitCode = 1;
+let stopTried = false;
+try {
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(pidFile, String(process.pid));
+  log(`upgrade-local.mjs pid ${process.pid}, job ${JOB_ID}, unit ${UNIT}, root ${ROOT}, port ${PORT}`);
+  if (existsSync(lockFile)) {
+    let other = null;
+    try { other = JSON.parse(readFileSync(lockFile, 'utf8').replace(/^﻿/, '')); } catch { /* unreadable: stale */ }
+    const otherPid = Number(other?.pid);
+    if (otherPid && otherPid !== process.pid && pidAlive(otherPid)) {
+      log(`another upgrade holds the lock (pid ${otherPid}); leaving everything to it`);
+      exitCode = 3;
+      throw new StepFailed('locked');
+    }
+  }
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: nowIso() }));
+  lockWritten = true;
+  if (!openJob()) {
+    // Not ours to report on: the board was never stopped, so nothing to bring back.
+    exitCode = 1;
+    throw new StepFailed('not ours');
+  }
+  if (!(await boardHandedOver())) {
+    exitCode = 1;
+    throw new StepFailed('not handed over');
+  }
+  stopTried = true;
+  await stepStop();
+  await stepGuard();
+  await stepPull();
+  await stepInstall();
+  await stepVerify();
+  setStep('laptop_cli', 'skipped', 'the board runs the claude bundled with the SDK; the one on the PATH is left alone');
+  await stepBuild();
+} catch (e) {
+  if (!(e instanceof StepFailed)) {
+    log(`unexpected error: ${e.stack ?? e.message}`);
+    try { failStep(state.current ?? 'laptop_stop', `unexpected error: ${e.message}`); } catch { /* recorded in the log */ }
+  }
+}
+
+if (state.job && stopTried) {
+  // Whatever broke, the board comes back: on the previous version if this one failed.
+  try {
+    if (state.failedStep) await rollback();
+  } catch (e) { log(`rollback failed: ${e.stack ?? e.message}`); }
+  try {
+    await stepStart();
+  } catch (e) {
+    if (!(e instanceof StepFailed)) {
+      log(`start failed: ${e.stack ?? e.message}`);
+      if (!state.failedStep) failStep('laptop_start', `unexpected error: ${e.message}`);
+    }
+  }
+  // Order matters: the final job first, then the lock, then exit.
+  state.writable = true;
+  state.final = state.failedStep ? 'failed' : 'done';
+  state.endedAt = nowIso();
+  state.current = null;
+  log(`upgrade ${state.final}`);
+  try { saveJob(); } catch (e) { log(`could not write upgrade.json: ${e.message}`); }
+  if (state.final === 'done') exitCode = 0;
+}
+if (lockWritten) rmSync(lockFile, { force: true });
+rmSync(pidFile, { force: true });
+process.exit(exitCode);

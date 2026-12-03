@@ -300,6 +300,8 @@ before(async () => {
     laptopVersions: async () => ({ sdk: CURRENT, cli: WANTED, laptopCli: WANTED }),
     resolveTool: async (name) => !tools.missing.has(name),
     spawnScript: async (opts) => { spawnCalls.push(opts); return 4242; },
+    // The Windows handover, whatever machine runs the tests: the Linux one has its own file.
+    platform: () => 'win32',
     exit: (code) => { exits.push(code); },
     fetchRegistry: async (url) => {
       if (registryState.gate) await registryState.gate;
@@ -1359,7 +1361,7 @@ test('GET /api/upgrade no espera a la red salvo con ?fresh=1, y el snapshot llev
     const quick = await call('GET', '/api/upgrade');
     assert.equal(quick.status, 200, 'responde con el registry parado');
     assert.equal(quick.body.checkedAt, checkedAt);
-    assert.deepEqual(Object.keys(quick.body).sort(), ['checkedAt', 'git', 'idle', 'job', 'machines', 'sdk', 'settings']);
+    assert.deepEqual(Object.keys(quick.body).sort(), ['checkedAt', 'git', 'idle', 'job', 'machines', 'sdk', 'selfUpdate', 'settings']);
     assert.deepEqual(quick.body.settings, { skipped: null, snoozedUntil: null, seen: null, acknowledgedJob: null });
     let settled = false;
     const pending = call('GET', '/api/upgrade?fresh=1').then((r) => { settled = true; return r; });

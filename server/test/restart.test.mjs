@@ -38,7 +38,9 @@ after(async () => {
 });
 
 /** Each test starts from idle, with fake hooks that record their calls in order. */
-async function fresh({ platform = 'win32', busyNow = [], upgradingNow = false, spawnError = null } = {}) {
+async function fresh({
+  platform = 'win32', unit = null, systemd = true, busyNow = [], upgradingNow = false, spawnError = null,
+} = {}) {
   calls = [];
   busy = busyNow;
   upgrading = upgradingNow;
@@ -46,13 +48,16 @@ async function fresh({ platform = 'win32', busyNow = [], upgradingNow = false, s
   restartHooks.stillAliveMs = original.stillAliveMs;
   Object.assign(restartHooks, {
     platform: () => platform,
+    // Never the real cgroup: these tests may run inside a live unit.
+    ownUnit: () => unit,
+    systemdUsable: async () => { calls.push('systemd?'); return systemd; },
     upgrading: () => upgrading,
     loginBusy: () => false,
     busy: () => busy,
     closeSessions: async () => { calls.push('close'); },
     flush: () => { calls.push('flush'); },
-    spawnRestart: () => {
-      calls.push('spawn');
+    spawnRestart: (_root, opts = {}) => {
+      calls.push(opts.unit ? `spawn ${opts.unit}` : 'spawn');
       if (failSpawn) throw failSpawn;
     },
   });
@@ -302,4 +307,59 @@ test('a POST refused with 409 or 501 keeps an existing lastFailure', async () =>
   await fresh();
   await post('/api/restart', { force: true });
   assert.equal((await get('/api/restart')).body.lastFailure, null, 'an accepted POST clears it');
+});
+
+// ---- Linux under a systemd user unit ---------------------------------------
+
+test('linux: supported only with a user unit', async () => {
+  await fresh({ platform: 'linux', unit: null });
+  assert.equal((await get('/api/restart')).body.supported, false, 'no unit: nobody would start it again');
+  await fresh({ platform: 'linux', unit: 'hfsmon-test-nope.service' });
+  assert.equal((await get('/api/restart')).body.supported, true);
+  await fresh({ platform: 'darwin', unit: 'x.service' });
+  assert.equal((await get('/api/restart')).body.supported, false, 'a unit only counts on Linux');
+});
+
+test('linux: POST checks systemd, then closes, flushes and hands the unit to systemd', async () => {
+  await fresh({ platform: 'linux', unit: 'hfsmon-test-nope.service' });
+  restartHooks.stillAliveMs = 60_000;
+  const r = await post('/api/restart', { force: true });
+  assert.equal(r.status, 202);
+  assert.equal(r.body.state, 'restarting');
+  assert.deepEqual(calls, ['systemd?', 'close', 'flush', 'spawn hfsmon-test-nope.service']);
+});
+
+test('linux: an unreachable user manager refuses before any session closes', async () => {
+  await fresh({ platform: 'linux', unit: 'hfsmon-test-nope.service', systemd: false });
+  const r = await post('/api/restart', { force: true });
+  assert.equal(r.status, 500);
+  assert.match(r.body.error, /user manager/);
+  assert.deepEqual(calls, ['systemd?'], 'nothing closed, nothing spawned');
+  assert.equal((await get('/api/restart')).body.lastFailure.reason, 'error');
+  assert.equal((await get('/api/restart')).body.state, 'idle');
+});
+
+test('linux: the real spawnRestart asks systemd for a timed restart of the unit (through a recorder, never systemd)', async () => {
+  const { systemdHooks } = await import('../src/systemd.js');
+  const saved = systemdHooks.run;
+  const sent = [];
+  systemdHooks.run = async (file, args) => { sent.push([file, ...args].join(' ')); return { ok: true, code: 0, stdout: '', stderr: '' }; };
+  try {
+    await original.spawnRestart('/nonexistent', { unit: 'hfsmon-test-nope.service' });
+  } finally {
+    systemdHooks.run = saved;
+  }
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /systemd-run --user --collect --quiet --unit=hfsmon-restart-[0-9a-z]+ .*--on-active=2s systemctl --user restart hfsmon-test-nope\.service$/);
+});
+
+test('linux: a cgroup unit whose MainPID is another process is not this board\'s: no restart', async () => {
+  const { verifiedOwnUnit } = await import('../src/systemd.js');
+  // A board started by hand from an agent session sits in the runner's cgroup.
+  const unit = await verifiedOwnUnit({ unit: 'hfsmon-test-nope.service', pid: 1234, mainPid: async () => 999 });
+  assert.equal(unit, null);
+  await fresh({ platform: 'linux', unit });
+  assert.equal((await get('/api/restart')).body.supported, false);
+  assert.equal((await post('/api/restart', { force: true })).status, 501);
+  assert.deepEqual(calls, []);
 });

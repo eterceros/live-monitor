@@ -4,6 +4,12 @@
 // kills with taskkill /F, which skips the SIGTERM flush), and then the script
 // is spawned (not detached, see spawnRestart). The board is stopped by that
 // script, not by this process.
+//
+// On Linux under a systemd user unit the script is systemd itself: a transient
+// timer runs `systemctl --user restart <unit>` two seconds after the sessions
+// are closed and the store is flushed. The timer lives outside this board's
+// cgroup, so the restart it asks for cannot take it down; the SIGTERM it sends
+// is one the store flushes on too.
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import express from 'express';
@@ -14,6 +20,7 @@ import { keyOf } from './keys.js';
 import { allHolders } from './projectchats.js';
 import { closeTaskSessions } from './pipeline.js';
 import { idleReasons, upgradeRunning } from './upgrade.js';
+import { ownUnit, startTransient, systemdUsable } from './systemd.js';
 
 export const WAIT_POLL_MS = 5_000;
 
@@ -23,6 +30,10 @@ export const restartHooks = {
   // How long the old board may stay up after the spawn before the restart counts as failed.
   stillAliveMs: 60_000,
   platform: () => process.platform,
+  /** Linux: the systemd user unit this board runs under, or null. */
+  ownUnit: () => ownUnit(),
+  /** Linux: whether `systemctl --user` answers; checked before any session closes. */
+  systemdUsable: () => systemdUsable(),
   root: ROOT,
   upgrading: () => upgradeRunning(),
   // True while a «Renovar login» job runs: a restart would kill the login in
@@ -44,7 +55,13 @@ export const restartHooks = {
   // never wrote a line and the board stayed up). Detaching is not needed:
   // restart.ps1's front only hands the work to a worker through ShellExecute,
   // which leaves this process tree, so taskkill /T on the board cannot reach it.
-  spawnRestart(root) {
+  async spawnRestart(root, { unit = null } = {}) {
+    if (unit) {
+      // `--on-active`: the restart fires after this request has answered.
+      const name = `hfsmon-restart-${Date.now().toString(36)}`;
+      await startTransient(name, `--on-active=2s systemctl --user restart ${unit}`);
+      return;
+    }
     const child = spawn(
       'powershell',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'restart.ps1')],
@@ -80,6 +97,21 @@ let timer = null;
 let restarting = false;
 let aliveTimer = null;
 
+const UNIT_RE = /^[A-Za-z0-9@_.:-]+\.service$/;
+
+/**
+ * How this board can restart itself: `windows` (restart.ps1), `systemd` (its
+ * own user unit, `unit`) or null when it cannot.
+ */
+export function restartMode() {
+  const platform = restartHooks.platform();
+  if (platform === 'win32') return { mode: 'windows', unit: null };
+  if (platform !== 'linux') return null;
+  let unit = null;
+  try { unit = restartHooks.ownUnit(); } catch { /* unreadable: no unit */ }
+  return typeof unit === 'string' && UNIT_RE.test(unit) ? { mode: 'systemd', unit } : null;
+}
+
 /** True while a restart waits for busy work or is under way: a login renewal must not start then. */
 export function restartPending() {
   return state === 'waiting' || state === 'restarting';
@@ -101,10 +133,16 @@ async function restartNow() {
   // written here, and the next boot closes it in restartRouter().
   const spanId = beginBoardSpan({ name: 'restart' });
   try {
+    const how = restartMode();
+    if (!how) throw new Error('this board cannot restart itself any more');
+    // Linux: a manager that does not answer is found out before any session closes.
+    if (how.mode === 'systemd' && !(await Promise.resolve().then(() => restartHooks.systemdUsable()).catch(() => false))) {
+      throw new Error('systemctl --user does not reach the user manager');
+    }
     await restartHooks.closeSessions();
     // Before the spawn: stop.ps1 kills this process without a chance to flush.
     restartHooks.flush();
-    restartHooks.spawnRestart(restartHooks.root);
+    await restartHooks.spawnRestart(restartHooks.root, how.mode === 'systemd' ? { unit: how.unit } : {});
     // Stays 'restarting' while the old board still answers; the web shows it until the board goes.
     state = 'restarting';
     // restart.ps1 kills this process, which takes the timer with it. If the timer
@@ -152,7 +190,7 @@ export function restartRouter() {
     res.json({
       state,
       busy: restartHooks.busy(),
-      supported: restartHooks.platform() === 'win32',
+      supported: restartMode() !== null,
       startedAt,
       lastFailure,
     });
@@ -160,8 +198,8 @@ export function restartRouter() {
 
   router.post('/api/restart', async (req, res) => {
     const busy = restartHooks.busy();
-    if (restartHooks.platform() !== 'win32') {
-      return res.status(501).json({ error: 'Restarting from the board is only supported on Windows', supported: false });
+    if (!restartMode()) {
+      return res.status(501).json({ error: 'Restarting from the board needs Windows or a systemd user unit', supported: false });
     }
     // upgradeGuard already answers this 409 (without busy) when mounted first; this is the fallback.
     if (restartHooks.upgrading()) {

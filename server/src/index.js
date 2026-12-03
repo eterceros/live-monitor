@@ -56,6 +56,7 @@ import {
   upgradeHoldsNewWork, upgradeHooks, idleReasons, bundledCliPath,
 } from './upgrade.js';
 import { restartRouter, restartHooks, restartPending, busyList } from './restart.js';
+import { resolveOwnUnit } from './systemd.js';
 import { loginState, loginEvents, startLoginChecks, noteAuthFailure } from './login.js';
 import { loginJobRouter, loginJobRunning, loginJobHooks } from './loginjob.js';
 import { claudeHooks } from './claude.js';
@@ -2100,6 +2101,9 @@ server.listen(config.port, bootHost, () => {
   // The job a previous board left: kept waiting, failed where it was cut, or
   // watched until the laptop script writes its result. Then detection, now
   // and every 6 h.
+  // Which systemd user unit is this board's own (checked against its MainPID):
+  // the restart and the Linux self-update both depend on it.
+  resolveOwnUnit().then((unit) => { if (unit) console.log(`  unidad systemd del tablero: ${unit}`); });
   resumeOnBoot()
     .catch((e) => console.error(`[upgrade] no se pudo retomar la actualización: ${e.message}`))
     .finally(() => {

@@ -4,6 +4,7 @@ import Icon from './Icon.jsx';
 import { api } from '../api.js';
 import { useDialog } from '../useDialog.jsx';
 import { upgradeStepLabel } from '../status.js';
+import { localBlockers, selfUpdateMode } from '../upgradeOffer.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 
@@ -83,7 +84,7 @@ export function upgradeChip(upgrade) {
   const runners = runnersOf(upgrade);
   const jobSdk = job?.target?.sdk ?? '?';
   if (job && (job.state === 'running' || job.state === 'laptop')) {
-    return { tone: 'busy', spin: true, label: t.runningLabel, title: fill(t.runningTitle, { sdk: jobSdk, step: upgradeStepLabel(job.step) }) };
+    return { tone: 'busy', spin: true, label: t.runningLabel, title: fill(t.runningTitle, { sdk: jobSdk, step: upgradeStepLabel(job.step, job.mode) }) };
   }
   if (job?.state === 'waiting') {
     const n = upgrade.idle?.reasons?.length ?? 0;
@@ -94,7 +95,7 @@ export function upgradeChip(upgrade) {
       ? { tone: 'ok', icon: 'check-circle', label: t.doneLabel, title: fill(t.doneTitle, { sdk: jobSdk }) }
       : {
         tone: 'error', icon: 'alert-triangle', label: t.failedLabel,
-        title: fill(job.error ? t.failedTitleError : t.failedTitle, { step: upgradeStepLabel(job.failedStep), error: job.error }),
+        title: fill(job.error ? t.failedTitleError : t.failedTitle, { step: upgradeStepLabel(job.failedStep, job.mode), error: job.error }),
       };
   }
   // Before the server's first check the cached state knows nothing about
@@ -165,7 +166,7 @@ function StepList({ job }) {
       {steps.map((s, i) => (
         <li key={`${s.name}-${i}`} className={`upgrade-step upgrade-step-${s.state}`} data-step={s.name}>
           <span className="upgrade-step-icon"><StepIcon state={s.state} /></span>
-          <span className="upgrade-step-label">{s.state === 'skipped' ? fill(t.stepSkipped, { label: upgradeStepLabel(s.name) }) : upgradeStepLabel(s.name)}</span>
+          <span className="upgrade-step-label">{s.state === 'skipped' ? fill(t.stepSkipped, { label: upgradeStepLabel(s.name, job.mode) }) : upgradeStepLabel(s.name, job.mode)}</span>
           {s.detail && <span className="upgrade-step-detail">{s.detail}</span>}
         </li>
       ))}
@@ -201,6 +202,7 @@ function planItems(upgrade, onlyLaptop, pathCli) {
   // With the SDK already current the server makes a runner-only job: the
   // laptop is not touched, the board does not restart and nothing is committed.
   const runnerOnly = !sdk.behind;
+  const follow = selfUpdateMode(upgrade) === 'follow';
   const items = [];
   for (const r of runnersOf(upgrade)) {
     // The same target the table paints and the gate counts: the pair of the
@@ -227,6 +229,22 @@ function planItems(upgrade, onlyLaptop, pathCli) {
     if (!items.length) items.push({ key: 'nothing', head: t.nothing });
     return items;
   }
+  if (follow) {
+    // Linux: the board takes what origin/main pins and commits nothing.
+    items.push({
+      key: 'laptop', head: t.localHead,
+      steps: [
+        upgradeStepLabel('laptop_stop'),
+        upgradeStepLabel('laptop_pull'),
+        `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
+        `${upgradeStepLabel('laptop_verify', 'follow')}${sdk.cli ? ` (${sdk.cli})` : ''}`,
+        upgradeStepLabel('laptop_build'),
+      ],
+    });
+    items.push({ key: 'restart', head: t.restartBoard });
+    items.push({ key: 'commit', head: t.followNote });
+    return items;
+  }
   const laptopSteps = [
     upgradeStepLabel('laptop_stop'),
     `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
@@ -242,16 +260,6 @@ function planItems(upgrade, onlyLaptop, pathCli) {
     note: unpushed > 0 ? plural(unpushed, t.unpushed) : null,
   });
   return items;
-}
-
-/** What the last known git state already says the precheck will refuse. */
-function localBlockers(upgrade) {
-  const git = upgrade?.git ?? {};
-  const t = strings().ops.upgrade.blockers;
-  const list = [];
-  if (git.branch && git.branch !== 'main') list.push({ code: 'branch', text: fill(t.branch, { branch: git.branch }) });
-  if ((git.dirty ?? []).length) list.push({ code: 'dirty', text: fill(t.dirty, { files: git.dirty.join(', ') }) });
-  return list;
 }
 
 function VersionTable({ upgrade }) {
@@ -308,7 +316,7 @@ function ResultSummary({ job }) {
   else if (laptop.pushed === false) lines.push({ key: 'push', text: laptop.pushError ? fill(t.pushFailedError, { error: laptop.pushError }) : t.pushFailed, tone: 'warn' });
   if (laptop.rolledBack) lines.push({ key: 'rollback', text: t.rolledBack, tone: 'warn' });
   if (job.state === 'failed') {
-    lines.push({ key: 'failed', text: fill(job.error ? t.failedError : t.failed, { step: upgradeStepLabel(job.failedStep), error: job.error }), tone: 'error' });
+    lines.push({ key: 'failed', text: fill(job.error ? t.failedError : t.failed, { step: upgradeStepLabel(job.failedStep, job.mode), error: job.error }), tone: 'error' });
   }
   return (
     <ul className="upgrade-result">
@@ -378,15 +386,23 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   // one the board's sessions use — that one comes inside the SDK. So the step
   // is an opt-in, off by default, and only a job that runs the laptop's steps
   // can offer it: a runner-only one never starts `upgrade.ps1`.
-  const offerPathCli = installsSdk;
+  // A Linux board never touches the PATH claude: `upgrade-local.mjs` skips it.
+  const offerPathCli = installsSdk && selfUpdateMode(upgrade) !== 'follow';
   // Same rule as `skipRunners`: a box checked before the state changed under it
   // is not a choice any more, so what travels is what the reader can still see.
   const withPathCli = updatePathCli && offerPathCli;
 
   const nothingToDo = !sdk.behind && !runnersToUpdate(upgrade).length;
+  // A board that cannot replace its own SDK says so before anything is asked;
+  // a runner-only job does not need it to.
+  const self = upgrade?.selfUpdate;
+  const cannotSelfUpdate = installsSdk && self?.mode === 'none'
+    ? (self.reason === 'no_unit' ? t.disabled.noUnit : fill(t.disabled.unsupportedPlatform, { platform: self.platform ?? '?' }))
+    : null;
   const disabledReason = !upgrade ? t.loading
     : !upgrade.checkedAt ? t.checking
       : nothingToDo ? t.disabled.upToDate
+        : cannotSelfUpdate ? cannotSelfUpdate
         : sdk.manual ? t.disabled.manual
           // Only the laptop's install depends on npm; the server gates it the
           // same way, so a runner-only job is never refused over the registry.
@@ -396,7 +412,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
                 : null;
   const canRequest = !disabledReason && !posting;
   // Before the first POST, what git already shows; after a 409, the server's word.
-  const blockers = refused ?? localBlockers(upgrade);
+  const blockers = refused ?? localBlockers(upgrade, installsSdk);
 
   const setJob = (next) => { if (next && alive.current) onState((u) => (u ? { ...u, job: next } : u)); };
 

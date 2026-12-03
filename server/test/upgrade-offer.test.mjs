@@ -2,7 +2,9 @@
 // functions (the web has no test runner; see restart-outcome.test.mjs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoOfferBlocked, manualCheckOutcome } from '../../web/src/upgradeOffer.js';
+import {
+  autoOfferBlocked, manualCheckOutcome, localBlockers, selfUpdateMode,
+} from '../../web/src/upgradeOffer.js';
 
 const T0 = '2026-10-08T10:00:00.000Z';
 const T1 = '2026-10-08T10:05:00.000Z';
@@ -76,4 +78,31 @@ test('an unreachable registry (no latest) and an empty answer are errors', () =>
 
 test('the first check ever (no previous state) is judged on its own', () => {
   assert.equal(manualCheckOutcome(null, state()).kind, 'offer');
+});
+
+test('the automatic offer waits on a board that cannot update itself, or until origin/main pins the version on Linux', () => {
+  assert.equal(autoOfferBlocked(state({ selfUpdate: { mode: 'windows' } }), NOW), false);
+  assert.equal(autoOfferBlocked(state({ selfUpdate: { mode: 'none', reason: 'no_unit' } }), NOW), true);
+  const follow = { mode: 'follow', unit: 'live-monitor-board.service' };
+  assert.equal(autoOfferBlocked(state({ selfUpdate: follow, git: { originSdk: '0.3.294' } }), NOW), true, 'the Windows board has not pushed the bump');
+  assert.equal(autoOfferBlocked(state({ selfUpdate: follow, git: null }), NOW), true, 'nothing known about origin/main');
+  assert.equal(autoOfferBlocked(state({ selfUpdate: follow, git: { originSdk: '0.3.300' } }), NOW), false);
+});
+
+test('selfUpdateMode: what the server says, and Windows for a server too old to say', () => {
+  assert.equal(selfUpdateMode(state()), 'windows');
+  assert.equal(selfUpdateMode(state({ selfUpdate: { mode: 'follow' } })), 'follow');
+  assert.equal(selfUpdateMode(null), 'windows');
+});
+
+test('localBlockers: a Linux board also shows local commits and an origin/main without the bump', () => {
+  const git = { branch: 'main', dirty: [], unpushed: 2, originMain: 'a'.repeat(40), originSdk: '0.3.294' };
+  const codes = (u, installs) => localBlockers(u, installs).map((b) => b.code);
+  assert.deepEqual(codes(state({ git })), [], 'Windows: upgrade.ps1 pushes those commits itself');
+  const follow = state({ git, selfUpdate: { mode: 'follow' } });
+  assert.deepEqual(codes(follow), ['unpushed', 'bump']);
+  assert.match(localBlockers(follow).at(-1).text, /0\.3\.294.*0\.3\.300/);
+  assert.deepEqual(codes(follow, false), [], 'a runner-only job needs neither');
+  assert.deepEqual(codes(state({ git: { ...git, unpushed: 0, originSdk: '0.3.300' }, selfUpdate: { mode: 'follow' } })), []);
+  assert.deepEqual(codes(state({ git: { ...git, branch: 'dev', dirty: ['x'] }, selfUpdate: { mode: 'follow' } })), ['branch', 'dirty', 'unpushed', 'bump']);
 });

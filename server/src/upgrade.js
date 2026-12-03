@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import { writeDurableSync } from './durable.js';
 import path from 'node:path';
-import { ROOT, DATA_DIR } from './config.js';
+import { ROOT, DATA_DIR, config } from './config.js';
 import { store } from './store.js';
 import { keyOf } from './keys.js';
 import { settings } from './settings.js';
@@ -24,6 +24,10 @@ import {
 } from './claude.js';
 import { gitBusyReason, movingReason, closeTaskSessions, tick } from './pipeline.js';
 import { checkoutHooks, checkoutsBusy } from './checkout.js';
+import {
+  SYSTEMD_ENV, TRANSIENT_NAME_RE, ownUnit, startTransient, systemdRun, systemdUsable,
+} from './systemd.js';
+import { checkoutUse, checkoutUseProblems } from './procscan.js';
 
 /**
  * Upgrading the Claude Agent SDK, the CLI and the runner from the board.
@@ -35,6 +39,14 @@ import { checkoutHooks, checkoutsBusy } from './checkout.js';
  * systemd). Then the board closes its sessions, hands over to `upgrade.ps1`
  * and exits; the script replaces the SDK on the laptop and starts the board
  * again, which picks the result up in `resumeOnBoot`.
+ *
+ * A board on Linux under a systemd user unit (`selfUpdate().mode` `follow`)
+ * hands over to `upgrade-local.mjs` in a transient unit instead. It never
+ * commits or pushes: it follows `origin/main`, which must already pin the
+ * target SDK (the Windows board makes that commit). The script stops the
+ * board's unit, fast-forwards, runs `npm ci`, rebuilds the web and starts the
+ * unit again, rolling back with `git reset --keep` if any of it fails. Any
+ * other platform cannot update itself, and says so before a job exists.
  *
  * The job lives in `server/data/upgrade.json`, shared with the script:
  * `waiting → running → laptop → done | failed`.
@@ -58,7 +70,7 @@ const LEADING_BOM = new RegExp(`^${String.fromCharCode(0xfeff)}`);
 /** Files whose change between two commits means the runner's code changed. */
 export const RUNNER_PATHS = [
   'server/runner.js', 'server/src/runner/', 'server/src/machine.js', 'server/src/runner-client.js',
-  'server/src/exec.js', 'server/src/config.js', 'remote/hfsmon-runner.service',
+  'server/src/exec.js', 'server/src/config.js', 'server/src/systemd.js', 'remote/hfsmon-runner.service',
   // The board plugin is loaded from the runner's own checkout, so a change there must reach it.
   'plugins/',
 ];
@@ -68,15 +80,9 @@ export const LAPTOP_FILES = ['server/package.json', 'server/package-lock.json', 
 const LOCAL_GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 const RUNNER_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
 
-/**
- * A `systemd-run --user` transient unit gets the user manager's environment,
- * not the runner unit's `Environment=PATH=…`: without these, `claude` does not
- * resolve there. `XDG_RUNTIME_DIR` is what lets `--user` find the bus from a
- * process a service started.
- */
-const SYSTEMD_ENV = 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
-const systemdRun = (unit, rest) =>
-  `${SYSTEMD_ENV}; systemd-run --user --collect --quiet --unit=${unit} --setenv=PATH="$PATH" --setenv=HOME="$HOME" --working-directory="$HOME" ${rest}`;
+/** What a Linux board follows: the SDK version `origin/main` pins is read from here. */
+const SERVER_LOCK = 'server/package-lock.json';
+const SDK_LOCK_KEY = 'node_modules/@anthropic-ai/claude-agent-sdk';
 
 /** Seams: everything that reaches outside the process goes through here. */
 export const upgradeHooks = {
@@ -95,6 +101,18 @@ export const upgradeHooks = {
   /** `{ sdk, cli, laptopCli }` of this laptop, as installed right now. */
   laptopVersions: () => readLaptopVersions(),
   spawnScript: (opts) => spawnUpgradeScript(opts),
+  /** `process.platform`, as a seam: the tests run the Windows flow on any machine. */
+  platform: () => process.platform,
+  /** The systemd user unit this board runs under (MainPID checked, systemd.js), or null. */
+  ownUnit: () => ownUnit(),
+  /** Whether `systemctl --user` answers from here. */
+  systemdUsable: () => systemdUsable(),
+  /** Who else uses this checkout: `{ modules, sessions }` (procscan.js). */
+  checkoutUse: () => checkoutUse(upgradeHooks.root),
+  /** The port the board listens on: the Linux script health-checks it. */
+  port: () => config.port,
+  /** Linux: starts `upgrade-local.mjs` in a transient unit; resolves with its PID. */
+  spawnLocalUpgrade: (opts) => spawnLocalUpgrade(opts),
   /**
    * True while a «Renovar login» job runs: an upgrade (or a runner restart) would
    * kill the login in progress. Wired by index.js; the login module imports this
@@ -417,6 +435,29 @@ async function registry(url) {
   }
 }
 
+/**
+ * How this board can replace its own SDK: `windows` (hand over to
+ * `upgrade.ps1`), `follow` (Linux under a systemd user unit: hand over to
+ * `upgrade-local.mjs`, following `origin/main`) or `none`, with the reason —
+ * `unsupported_platform` or `no_unit`. A runner-only job needs none of this.
+ */
+export function selfUpdate() {
+  const platform = upgradeHooks.platform();
+  if (platform === 'win32') return { mode: 'windows', unit: null, reason: null };
+  if (platform !== 'linux') return { mode: 'none', unit: null, reason: 'unsupported_platform', platform };
+  let unit = null;
+  try { unit = upgradeHooks.ownUnit(); } catch { /* unreadable: no unit */ }
+  if (typeof unit !== 'string' || !/^[A-Za-z0-9@_.:-]+\.service$/.test(unit)) {
+    return { mode: 'none', unit: null, reason: 'no_unit', platform };
+  }
+  return { mode: 'follow', unit, reason: null };
+}
+
+/** The SDK's native package for the platform this board installs on. */
+const nativePackage = () => (upgradeHooks.platform() === 'linux'
+  ? `claude-agent-sdk-linux-${process.arch}`
+  : 'claude-agent-sdk-win32-x64');
+
 /** The CLI a SDK version pairs with, and whether npm can serve both. */
 export async function describeVersion(version) {
   if (!isStrictVersion(version)) return { cli: null, installable: false, manual: true };
@@ -424,7 +465,7 @@ export async function describeVersion(version) {
   const cli = pairedCliVersion(version, meta.status === 200 ? meta.body : null);
   if (!cli) return { cli: null, installable: false, manual: true };
   const [native, code] = await Promise.all([
-    registry(`${REGISTRY}/@anthropic-ai/claude-agent-sdk-win32-x64/${version}`),
+    registry(`${REGISTRY}/@anthropic-ai/${nativePackage()}/${version}`),
     registry(`${REGISTRY}/@anthropic-ai/claude-code/${cli}`),
   ]);
   return { cli, installable: meta.status === 200 && native.status === 200 && code.status === 200, manual: false };
@@ -443,11 +484,26 @@ async function checkSdk() {
   return { current, latest, behind, ...described, notesUrl: latest ? NOTES_URL : null };
 }
 
+/** The SDK version a lockfile's text pins, or null. */
+export function pinnedSdk(lockText) {
+  try {
+    const version = JSON.parse(lockText)?.packages?.[SDK_LOCK_KEY]?.version;
+    return isStrictVersion(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
 async function checkGit() {
   const git = upgradeHooks.git;
+  // A Linux board commits nothing, so it needs the whole tracked tree clean,
+  // not only the files `upgrade.ps1` would commit.
+  const follow = selfUpdate().mode === 'follow';
   const fetched = await git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 60_000 });
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  const status = await git(['status', '--porcelain', '--', ...LAPTOP_FILES]);
+  const status = await git(follow
+    ? ['status', '--porcelain', '--untracked-files=no']
+    : ['status', '--porcelain', '--', ...LAPTOP_FILES]);
   const main = await git(['rev-parse', '--verify', 'origin/main']);
   const originMain = main.ok && SHA_RE.test(main.stdout.trim()) ? main.stdout.trim() : null;
   let unpushed = null;
@@ -455,7 +511,7 @@ async function checkGit() {
     const count = await git(['rev-list', '--count', 'origin/main..HEAD']);
     if (count.ok) unpushed = Number(count.stdout.trim()) || 0;
   }
-  return {
+  const out = {
     branch: branch.ok ? branch.stdout.trim() : null,
     dirty: status.ok
       ? status.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.slice(3).trim())
@@ -464,6 +520,12 @@ async function checkGit() {
     originMain,
     fetchError: fetched.ok ? null : (lastLines(fetched.stderr) || 'git fetch falló'),
   };
+  if (follow) {
+    // What a Linux board would install: whatever `origin/main` pins.
+    const lock = originMain ? await git(['show', `origin/main:${SERVER_LOCK}`]) : null;
+    out.originSdk = lock?.ok ? pinnedSdk(lock.stdout) : null;
+  }
+  return out;
 }
 
 /**
@@ -550,6 +612,7 @@ export function currentUpgradeState() {
     job: currentJob(),
     settings: settings.upgrade,
     checkedAt: check?.checkedAt ?? null,
+    selfUpdate: selfUpdate(),
   };
 }
 
@@ -655,11 +718,90 @@ export function runnersNeedingUpdate(state) {
     .map(([name]) => name);
 }
 
-async function prechecks(state, { onlyLaptop, runnerOnly }) {
+/** The refusal for a board that cannot replace its own SDK (`selfUpdate().mode` `none`). */
+function selfUpdateBlocker(self) {
+  if (self.reason === 'no_unit') {
+    return {
+      code: 'no_unit',
+      text: 'this board does not run under a systemd user unit, so it cannot stop and start itself: update it by hand',
+    };
+  }
+  return { code: 'unsupported_platform', platform: self.platform, text: `the board cannot update itself on ${self.platform}: update it by hand` };
+}
+
+/** The local script a Linux board hands over to. */
+export const localScriptPath = (root = upgradeHooks.root) => path.join(root, 'server', 'upgrade-local.mjs');
+
+/**
+ * What a transient unit's ExecStopPost line can carry as is: systemd splits it
+ * on spaces and expands `%` and `$`, so a path with any of those is refused
+ * rather than escaped.
+ */
+const SYSTEMD_SAFE_RE = /^[A-Za-z0-9_@.:+/-]+$/;
+const stopPostArgv = (root, unit) => [process.execPath, localScriptPath(root), '--ensure-started', '--unit', unit, '--root', root];
+
+/**
+ * What a Linux board needs before it closes a single session — the same things
+ * `upgrade-local.mjs` checks again once the board is stopped, so that a relay
+ * that cannot happen is refused while everything still runs.
+ */
+async function followBlockers(git, target) {
+  const blockers = [];
+  if (git.branch !== 'main') {
+    blockers.push({ code: 'wrong_branch', text: `the board is on branch ${git.branch ?? '(unknown)'}, not main` });
+  }
+  if (git.dirty?.length) {
+    blockers.push({ code: 'dirty_files', files: git.dirty, text: `tracked files are modified: ${git.dirty.join(', ')}` });
+  }
+  if (git.fetchError) {
+    blockers.push({ code: 'fetch_failed', text: `git fetch origin main failed: ${git.fetchError}` });
+  }
+  if (git.unpushed > 0) {
+    blockers.push({
+      code: 'unpushed_commits', count: git.unpushed,
+      text: `${git.unpushed} local commit(s) are not on origin/main; this board only follows origin/main: push or drop them first`,
+    });
+  }
+  if (git.originSdk !== target) {
+    blockers.push({
+      code: 'bump_on_msi', pinned: git.originSdk ?? null,
+      text: `origin/main pins SDK ${git.originSdk ?? '(unreadable)'}, not ${target}: update the Windows board first (it commits and pushes the new version), then retry here`,
+    });
+  }
+  for (const tool of ['npm', 'git']) {
+    if (!(await upgradeHooks.resolveTool(tool))) blockers.push({ code: 'missing_tool', tool, text: `${tool} is not on the PATH` });
+  }
+  if (!existsSync(localScriptPath())) {
+    blockers.push({ code: 'script_missing', text: `${localScriptPath()} is missing` });
+  }
+  const unsafe = stopPostArgv(upgradeHooks.root, 'x.service').filter((a) => !SYSTEMD_SAFE_RE.test(a));
+  if (unsafe.length) {
+    blockers.push({ code: 'unsafe_path', text: `a path systemd cannot take as is (spaces, %, $…): ${unsafe.join(', ')}` });
+  }
+  let systemd = false;
+  try { systemd = await upgradeHooks.systemdUsable(); } catch { /* no manager is no manager */ }
+  if (!systemd) {
+    blockers.push({ code: 'no_systemd', text: 'systemctl --user does not reach the user manager from the board' });
+  }
+  let use = { modules: [], sessions: [] };
+  try { use = await upgradeHooks.checkoutUse(); } catch { /* an unreadable /proc hides nothing worth stopping for */ }
+  const problems = checkoutUseProblems(use);
+  if (problems.length) {
+    blockers.push({ code: 'checkout_in_use', text: `this checkout is in use: ${problems.join('; ')}. Wait until it is idle` });
+  }
+  return blockers;
+}
+
+async function prechecks(state, { onlyLaptop, runnerOnly, target }) {
   const blockers = [];
   const git = state.git ?? {};
+  const self = selfUpdate();
   // What the laptop script needs; a runner-only job never starts it.
-  if (!runnerOnly) {
+  if (!runnerOnly && self.mode === 'none') {
+    blockers.push(selfUpdateBlocker(self));
+  } else if (!runnerOnly && self.mode === 'follow') {
+    blockers.push(...await followBlockers(git, target));
+  } else if (!runnerOnly) {
     if (git.branch !== 'main') {
       blockers.push({ code: 'wrong_branch', text: `el tablero está en la rama ${git.branch ?? '(desconocida)'}, no en main` });
     }
@@ -744,8 +886,8 @@ async function createJob({
   // installed version — whose Windows native package npm published by
   // definition — and the `npm ci` of `runner_code` runs with the box's own
   // reach: here `installable: false` only means this laptop cannot get to npm.
-  else if (!installable && !runnerOnly) blockers.push({ code: 'not_installable', text: `npm todavía no sirve ${target} para Windows o claude-code ${cli}` });
-  blockers.push(...await prechecks(state, { onlyLaptop: onlyLaptop === true, runnerOnly }));
+  else if (!installable && !runnerOnly) blockers.push({ code: 'not_installable', text: `npm todavía no sirve ${target} para ${upgradeHooks.platform() === 'linux' ? 'Linux' : 'Windows'} o claude-code ${cli}` });
+  blockers.push(...await prechecks(state, { onlyLaptop: onlyLaptop === true, runnerOnly, target }));
   if (blockers.length) throw httpError(409, blockers.map((b) => b.text).join('; '), { blockers });
 
   const previous = await upgradeHooks.laptopVersions();
@@ -767,6 +909,13 @@ async function createJob({
     onlyLaptop: onlyLaptop === true,
     // Runners only: the SDK is already current, the laptop is not touched.
     runnerOnly,
+    /**
+     * Who replaces the SDK here: `windows` (`upgrade.ps1`, which commits and
+     * pushes) or `follow` (`upgrade-local.mjs`, which follows origin/main and
+     * commits nothing); null for a runner-only job. The handover goes by this,
+     * not by a fresh look, so it does what the prechecks approved.
+     */
+    mode: runnerOnly ? null : selfUpdate().mode,
     /**
      * Whether `upgrade.ps1` also runs `claude install` over the `claude` on the
      * laptop's PATH — Edson's interactive CLI. Off unless asked for, and never
@@ -959,6 +1108,14 @@ function runnerShell(j, m) {
     });
   };
 }
+
+/**
+ * Exits 3, printing the PID, when the checkout's `.hfs-monitor.upgrading` names
+ * a live process: the lock `upgrade-local.mjs` (and upgrade.ps1) write.
+ */
+const RUNNER_LOCK_CHECK = 'f=.hfs-monitor.upgrading; [ -f "$f" ] || exit 0; '
+  + 'p=$(sed -n \'s/.*"pid":[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' "$f" | head -n 1); '
+  + '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && { echo "$p"; exit 3; }; exit 0';
 
 const FALLBACK_RUNNER_UNIT = 'hfsmon-runner.service';
 const UNIT_NAME_RE = /^[A-Za-z0-9@_.:-]+$/;
@@ -1305,6 +1462,12 @@ async function upgradeRunner(j, m) {
         stepEnd(j, step, 'skipped', `${m.name}: el código del runner está al día`);
         return;
       }
+      // A board that shares this checkout (dev-worker1) may be updating it
+      // itself with upgrade-local.mjs: its lock, with a live PID, says so.
+      const held = await sh(RUNNER_LOCK_CHECK, { cwd: ctx.dir, timeoutMs: 15_000 });
+      if (held.code === 3) {
+        throw new Error(`a local board update holds .hfs-monitor.upgrading in ${ctx.dir} (pid ${held.stdout.trim()}): retry when it ends`);
+      }
       ctx.touched = true;
       const pulled = await sh('timeout 120 git pull --ff-only --quiet origin main', { cwd: ctx.dir, timeoutMs: 150_000 });
       if (!pulled.ok) throw new Error(`git pull --ff-only failed: ${lastLines(pulled.stderr) || `code ${pulled.code}`}`);
@@ -1488,7 +1651,103 @@ export function spawnUpgradeScript({ root, boardPid, jobId }) {
   });
 }
 
+/**
+ * Linux: starts `upgrade-local.mjs` in a transient user unit — outside this
+ * board's cgroup, so stopping the board's unit leaves it running — and
+ * resolves with the PID the script writes as its first act.
+ */
+export async function spawnLocalUpgrade({ root, jobId, unit, port, dataDir }) {
+  if (!JOB_ID_RE.test(String(jobId))) throw new Error(`invalid update id: ${jobId}`);
+  if (!Number.isInteger(port) || port <= 0) throw new Error(`invalid port: ${port}`);
+  const script = localScriptPath(root);
+  if (!existsSync(script)) throw new Error(`${script} is missing`);
+  const pidFile = path.join(dataDir, 'upgrade', `${jobId}.pid`);
+  mkdirSync(path.dirname(pidFile), { recursive: true });
+  rmSync(pidFile, { force: true });
+  const transient = `hfsmon-upgrade-${jobId}`;
+  if (!TRANSIENT_NAME_RE.test(transient)) throw new Error(`invalid unit name: ${transient}`);
+  // The transient unit gets the user manager's environment: what npm and the
+  // web build need from the board's own unit travels explicitly (TMPDIR keeps
+  // their temp files off a RAM-backed /tmp).
+  const env = ['TMPDIR'].filter((k) => process.env[k]).map((k) => `--setenv=${k}=${shq(process.env[k])}`);
+  // However the script ends — the OOM killer included — systemd then starts
+  // the board's unit again (a no-op when it is already up): never left stopped.
+  const stopPost = stopPostArgv(root, unit);
+  if (!stopPost.every((a) => SYSTEMD_SAFE_RE.test(a))) throw new Error(`a path systemd cannot take as is: ${stopPost.join(' ')}`);
+  const props = [`--property=ExecStopPost=${shq(stopPost.join(' '))}`];
+  const argv = [process.execPath, script, '--job', jobId, '--unit', unit, '--port', String(port), '--root', root, '--data', dataDir];
+  await startTransient(transient, [...env, ...props, ...argv.map(shq)].join(' '));
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    let pid = NaN;
+    try { pid = parseInt(readFileSync(pidFile, 'utf8').trim(), 10); } catch { /* not yet */ }
+    if (Number.isInteger(pid) && pid > 0) return pid;
+    await sleep(100);
+  }
+  throw new Error(`${transient} started, but upgrade-local.mjs wrote no PID in 20 s`);
+}
+
+/**
+ * Linux, `follow`: every check the relay depends on runs again here, before a
+ * single session closes — the job may have waited for hours, and the checkout
+ * or the other board may have changed meanwhile. Only then the sessions close,
+ * the job goes to `laptop` and the script starts. The board does not exit: the
+ * script stops its unit (`systemctl --user stop`, a SIGTERM the store flushes
+ * on) and starts it again. Until then this process writes nothing more, and
+ * watches the script in case it dies without stopping the board.
+ */
+async function handoverFollow(j) {
+  const step = stepStart(j, 'laptop_launch', 'local');
+  const self = selfUpdate();
+  let blockers;
+  if (self.mode !== 'follow') {
+    blockers = [self.mode === 'none' ? selfUpdateBlocker(self) : { code: 'mode_changed', text: `the board now updates in mode ${self.mode}, not follow` }];
+  } else {
+    const git = await checkGit().catch((e) => ({ fetchError: e.message }));
+    blockers = await followBlockers(git, j.target?.sdk);
+  }
+  if (blockers.length) {
+    const text = `nothing was closed: ${blockers.map((b) => b.text).join('; ')}`;
+    stepEnd(j, step, 'failed', text);
+    throw Object.assign(new Error(text), { step: 'laptop_launch' });
+  }
+  for (const task of store.all()) {
+    try { await closeTaskSessions(task); } catch { /* a session that will not close dies with the board */ }
+  }
+  for (const holder of allHolders()) {
+    try { await closeTaskSessions(holder); } catch { /* same: it dies with the board */ }
+  }
+  j.state = 'laptop';
+  j.boardPid = process.pid;
+  save();
+  store.flush();
+
+  let pid;
+  try {
+    pid = await upgradeHooks.spawnLocalUpgrade({
+      root: upgradeHooks.root, jobId: j.id, unit: self.unit, port: upgradeHooks.port(), dataDir: DATA_DIR,
+    });
+  } catch (e) {
+    // The board stays up: the job fails here and nothing was handed over.
+    j.scriptPid = null;
+    stepEnd(j, step, 'failed', e.message);
+    throw Object.assign(e, { step: 'laptop_launch' });
+  }
+  j.scriptPid = pid;
+  step.state = 'ok';
+  step.endedAt = iso();
+  endBoardSpan(stepSpans.get(step), { outcome: 'ok' });
+  step.detail = `upgrade-local.mjs running (pid ${pid}); it restarts ${self.unit}`;
+  logLine(j, `laptop_launch → ok: ${step.detail}`);
+  // The last write of this process while the script owns the file.
+  save();
+  frozen = true;
+  store.flush();
+  watchLaptop();
+}
+
 async function handover(j) {
+  if (j.mode === 'follow') return handoverFollow(j);
   const step = stepStart(j, 'laptop_launch', 'portátil');
   for (const task of store.all()) {
     try { await closeTaskSessions(task); } catch { /* a session that will not close dies with the board */ }
@@ -1665,6 +1924,9 @@ function watchLaptop() {
   };
   const adopt = (onDisk) => {
     stop();
+    // The script is done with the file: a board still alive after a Linux
+    // handover (the script failed before stopping it) may write again.
+    frozen = false;
     job = onDisk;
     if (onDisk.id === id && TERMINAL.includes(onDisk.state)) closeFinishedJobSpans(onDisk);
     else endJobSpan(id, 'interrupted');
@@ -1700,6 +1962,7 @@ function watchLaptop() {
     if (again.job && (again.job.id !== id || again.job.state !== 'laptop')) return adopt(again.job);
     if (!again.job && unreadable < missingLooks) return undefined;
     stop();
+    frozen = false;
     job = again.job ?? job;
     job.state = 'failed';
     job.failedStep = job.step ?? 'laptop_launch';
