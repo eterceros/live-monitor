@@ -154,6 +154,14 @@ async function refusal(body = { target: LATEST }) {
   return null;
 }
 
+// The tests that build a transient unit's command line from real paths run on
+// Linux only. systemd takes a path as is only when it is made of
+// `A-Za-z0-9_@.:+/-` (`SYSTEMD_SAFE_RE` in upgrade.js), and every Windows path
+// (a backslash, `C:\Program Files\nodejs\node.exe`) fails that on purpose,
+// so on Windows these tests could only ever report «unsafe_path». The rest of
+// the file runs everywhere.
+const ONLY_LINUX = process.platform !== 'linux' && 'needs Linux paths: a Windows path never passes the systemd path check';
+
 test('selfUpdate: Windows, Linux with a unit, Linux without one, anything else', async () => {
   await reset();
   env.platform = 'win32';
@@ -181,7 +189,7 @@ test('no unit, or no Linux: refused before any job exists', async () => {
   assert.equal(upgrade.getUpgradeJob(), null);
 });
 
-test('origin/main that does not pin the target yet: «update the Windows board first»', async () => {
+test('origin/main that does not pin the target yet: «update the Windows board first»', { skip: ONLY_LINUX }, async () => {
   await reset();
   const r = await refusal();
   assert.deepEqual(r.codes, ['bump_on_msi']);
@@ -189,7 +197,7 @@ test('origin/main that does not pin the target yet: «update the Windows board f
   assert.equal(spawns.length, 0);
 });
 
-test('once origin/main pins it: dirty tracked files, local commits, no systemd and a busy checkout all refuse', async () => {
+test('once origin/main pins it: dirty tracked files, local commits, no systemd and a busy checkout all refuse', { skip: ONLY_LINUX }, async () => {
   await reset();
   pushToOrigin({ 'server/package-lock.json': lockOf(LATEST) }, 'bump');
   git(['pull', '-q', '--ff-only'], repos.board);
@@ -222,7 +230,7 @@ test('once origin/main pins it: dirty tracked files, local commits, no systemd a
   assert.equal(spawns.length, 0);
 });
 
-test('happy path: the job hands over to the transient unit and does not exit; the watch adopts the result', async () => {
+test('happy path: the job hands over to the transient unit and does not exit; the watch adopts the result', { skip: ONLY_LINUX }, async () => {
   await reset();
   const job = await upgrade.requestUpgrade({ target: LATEST });
   assert.equal(job.mode, 'follow');
@@ -249,7 +257,7 @@ test('happy path: the job hands over to the transient unit and does not exit; th
   assert.equal(JSON.parse(readFileSync(upgrade.jobFile(), 'utf8')).acknowledged, true, 'and this board may write again');
 });
 
-test('the checks run again before any session closes: a checkout that got busy meanwhile fails the launch only', async () => {
+test('the checks run again before any session closes: a checkout that got busy meanwhile fails the launch only', { skip: ONLY_LINUX }, async () => {
   await reset();
   let looks = 0;
   env.use = () => {
@@ -268,7 +276,7 @@ test('the checks run again before any session closes: a checkout that got busy m
   assert.equal(upgrade.upgradeHoldsNewWork(), false);
 });
 
-test('a unit gone while the job waited fails the launch before the job reaches `laptop`', async () => {
+test('a unit gone while the job waited fails the launch before the job reaches `laptop`', { skip: ONLY_LINUX }, async () => {
   await reset();
   const { store } = await import('../src/store.js');
   const task = store.addTask({ number: 9001, title: 't', labels: [], url: 'https://x/9001', closed: false }, 'hfs');
@@ -289,7 +297,7 @@ test('a unit gone while the job waited fails the launch before the job reaches `
   }
 });
 
-test('systemd-run failing: laptop_launch fails and the board stays up', async () => {
+test('systemd-run failing: laptop_launch fails and the board stays up', { skip: ONLY_LINUX }, async () => {
   await reset();
   env.spawn = () => { throw new Error('systemd-run could not start hfsmon-upgrade-x (exit 1): Failed to connect to bus'); };
   await upgrade.requestUpgrade({ target: LATEST });
@@ -303,7 +311,7 @@ test('systemd-run failing: laptop_launch fails and the board stays up', async ()
   assert.deepEqual(exits, []);
 });
 
-test('a script that dies without a result: the live board marks the job failed and writes again', async () => {
+test('a script that dies without a result: the live board marks the job failed and writes again', { skip: ONLY_LINUX }, async () => {
   await reset();
   await upgrade.requestUpgrade({ target: LATEST });
   await upgrade.upgradeRun();
@@ -317,7 +325,7 @@ test('a script that dies without a result: the live board marks the job failed a
   assert.equal(JSON.parse(readFileSync(upgrade.jobFile(), 'utf8')).state, 'failed', 'written: the board is not frozen any more');
 });
 
-test('the real spawner: a transient unit with an ExecStopPost that starts the board again (through a recorder, never systemd)', async () => {
+test('the real spawner: a transient unit with an ExecStopPost that starts the board again (through a recorder, never systemd)', { skip: ONLY_LINUX }, async () => {
   const { systemdHooks } = await import('../src/systemd.js');
   const saved = systemdHooks.run;
   const sent = [];
