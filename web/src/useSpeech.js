@@ -148,10 +148,14 @@ export function useSpeech({ onCommand = null } = {}) {
     const voice = pickVoice(window.speechSynthesis.getVoices(), readVoiceName(), item.lang);
     if (voice) { utterance.voice = voice; utterance.lang = voice.lang; } else if (item.lang) utterance.lang = BCP47[item.lang] ?? item.lang;
     utterance.rate = readVoiceRate();
+    // The command microphone opens once the voice is actually sounding, never
+    // before: a phone that opens a microphone first switches its audio to the
+    // call route and the reply is never heard. It is a no-op while it listens.
+    utterance.onstart = () => listenForStop();
     utterance.onend = next;
     utterance.onerror = () => { if (queue.current.length) next(); else { playing.current = false; if (alive.current) setSpeaking(false); } };
     window.speechSynthesis.speak(utterance);
-  }, [stopListening]);
+  }, [stopListening, listenForStop]);
 
   const speak = useCallback((blocks) => {
     if (!speechSupport()) return;
@@ -161,13 +165,12 @@ export function useSpeech({ onCommand = null } = {}) {
     const idle = !playing.current;
     queue.current.push(...parts);
     setSpeaking(true);
-    listenForStop();
     if (idle) {
       // Whatever the browser still holds is not ours (the unlocking word): clear it so this sentence is the next to be said.
       if (window.speechSynthesis.speaking || window.speechSynthesis.pending) window.speechSynthesis.cancel();
       next();
     }
-  }, [listenForStop, next]);
+  }, [next]);
 
   // A change of preferences (the listening switch, the voice) applies to what is said from now on.
   useEffect(() => onVoicePrefsChange(() => { if (!readVoiceListen()) stopListening(); }), [stopListening]);
