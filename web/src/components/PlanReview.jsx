@@ -112,7 +112,7 @@ export default function PlanReview({
           <>
             <button type="button" className="btn btn-ghost btn-md" onClick={() => { dictation.abort(); setRevising(false); }} disabled={busy}>{t.chat.plan.back}</button>
             <span className="modal-spacer" />
-            <button type="button" className="btn btn-warn btn-md" disabled={!feedback.trim() || busy} onClick={() => onRevise(feedback.trim())}>{t.chat.plan.sendChanges}</button>
+            <button type="button" className="btn btn-warn btn-md" disabled={!feedback.trim() || busy} onClick={() => { dictation.abort(); onRevise(feedback.trim()); }}>{t.chat.plan.sendChanges}</button>
           </>
         ) : (
           <>

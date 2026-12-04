@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Markdown from './Markdown.jsx';
 import MicButton from './MicButton.jsx';
 import { useDictation, dictationSupport, useStopDictationOnEscape } from '../useDictation.js';
 import { useAutoGrow } from '../useAutoGrow.js';
+import { useAttachments } from '../useAttachments.js';
+import { VoiceReplayContext } from '../voiceReplay.js';
 import Icon from './Icon.jsx';
 import PublishConfirm from './PublishConfirm.jsx';
 import { isPublishQuestion } from '../publishQuestion.js';
@@ -33,8 +35,43 @@ export default function QuestionDialog(props) {
  * answer. `source` says who asks — Claude, or the board when a plan task
  * ran out of retries. `onSkip` hands the decision back to Claude.
  */
-function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, onSubmit, onSkip = null, onDismiss = null, submitting = false }) {
+/** The ids this dialog reads under, so the chat's own replays never show «stop» here. */
+const SPOKEN = 'question-dialog:';
+
+/**
+ * One «listen» button: reads `text` through the chat's voice (VoiceReplayContext)
+ * and turns into «stop» while it is the one being read. Outside a provider, or
+ * in a browser with no synthesiser, it is not drawn.
+ */
+function ListenButton({ voice, id, text, label, className = '', onStart = null }) {
   const t = useStrings();
+  if (!voice?.supported) return null;
+  const on = voice.speaking && voice.replayId === id;
+  const name = on ? t.chat.question.listenStop : label;
+  return (
+    <button type="button" className={`btn btn-icon btn-sm q-listen${on ? ' is-on' : ''} ${className}`.trim()}
+      aria-pressed={on} aria-label={name} title={name}
+      onClick={(e) => { e.stopPropagation(); if (on) voice.stop(); else { onStart?.(); voice.replay(id, [text]); } }}>
+      <Icon name={on ? 'stop' : 'play'} />
+    </button>
+  );
+}
+
+/** What is read for an option: its label without the «(Recomendado)» mark, then its description. */
+const optionSpeech = (o, recommended) => [bareLabel(o.label) + (isRecommended(o.label) ? ` (${recommended})` : ''), o.description].filter(Boolean).join('. ');
+
+function ChoiceDialog({
+  questions, source = 'claude', who = '', preview = null, onSubmit, onSkip = null, onDismiss = null, submitting = false,
+  attachOwner = null, autoRead = false,
+}) {
+  const t = useStrings();
+  const voice = useContext(VoiceReplayContext);
+  // Files go with the answer to Claude only: the board's own questions decide, they read nothing.
+  const canAttach = Boolean(attachOwner) && source !== 'board';
+  const [attachError, setAttachError] = useState(null);
+  const attachments = useAttachments({ onProblem: setAttachError });
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef(null);
   const [tab, setTab] = useState(0);
   const [draft, setDraft] = useState(() => Object.fromEntries(questions.map((q) => [q.question, { picked: [], other: '', useOther: false }])));
   const [hover, setHover] = useState(null);
@@ -80,10 +117,53 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
   useEffect(() => { dictation.abort(); }, [tab]);
   useEffect(() => { if (!d.useOther) dictation.abort(); }, [d.useOther]);
 
-  const submit = () => {
-    if (!allAnswered || submitting) return;
-    onSubmit(Object.fromEntries(questions.map((question) => [question.question, answerOf(question)])));
+  // Ctrl+V anywhere in the dialog attaches what the clipboard holds, as the
+  // chat's box does. Text pasted into «Otro» stays text. A paste some field
+  // already took (`defaultPrevented`) is not taken twice.
+  const pasteRef = useRef(null);
+  pasteRef.current = canAttach ? attachments.onPaste : null;
+  useEffect(() => {
+    const onPaste = (e) => { if (!e.defaultPrevented) pasteRef.current?.(e); };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, []);
+
+  // `autoRead` (the owner speaks, and the question just arrived): the question
+  // is said as the dialog opens, after whatever is being said. A question that
+  // is gone is not read on; only the voice stops, the hands-free loop goes on.
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    const v = voiceRef.current;
+    if (autoRead && v?.supported) v.announce?.(`${SPOKEN}q0`, [questions[0].question]);
+    return () => {
+      alive.current = false;
+      const now = voiceRef.current;
+      if (now?.speaking && String(now.replayId ?? '').startsWith(SPOKEN)) now.quiet?.();
+    };
+  }, []);
+
+  const submit = async () => {
+    if (!allAnswered || submitting || uploading) return;
+    // Sent: the microphone is done (its next result would write into the answer).
+    dictation.abort();
+    const answers = Object.fromEntries(questions.map((question) => [question.question, answerOf(question)]));
+    if (!attachments.files.length) { onSubmit(answers); return; }
+    setUploading(true);
+    setAttachError(null);
+    try {
+      const uploaded = await attachments.upload(attachOwner);
+      // Closed while the files went up: closing is not answering.
+      if (alive.current) onSubmit(answers, uploaded);
+    } catch (e) {
+      if (alive.current) setAttachError(fill(t.chat.panel.attachFailed, { error: e.message }));
+    } finally {
+      if (alive.current) setUploading(false);
+    }
   };
+  const busy = submitting || uploading;
 
   const focused = hover ? options.find((o) => o.label === hover) : (options.find((o) => d.picked.includes(o.label)) ?? options[0]);
   const showPreview = options.some((o) => o.preview) || preview;
@@ -95,12 +175,21 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
       footer={(
         <>
           {onSkip && source !== 'board' && (
-            <button className="btn btn-ghost btn-md" onClick={onSkip} disabled={submitting} title={t.chat.question.skipTitle}>{t.chat.question.skip}</button>
+            <button className="btn btn-ghost btn-md" onClick={() => { dictation.abort(); onSkip(); }} disabled={busy} title={t.chat.question.skipTitle}>{t.chat.question.skip}</button>
+          )}
+          {canAttach && (
+            <>
+              <button type="button" className="btn btn-icon btn-md q-attach" disabled={busy}
+                title={t.chat.question.attach} aria-label={t.chat.question.attach}
+                onClick={() => fileInput.current?.click()}><Icon name="paperclip" /></button>
+              <input ref={fileInput} type="file" multiple hidden data-testid="q-file-input"
+                onChange={(e) => { attachments.addFiles([...e.target.files]); e.target.value = ''; }} />
+            </>
           )}
           <span className="modal-spacer" />
           {questions.length > 1 && <button className="btn btn-ghost btn-md" onClick={() => setTab((t) => Math.max(0, t - 1))} disabled={tab === 0}>{t.chat.question.previous}</button>}
           {!last && <button className="btn btn-primary btn-md" onClick={() => setTab((t) => t + 1)} disabled={!answered(q)}>{t.chat.question.next} <Icon name="chevron-right" /></button>}
-          {last && <button className="btn btn-primary btn-md" onClick={submit} disabled={!allAnswered || submitting}>{submitting ? t.chat.question.submitting : t.chat.question.submit}</button>}
+          {last && <button className="btn btn-primary btn-md" onClick={submit} disabled={!allAnswered || busy}>{busy ? t.chat.question.submitting : t.chat.question.submit}</button>}
         </>
       )}>
       {questions.length > 1 && (
@@ -116,24 +205,33 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
         </div>
       )}
 
-      <p className="q-question">{q.question}</p>
+      <div className="q-question-row">
+        <p className="q-question">{q.question}</p>
+        <ListenButton voice={voice} id={`${SPOKEN}q${tab}`} text={q.question} label={t.chat.question.listenQuestion} onStart={dictation.abort} />
+      </div>
       {q.multiSelect && <p className="q-hint">{t.chat.question.multiHint}</p>}
 
-      <div className={`q-body ${showPreview ? 'with-preview' : ''}`}>
+      <div className={`q-body ${showPreview ? 'with-preview' : ''}`}
+        onDragOver={(e) => { if (canAttach) e.preventDefault(); }}
+        onDrop={(e) => { if (!canAttach) return; e.preventDefault(); e.stopPropagation(); if (e.dataTransfer.files.length) attachments.addFiles([...e.dataTransfer.files]); }}>
         <div className="q-options" role={q.multiSelect ? 'group' : 'radiogroup'}>
           {options.map((o) => {
             const on = d.picked.includes(o.label);
             return (
-              <button key={o.label} type="button"
-                className={`option-card ${on ? 'is-on' : ''} ${isRecommended(o.label) ? 'is-recommended' : ''}`}
-                role={q.multiSelect ? 'checkbox' : 'radio'} aria-checked={on}
-                onClick={() => pick(o.label)} onMouseEnter={() => setHover(o.label)} onMouseLeave={() => setHover(null)}>
-                <span className={`option-mark ${q.multiSelect ? 'is-box' : ''}`} aria-hidden="true">{on ? (q.multiSelect ? <Icon name="check" /> : <Icon name="dot" />) : ''}</span>
-                <span className="option-text">
-                  <span className="option-label">{bareLabel(o.label)}{isRecommended(o.label) && <span className="option-reco">{t.chat.question.recommended}</span>}</span>
-                  {o.description && <span className="option-desc">{o.description}</span>}
-                </span>
-              </button>
+              <div className="option-wrap" key={o.label}>
+                <button type="button"
+                  className={`option-card ${on ? 'is-on' : ''} ${isRecommended(o.label) ? 'is-recommended' : ''}`}
+                  role={q.multiSelect ? 'checkbox' : 'radio'} aria-checked={on}
+                  onClick={() => pick(o.label)} onMouseEnter={() => setHover(o.label)} onMouseLeave={() => setHover(null)}>
+                  <span className={`option-mark ${q.multiSelect ? 'is-box' : ''}`} aria-hidden="true">{on ? (q.multiSelect ? <Icon name="check" /> : <Icon name="dot" />) : ''}</span>
+                  <span className="option-text">
+                    <span className="option-label">{bareLabel(o.label)}{isRecommended(o.label) && <span className="option-reco">{t.chat.question.recommended}</span>}</span>
+                    {o.description && <span className="option-desc">{o.description}</span>}
+                  </span>
+                </button>
+                <ListenButton voice={voice} id={`${SPOKEN}${tab}:${o.label}`} text={optionSpeech(o, t.chat.question.recommended)}
+                  label={fill(t.chat.question.listenOption, { label: bareLabel(o.label) })} className="option-listen" onStart={dictation.abort} />
+              </div>
             );
           })}
           <div className={`option-card option-other ${d.useOther ? 'is-on' : ''}`} onClick={() => { if (!d.useOther) pick(OTHER); }}>
@@ -166,6 +264,18 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
           </div>
         )}
       </div>
+      {canAttach && (attachments.files.length > 0 || attachError) && (
+        <div className="q-files cp-files">
+          {attachments.files.map((f, i) => (
+            <span className="cp-file" key={i}>
+              <Icon name="paperclip" /> <span className="cp-file-name">{f.name}</span> <em>{Math.round(f.size / 1024)} KB</em>
+              <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeFile} title={t.chat.panel.removeFile}
+                disabled={busy} onClick={() => attachments.remove(i)}><Icon name="x" /></button>
+            </span>
+          ))}
+          {attachError && <span className="dictation-error" role="alert">{attachError}</span>}
+        </div>
+      )}
     </Dialog>
   );
 }
