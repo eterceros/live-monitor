@@ -2173,6 +2173,14 @@ function startConflictResolution(task) {
         if (task.state !== 'resolving_conflicts') task.phase = null;
         store.setState(task, task.conflictRun?.from ?? 'pr_draft');
       }
+      // The measurement that started this run was taken before it, and is not
+      // retaken while the task resolves: whatever the run ended in (resolved,
+      // already gone, failed) it is stale now. Left as it was, the tick below
+      // read «conflicts» again and started a second resolution at once — a
+      // whole session, suite and push after a success, or the card flipping
+      // to «resolving» again when the conflict was already gone. Cleared here;
+      // the forced refresh measures again and asks once more if one is still there.
+      if (task.branchStatus?.conflicts > 0) task.branchStatus = { ...task.branchStatus, conflicts: 0, conflictFiles: [] };
       store.touch(task);
       refreshBranchStatus(task, { force: true }).catch(() => {});
       tick();

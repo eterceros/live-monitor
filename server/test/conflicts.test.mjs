@@ -458,3 +458,55 @@ test('con solo el asunto en el commit del merge, el chat sigue con la lista de a
   assert.deepEqual(task.conflictRun.notes, []);
   assert.ok(chatOf(task).find((m) => m.includes('Resolved the conflict')).includes('- `src/a.rs`\n- `src/b.rs`'));
 });
+
+// The measurement that raised a resolution is stale once the resolution ends,
+// whatever it ended in; the tick that runs right after must not start a second
+// one on it. With one attempt allowed (as above) the cap hid this, so these use two.
+const withTwoAttempts = async (fn) => {
+  const saved = config.limits;
+  config.limits = { ...saved, maxConflictAttempts: 2 };
+  try { return await fn(); } finally { config.limits = saved; }
+};
+const runsOf = (calls) => calls.filter((c) => c[0] === 'session').length;
+
+test('después de resolver, el tick que sigue no arranca otra resolución sobre la medición vieja', async () => {
+  const task = taskOf();
+  const calls = fakes();
+  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  assert.equal(runsOf(calls), 1, calls.map((c) => c[0]).join(','));
+  assert.equal(task.conflictRun.status, 'resolved');
+  assert.equal(task.conflictRun.attempts, 1, 'una resolución que salió bien no gasta el segundo intento');
+  assert.equal(task.branchStatus?.conflicts ?? 0, 0, 'la medición vieja ya no dice que hay conflicto');
+});
+
+test('si el conflicto ya no está, la tarjeta no salta otra vez a resolver', async () => {
+  const task = taskOf();
+  const states = [];
+  let analyses = 0;
+  fakes({ clean: true });
+  const analyze = conflictHooks.analyzeMerge;
+  conflictHooks.analyzeMerge = async (...a) => { analyses += 1; return analyze(...a); };
+  const setState = store.setState.bind(store);
+  store.setState = (t, s, ...rest) => { if (t === task) states.push(s); return setState(t, s, ...rest); };
+  try {
+    await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  } finally { store.setState = setState; }
+  assert.equal(analyses, 1, 'se miró una sola vez');
+  assert.deepEqual(states, ['resolving_conflicts', 'pr_draft'], 'una ida y una vuelta, no un vaivén');
+  assert.equal(task.conflictRun.status, 'gone');
+  assert.equal(task.branchStatus?.conflicts ?? 0, 0);
+});
+
+test('un intento que falla se reintenta después de medir de nuevo, no sobre la medición vieja', async () => {
+  const task = taskOf();
+  const calls = fakes({ verifyOk: false });
+  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  assert.equal(runsOf(calls), 1, 'no arranca el segundo intento en el mismo instante');
+  assert.equal(task.conflictRun.status, 'needs_attention');
+  assert.equal(task.conflictRun.attempts, 1);
+  // A new measurement that still finds the conflict (what the forced refresh does) gets the second attempt.
+  task.branchStatus = { behind: 1, unpushed: 0, dirty: 0, conflicts: 2, mainSha: 'm1', conflictFiles: ['src/a.rs', 'src/b.rs'] };
+  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  assert.equal(runsOf(calls), 2, 'el segundo intento, tras medir de nuevo');
+  assert.equal(task.conflictRun.attempts, 2);
+});
