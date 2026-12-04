@@ -52,11 +52,11 @@ export const ALLOWED = {
   // Plan mode in a chat: the body of the CLI's plan-mode reminder.
   'plan-mode': ['workPlan', 'processRule', 'parallel', 'planBrief'],
   // One task of an approved plan, run by the board in a session of its own.
-  'plan-task': ['taskId', 'what', 'files', 'checkLine', 'upstream', 'hint', 'processRule', 'shellRule', 'tmpRule', 'e2ePortEnv', 'parallel', 'projectContext'],
+  'plan-task': ['taskId', 'what', 'files', 'checkLine', 'upstream', 'hint', 'processRule', 'shellRule', 'tmpRule', 'e2ePortEnv', 'parallel', 'projectContext', 'approvalRule'],
   'plan-retry': ['taskId', 'attempt', 'where', 'output', 'hint', 'parallel'],
   // The same check failed the same way over the same files: the task's own session looks for the fault in the plan.
   // No `projectContext`: the session is the task's own, resumed, and already carries it.
-  'plan-repair': ['taskId', 'what', 'check', 'output', 'files', 'hint', 'processRule', 'shellRule', 'tmpRule', 'parallel'],
+  'plan-repair': ['taskId', 'what', 'check', 'output', 'files', 'hint', 'processRule', 'shellRule', 'tmpRule', 'parallel', 'approvalRule'],
 };
 
 /**

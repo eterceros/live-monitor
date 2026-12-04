@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { meta, modeMeta, BUSY_STATES, moveStepLabel, phaseLabel, latestPhaseModel } from '../status.js';
+import { taskMeta, isStoppedTask, modeMeta, BUSY_STATES, moveStepLabel, phaseLabel, latestPhaseModel } from '../status.js';
 import Icon from './Icon.jsx';
 import { cardId } from '../taskKey.js';
 import { actionKey } from '../inflight.js';
@@ -21,9 +21,11 @@ import CodeGroup, { ReadyButton, PrLink } from './card/CodeGroup.jsx';
 import EnvGroup, { PlacesList } from './card/EnvGroup.jsx';
 import SettingsGroup from './card/SettingsGroup.jsx';
 import DangerGroup from './card/DangerGroup.jsx';
+import StopButton from './card/StopButton.jsx';
 import { readHoverDelay, onHoverDelayChange } from '../cardHover.js';
 import { nextTap, TAP_SLOP_PX, TAP_IGNORE } from '../doubleTap.js';
 import { useStrings } from '../i18n/useStrings.js';
+import { machineColour } from '../machineColor.js';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 
 /** «ya estaba cubierto» / «descartada» / «duplicada de #N», or null when the
@@ -156,13 +158,16 @@ export default function TaskCard({
   onOpenCr, onToggleActiveCr, onDraftCr, onStartCr, onSetMode, onMergeMain, onPush, onMergeHelp,
   machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
+  onSetPlanChangeApproval = null, onStopTask = null,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
   quota = null, quotaNow = null, onRenewLogin = null, onOpenSettings = null, onAuthorise = null,
 }) {
   const strs = useStrings();
   const t = strs.board.card;
   const worktreeDelete = strs.card.danger.worktreeDelete;
-  const info = meta(task.state);
+  // A task stopped with «Detener» is `error` for the server, «Detenida» (neutral) here.
+  const info = taskMeta(task);
+  const stoppedTask = isStoppedTask(task);
   const busy = BUSY_STATES.includes(task.state);
   const phaseModel = latestPhaseModel(task);
   // Something waiting on you: a question from a session, a plan to approve.
@@ -403,7 +408,7 @@ export default function TaskCard({
     onStartStack, onStopStack, onStart, onToggleManual, onOpenCr, onToggleActiveCr, onDraftCr, onStartCr, onSetMode,
     onMergeMain, onPush, onMergeHelp, machines, onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr,
     onCloseIssue, onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onMove, onRetryMove,
-    onDiscardMove, onDeletePlace, onRenewLogin, onOpenSettings,
+    onDiscardMove, onDeletePlace, onRenewLogin, onOpenSettings, onSetPlanChangeApproval, onStopTask,
   };
 
   // A finished card (the «Completadas» strip, or any `done` task) keeps its
@@ -423,10 +428,10 @@ export default function TaskCard({
     <span className="tc-ask" role="img" aria-label={t.decisionWaits} title={t.decisionWaits}><Icon name="help-circle" /></span>
   );
   const cls = ['tc', `tc-${info.tone}`, compact && 'tc-compact', expanded && 'is-expanded', waiting && 'tc-waiting',
-    task.state === 'error' && 'tc-error', busy && 'tc-live'].filter(Boolean).join(' ');
+    task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', 'tc-machine'].filter(Boolean).join(' ');
 
   return (
-    <article id={cid} className={cls} onPointerEnter={armHover} onPointerMove={(e) => { armHover(e); onTapMove(e); }} onPointerLeave={onCardLeave} onPointerCancel={(e) => { onCardLeave(e); onTapCancel(e); }} onPointerDown={onTapDown} onPointerUp={onTapUp}>
+    <article id={cid} className={cls} style={{ '--mc': machineColour(machine, machines) }} onPointerEnter={armHover} onPointerMove={(e) => { armHover(e); onTapMove(e); }} onPointerLeave={onCardLeave} onPointerCancel={(e) => { onCardLeave(e); onTapCancel(e); }} onPointerDown={onTapDown} onPointerUp={onTapUp}>
       <div className="tc-head">
         <a className="tc-issue" href={task.url} target="_blank" rel="noreferrer" title={t.openIssue}>{highlightNumberRange(String(task.issue), task, parsed) ? <mark className="hit">#{task.issue}</mark> : `#${task.issue}`}</a>
         {movingLive ? (
@@ -498,9 +503,11 @@ export default function TaskCard({
           {phaseModel && (
             <Chip icon="brain" title={fill(t.lastSession, { phase: phaseLabel(phaseModel.phase) ?? phaseModel.phase })}>{phaseModel.label}</Chip>
           )}
-          {(machine !== 'local' || otherPlaces.length > 0) && (
-            <Chip icon="map-pin" title={fill(t.runsOn, { machine })}>{machine}</Chip>
-          )}
+          {/* Always shown, in the machine's own colour (the card's left stripe
+              has it too): where a task runs is read at a glance. */}
+          <span className="tc-machine-chip" title={fill(t.runsOn, { machine })}>
+            <span className="tc-machine-dot" aria-hidden="true" />{machine}
+          </span>
           {task.design === true && (
             <Chip tone="violet" icon="palette" title={t.designTitle}>{t.design}</Chip>
           )}
@@ -628,7 +635,13 @@ export default function TaskCard({
           <PrLink task={task} m={m} h={h} size="sm" />
         </div>
       )}
-      {task.error && !expanded && (
+      {stoppedTask && !expanded && (
+        /* Not a failure: neutral, in the card's language, with where it stopped. */
+        <p className="tc-line tc-line-muted tc-stopped">
+          <Icon name="stop" /> {failedAt ? fill(strs.card.decision.stoppedAt, { phase: failedAt }) : strs.card.decision.stopped}
+        </p>
+      )}
+      {task.error && !stoppedTask && !expanded && (
         <p className="tc-error-block tc-clamp">
           <Icon name="alert-triangle" />
           <span>
@@ -688,7 +701,7 @@ export default function TaskCard({
       ) : (
         <footer className="tc-foot">
           {compact || park ? <ChatButton task={task} m={m} h={h} />
-            : busy ? <><ChatButton task={task} m={m} h={h} /><PlanButton task={task} m={m} h={h} /></>
+            : busy ? <><ChatButton task={task} m={m} h={h} /><PlanButton task={task} m={m} h={h} /><StopButton task={task} busy={busy} onStopTask={onStopTask} /></>
               : (
                 <>
                   <DecisionGroup task={task} m={m} h={h} compact={compact} variant="footer" />

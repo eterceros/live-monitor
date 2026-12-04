@@ -6,6 +6,7 @@ import { runCount } from './BackgroundStrip.jsx';
 import { holderKey, keyOf, parseHolderTab, taskKey } from '../taskKey.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
+import { machineColour } from '../machineColor.js';
 
 /**
  * The strip over the chat panel: one tab per task, like editor tabs in VS
@@ -26,6 +27,7 @@ import { fill, plural } from '../i18n/index.js';
  */
 export default function TaskTabs({
   tabs = [], tasks, holders = [], activeKey, onSelect, onClose, onSelectHolder, onCloseHolder, onCollapse, phone = false,
+  machines = [],
 }) {
   const t = useStrings();
   const byKey = new Map(tasks.map((t) => [taskKey(t), t]));
@@ -164,6 +166,9 @@ export default function TaskTabs({
                     {waiting ? <span className="tt-ask"><Icon name="help-circle"/></span>
                       : busy > 0 || run.n > 0 ? <LiveDot /> : <Icon name={status?.icon ?? 'dot'} />}
                   </span>
+                  {/* The machine it runs on, in that machine's colour (the card has the same). */}
+                  <span className="tt-machine" style={{ '--mc': machineColour(task.machine ?? 'local', machines) }}
+                    title={task.machine ?? 'local'} aria-hidden="true" />
                   <span className="task-tab-num" data-label={`#${task.issue}`}>#{task.issue}</span>
                   <span className="task-tab-title" data-label={task.title}>{task.title}</span>
                   {waiting && <span className="tt-sr">{t.chat.tabs.waitsDecisionLabel}</span>}

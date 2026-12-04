@@ -1,8 +1,9 @@
 import React from 'react';
 import Icon from '../Icon.jsx';
 import CardSection from './CardSection.jsx';
+import StopButton, { canStopTask } from './StopButton.jsx';
 import { laneSummary } from '../PlanReview.jsx';
-import { moveStepLabel } from '../../status.js';
+import { moveStepLabel, isStoppedTask } from '../../status.js';
 import { useStrings } from '../../i18n/useStrings.js';
 import { fill, plural } from '../../i18n/index.js';
 
@@ -15,8 +16,11 @@ import { fill, plural } from '../../i18n/index.js';
 // stretched card; `variant="footer"` is only the main action of the closed one.
 export default function DecisionGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { pending, park, machine, mode, moving, readyPlan, failedAt, rerunning, prPark, priorWork, canStart, chats } = m;
-  const { onRetry, onStart, onSetMode, onAcceptFix, onPublishPr, onAnswer, onReviewPlan, onRetryMove, onDiscardMove } = h;
+  const { pending, park, machine, mode, moving, readyPlan, failedAt, rerunning, prPark, priorWork, canStart, chats, busy } = m;
+  const { onRetry, onStart, onSetMode, onAcceptFix, onPublishPr, onAnswer, onReviewPlan, onRetryMove, onDiscardMove, onStopTask } = h;
+  // Stopped with «Detener»: nothing failed, so the block says so in a neutral tone.
+  const stopped = isStoppedTask(task);
+  const stoppable = Boolean(onStopTask) && canStopTask(task, busy);
 
   const askedQuestion = pending?.kind === 'question' && !park;
   const failed = task.state === 'error' && !rerunning;
@@ -33,6 +37,9 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
     // One main action per state; a task that runs, or sleeps on the quota, shows none.
     return (
       <>
+        {/* A busy card's footer draws its own «Detener»; this one is for a run
+            with no busy state (a resumed PR, a plan waiting for approval). */}
+        {!busy && <StopButton task={task} busy={busy} onStopTask={onStopTask} />}
         {askedQuestion && (
           <button type="button" className="btn btn-warn btn-sm" onClick={() => onAnswer(task.issue)} title={t.card.decision.answerTitle}>
             <Icon name="help-circle" /> {t.card.decision.answer}
@@ -81,7 +88,12 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
   // A failure is its own red block: the error text is the shell's, the way out is here.
   if (failed) {
     return (
-      <CardSection title={failedAt ? fill(t.card.decision.failedAt, { phase: failedAt }) : t.card.decision.failed} tone="danger">
+      <CardSection
+        title={stopped
+          ? (failedAt ? fill(t.card.decision.stoppedAt, { phase: failedAt }) : t.card.decision.stopped)
+          : (failedAt ? fill(t.card.decision.failedAt, { phase: failedAt }) : t.card.decision.failed)}
+        tone={stopped ? 'default' : 'danger'}>
+        {stopped && <p className="tcd-text tcd-stopped">{t.card.decision.stoppedNote}</p>}
         <div className="tcd-stack">
           {prPark && (
             <button type="button" className="btn btn-warn btn-block tcd-main" onClick={() => onPublishPr(task.issue)} title={publishTitle}>
@@ -110,13 +122,20 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
   const questionText = pending?.questions?.[0]?.question ?? null;
   const count = [askedQuestion, Boolean(readyPlan), mode === 'unconfirmed', Boolean(canStart), Boolean(moving?.error)]
     .filter(Boolean).length;
-  if (count === 0) return null;
+  // A run in flight: «Detener» heads the stretched card, with or without a decision under it.
+  const stopRow = stoppable && (
+    <div className="tcd-block tcd-stop">
+      <StopButton task={task} busy={busy} onStopTask={onStopTask} size="md" className="btn-block" />
+    </div>
+  );
+  if (count === 0) return stopRow || null;
 
   const waves = readyPlan?.waves ?? [];
   const nTasks = readyPlan?.tasks?.length ?? 0;
 
   return (
     <CardSection title={t.card.decision.title} tone="warn" count={count}>
+      {stopRow}
       {askedQuestion && (
         <div className="tcd-block">
           <p className="tcd-label">

@@ -28,7 +28,7 @@ test('la tarjeta ya no usa las etiquetas viejas', () => {
 test('la raíz es `tc` y los controles de más van en `tc-groups`, tras el botón de ampliar', () => {
   assert.match(card, /className=\{cls\}/);
   assert.match(card, /const cls = \['tc', `tc-\$\{info\.tone\}`/);
-  assert.match(card, /<article id=\{cid\} className=\{cls\} onPointerEnter=\{armHover\}/);
+  assert.match(card, /<article id=\{cid\} className=\{cls\} style=\{\{ '--mc': machineColour\(machine, machines\) \}\} onPointerEnter=\{armHover\}/);
   // Closed and lengthened are the same body: the lengthened one only adds the groups.
   assert.match(card, /const \[expanded, setExpanded\] = useState\(false\);/);
   assert.match(card, /<ExpandButton expanded=\{expanded\} onToggle=\{toggleExpanded\} controls=\{`\$\{cid\}-controls`\} \/>/);
@@ -74,7 +74,9 @@ test('the lengthened card does not repeat what DecisionGroup shows', () => {
   assert.match(card, /\{questionText && rich && !expanded && \(/);
   assert.match(card, /\{rich && !expanded && readyPlan && \(/);
   assert.match(card, /\{rich && !expanded && mode === 'unconfirmed' && task\.suspect && \(/);
-  assert.match(card, /\{task\.error && !expanded && \(/);
+  assert.match(card, /\{task\.error && !stoppedTask && !expanded && \(/);
+  // A stopped task says where it stopped, neutral, instead of the red error block.
+  assert.match(card, /\{stoppedTask && !expanded && \(/);
 });
 
 test('the closing lines keep their amber and the closed card warns about main', () => {

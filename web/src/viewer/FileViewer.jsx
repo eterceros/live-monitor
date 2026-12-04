@@ -7,6 +7,7 @@ import { authHeaders } from '../token.js';
 import { contentUrl, fetchContent, resolveRef, viewUrl } from './fileApi.js';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 import { useStrings } from '../i18n/useStrings.js';
+import { currentTheme } from '../theme.js';
 import { HtmlPage, PageToggle, isHtmlPath } from './HtmlPage.jsx';
 import './doc.css';
 import './viewer.css';
@@ -372,8 +373,8 @@ export function FileViewer({ target, onClose = null, standalone = false, escRef 
     loadDoc().then(async (doc) => {
       if (!alive) return;
       if (rendered.hasMermaid) {
-        // The board has only a dark theme.
-        try { await doc.renderMermaid(el, { dark: true }); } catch { /* a diagram that fails leaves its source visible */ }
+        // Drawn in the theme in force when the document opens (a switch while it is open applies on the next render).
+        try { await doc.renderMermaid(el, { dark: currentTheme() !== 'light' }); } catch { /* a diagram that fails leaves its source visible */ }
         if (!alive) return;
       }
       if (afterDiagrams || scroll.mode === 'line') place(doc);

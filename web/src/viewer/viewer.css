@@ -3,7 +3,7 @@
 
 .viewer-backdrop {
   position: fixed; inset: 0; z-index: 45;
-  background: rgba(8, 11, 16, 0.62);
+  background: var(--backdrop);
   display: flex; align-items: center; justify-content: center; padding: 2vh 2vw;
 }
 /* A board dialog opened after the viewer (App's `notice`) must still be on top. */
@@ -27,7 +27,7 @@
   grid-template-areas: "lead actions end";
   align-items: center; gap: 6px 10px;
   padding: 10px 14px; min-width: 0;
-  border-bottom: 1px solid var(--card-border); background: #131822;
+  border-bottom: 1px solid var(--card-border); background: var(--viewer-head-bg);
 }
 .viewer-lead { grid-area: lead; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .viewer-title { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -56,7 +56,7 @@
   border: 1px solid var(--card-border); border-radius: 6px;
   padding: 3px 9px; cursor: pointer; text-decoration: none; white-space: nowrap;
 }
-.viewer-head button:hover, .viewer-btn:hover { background: #2c3748; }
+.viewer-head button:hover, .viewer-btn:hover { background: var(--viewer-btn-hover); }
 .viewer-head .viewer-copy {
   background: none; border: none; padding: 0 3px; color: var(--muted); font-size: var(--fs-sm);
 }
@@ -110,7 +110,7 @@
     display: none;
     position: absolute; inset: 0 auto 0 0; z-index: 2;
     width: min(280px, 85%);
-    box-shadow: 12px 0 30px rgba(0, 0, 0, 0.45);
+    box-shadow: 12px 0 30px var(--shadow-side-color);
   }
 }
 .viewer-main.toc-open .viewer-toc { display: block; }

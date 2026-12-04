@@ -116,6 +116,13 @@ export default {
     text: 'Der letzte Commit des Branches gilt als der Fix, und es geht ab den E2E-Tests weiter.',
     confirm: 'Ab den Tests weiter',
   },
+  stopTask: {
+    title: '#{issue} anhalten?',
+    text: 'Was in {phase} läuft, wird abgebrochen: die Claude-Sitzungen, die Tests und der Plan. Was erledigt ist, bleibt auf dem Branch; Erneut versuchen setzt ab dieser Phase fort. Eine gestartete App bleibt unberührt.',
+    confirm: 'Anhalten',
+    confirmHint: 'Die Aufgabe bleibt angehalten, bis du Erneut versuchen drückst',
+    keep: 'Weiterlaufen lassen',
+  },
   mergeHelp: {
     title: 'Konflikt mit dem Agenten lösen',
     text: 'Der Agent dieser Aufgabe wird gebeten, main einzubinden und den Konflikt zu lösen. Das kostet einen Claude-Zug.',

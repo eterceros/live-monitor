@@ -15,6 +15,7 @@
  * imports nothing from the store or the pipeline.
  */
 import { PARALLEL_SCOPE } from './parallel.js';
+import { isStoppedByUser } from './stop.js';
 import { subagentsUsed } from './workplan.js';
 
 /** Calls a session could have handed to subagents. */
@@ -169,6 +170,8 @@ export async function withNudge({ task, name, cfg, options, run, log = () => {},
       metrics: options?.metrics ? { ...options.metrics, nudge: true } : options?.metrics,
     });
   } catch (e) {
+    // A stop is not a nudge that failed: it ends the run.
+    if (isStoppedByUser(e)) throw e;
     log(`${name}: the nudge resume threw (${e?.message ?? e}); the original answer is kept`);
     return { ...first, nudged: 'kept', nudgeReason: 'threw' };
   }

@@ -214,6 +214,7 @@ export const api = {
   setFullTests: (project, issue, mode) => send(`${T(project, issue)}/full-tests`, { mode }),
   setResolveConflicts: (project, issue, mode) => send(`${T(project, issue)}/resolve-conflicts`, { mode }),
   setDesign: (project, issue, on) => send(`${T(project, issue)}/design`, { on }),
+  setPlanChangeApproval: (project, issue, mode) => send(`${T(project, issue)}/plan-change-approval`, { mode }),
   // Model and effort per role, for the board's «Modelos» section.
   tuning: () => get('/api/tuning'),
   timings: (project, issue) => get(`${T(project, issue)}/timings`),
@@ -246,6 +247,8 @@ export const api = {
     ...(opts.always ? { always: true } : {}),
   }),
   retry: (project, issue) => send(`${T(project, issue)}/retry`),
+  // «Detener»: 409 when the task has no pipeline run to stop.
+  stopTask: (project, issue) => send(`${T(project, issue)}/stop`),
   // An empty repository: writes an initial commit on the base branch and pushes
   // it. The server refuses without `confirm: true`, so a stray call writes nothing.
   bootstrapRepo: (project, issue) => send(`${T(project, issue)}/bootstrap-repo`, { confirm: true }),

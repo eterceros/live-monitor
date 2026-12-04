@@ -19,7 +19,8 @@ import {
   answerChatPending, setChatPlanMode, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
   fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts, setDesign,
-  backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning,
+  backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isStoppable, isStopping, stopTask,
+  setPlanChangeApproval, planChangeApprovalOf,
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
   resumeBlockedChat, discardBlockedChat,
 } from './pipeline.js';
@@ -309,6 +310,10 @@ const publicTask = (t, known = machines()) => {
     // resumed at the PR changes no state until the PR exists, so the card would
     // keep offering «Reintentar» and «Publicar PR» on a task that is working.
     pipelineRunning: isRunning(refOf(t)),
+    // «Detener»: a pipeline run the person can stop, and one already stopping
+    // (waiting on an install or a git lock before it ends).
+    stoppable: isStoppable(refOf(t)),
+    stopping: isStopping(refOf(t)),
     machine: t.machine ?? 'local',
     // After `...t` on purpose: the raw records carry worktree paths, session
     // ids and the move's saved state, none of which a board needs.
@@ -322,6 +327,8 @@ const publicTask = (t, known = machines()) => {
     // Plan approval before the fix, and what the task itself is waiting on.
     approvePlan: t.approvePlan ?? 'auto',
     approvePlanWanted: approvePlanWanted(t),
+    // Who approves the changes a fix plan's sessions propose: the board (`auto`) or you (`ask`).
+    planChangeApproval: planChangeApprovalOf(t),
     pending: t.pending ? { ...t.pending } : null,
     // «Cerrar huecos»: the same tri-state as the plan switch, and what the
     // card needs to draw it. `hasStack` lets the card hide «Iniciar app» for a
@@ -1154,6 +1161,13 @@ app.post('/api/projects/:project/tasks/:issue/fix-gaps', withTask((task, req, re
     res.status(400).json({ error: e.message });
   }
 }));
+app.post('/api/projects/:project/tasks/:issue/plan-change-approval', withTask((task, req, res) => {
+  try {
+    res.json({ planChangeApproval: setPlanChangeApproval(keyOf(task), String(req.body?.mode ?? 'auto')) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+}));
 app.post('/api/projects/:project/tasks/:issue/design', withTask((task, req, res) => {
   try {
     res.json({ design: setDesign(keyOf(task), req.body?.on) });
@@ -1480,6 +1494,14 @@ app.post('/api/projects/:project/tasks/:issue/merge-main', reviewAction((req) =>
 app.post('/api/projects/:project/tasks/:issue/push', reviewAction((req) => pushNow(taskKey(req))));
 app.post('/api/projects/:project/tasks/:issue/merge-help', action((issue) => askMergeHelp(issue)));
 app.post('/api/projects/:project/tasks/:issue/retry', (req, res) => res.json({ ok: retry(taskKey(req)) }));
+// «Detener»: 409 when there is no pipeline run to stop (or the task is moving).
+app.post('/api/projects/:project/tasks/:issue/stop', withTask((task, _req, res) => {
+  try {
+    res.json({ ok: true, ...stopTask(keyOf(task)) });
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
 app.post('/api/projects/:project/tasks/:issue/accept-fix', withTask(async (task, _req, res) => {
   try {
     res.json({ fixedAt: await acceptFix(keyOf(task)) });

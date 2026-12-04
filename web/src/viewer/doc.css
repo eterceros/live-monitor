@@ -1,5 +1,6 @@
 /* Document typography for the file viewer. Every rule is scoped under `.doc`.
-   Dark only, like the board: built on the :root variables of styles.css. */
+   Built on the tokens of tokens.css, so it follows the board's theme; the code
+   highlight palette is GitHub Dark, and GitHub Light under the light theme. */
 
 .doc {
   --doc-text: var(--text, #e6e9ef);
@@ -31,6 +32,22 @@
   line-height: 1.65;
   overflow-wrap: break-word;
   word-wrap: break-word;
+}
+
+:root[data-theme="light"] .doc {
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-comment: #6e7781;
+  --hl-number: #0550ae;
+  --hl-title: #8250df;
+  --hl-type: #953800;
+  --hl-attr: #0550ae;
+  --hl-meta: #6e7781;
+  --hl-tag: #116329;
+  --hl-add-fg: #116329;
+  --hl-add-bg: rgba(46, 160, 67, 0.15);
+  --hl-del-fg: #82071e;
+  --hl-del-bg: rgba(248, 81, 73, 0.15);
 }
 
 /* Markdown documents keep a readable measure; code views use the full width. */

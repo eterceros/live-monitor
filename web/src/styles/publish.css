@@ -48,7 +48,7 @@
 .pub-no:hover:not(:disabled) { background: var(--tint-neutral-hover); }
 .pub-no .pub-answer-label .icon, .pub-no .pub-answer-label svg { color: var(--muted); }
 .pub-no .pub-answer-desc { color: var(--text-2); }
-.pub-yes .pub-answer-desc { color: rgba(255, 255, 255, 0.92); }
+.pub-yes .pub-answer-desc { color: var(--on-solid-soft); }
 /* The initial focus lands on «No»: show it with the global ring's colour even
    where the browser would not draw one for a script-made focus. */
 .pub-no:focus-visible, .pub-no:focus { outline: 2px solid var(--accent); outline-offset: 2px; }

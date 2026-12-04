@@ -82,3 +82,6 @@
 @media (prefers-reduced-motion: reduce) {
   .task-tabs-bar .tt-close { transition: none; }
 }
+
+/* The machine a task runs on: a dot in its colour (machineColor.js). */
+.task-tabs-bar .tt-machine { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--mc, var(--muted)); }

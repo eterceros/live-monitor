@@ -42,13 +42,24 @@ test('answers read «header → answer»', () => {
   assert.match(src, /<b>\{q\.header\}<\/b> → \{join\(m\.answers\[q\.question\]\)\}/);
 });
 
-test('only Claude is rendered as Markdown, and you sit in a neutral bubble', () => {
+test('only Claude is rendered as Markdown; you and Claude are told apart at a glance', () => {
   // Claude's `<voz>` summaries come out first (see voice.js); what is left is still Markdown, and yours stays plain.
-  assert.match(src, /voice \? \(voice\.text \? <Markdown text=\{voice\.text\} \/> : null\) : m\.text/);
+  assert.match(src, /voice \? \(voice\.text \? <Markdown text=\{voice\.text\} \/> : null\) : <UserText text=\{m\.text\} \/>/);
   assert.match(src, /const voice = m\.role === 'assistant' \? splitVoice\(m\.text\) : null/);
   assert.equal((src.match(/<Markdown /g) ?? []).length, 1);
-  assert.match(css, /\.cb-user \{[^}]*background: var\(--surface-3\)/);
-  assert.doesNotMatch(css, /tint-live|info-border/, 'cyan is for what is live, not for your messages');
+  // Direction A of the design canvas: your bubble is accent-tinted with an accent bar on the right; Claude has a grey bar on the left.
+  assert.match(css, /\.cb-user \{[^}]*background: color-mix\(in srgb, var\(--accent\) 10%, var\(--col\)\)/);
+  assert.match(css, /\.cb-user \{[^}]*box-shadow: inset -3px 0 0 var\(--accent\)/);
+  assert.match(css, /\.cb-claude \{[^}]*box-shadow: inset 2px 0 0 var\(--line-strong\)/);
+  assert.doesNotMatch(css, /\.cb-claude \{[^}]*accent/, 'Claude carries no cyan');
+});
+
+test('«Responder» on a message quotes it into the composer', () => {
+  assert.match(src, /export function MessageBubble\(\{ m, onReply = null \}\)/);
+  assert.match(src, /className="btn btn-xs cb-reply"/);
+  assert.match(src, /onReply\(\{ id: m\.id, who, ts: m\.ts, text: quoted \}\)/);
+  assert.match(css, /\.cb-msg:hover \.cb-reply, \.cb-reply:focus-visible \{ opacity: 1; \}/);
+  assert.match(css, /@media \(hover: none\) \{ \.cb-reply \{ opacity: 1; \} \}/, 'a touch screen always shows it');
 });
 
 test('no old aliases in the bubbles', () => {

@@ -32,7 +32,7 @@ import Icon from './components/Icon.jsx';
 import { autoOfferBlocked, manualCheckOutcome } from './upgradeOffer.js';
 import { requestLoginRenew } from './loginChip.js';
 import { useQuotaClock } from './components/QuotaChip.jsx';
-import { BUSY_STATES } from './status.js';
+import { BUSY_STATES, phaseLabel } from './status.js';
 import { useSidePanel } from './useSidePanel.js';
 import { useDialog } from './useDialog.jsx';
 import { lastChatOf, rememberChat } from './lastChat.js';
@@ -825,6 +825,24 @@ export default function App() {
    * is in flight at a time. A dialog that replaces this one resolves it as
    * cancelled (see `useDialog`), which is what runs the `finally` below.
    */
+  /**
+   * «Detener»: confirm, then the board cuts the task's run. Opens on «Dejarla
+   * seguir»: stopping throws away the session in flight, so a stray Enter
+   * must not do it. By project and issue, because the chat panel can show a
+   * task of a project other than the board's.
+   */
+  const stopTask = async (project, issue) => {
+    const task = tasks.find((x) => x.project === project && x.issue === issue);
+    const phase = phaseLabel(task?.phase) ?? phaseLabel(task?.state) ?? '…';
+    const go = await ask({
+      title: fill(t.app.stopTask.title, { issue }), icon: 'stop',
+      text: fill(t.app.stopTask.text, { phase }),
+      options: [{ value: true, label: t.app.stopTask.confirm, tone: 'danger', icon: 'stop', description: t.app.stopTask.confirmHint }],
+      cancel: t.app.stopTask.keep, focus: 'cancel',
+    });
+    if (go) api.stopTask(project, issue).catch(say);
+  };
+
   const starting = useRef(new Set());
   const startTask = async (issue) => {
     const task = visible.find((t) => t.issue === issue);
@@ -1106,6 +1124,7 @@ export default function App() {
           onReady={(issue) => markReady(activeProject, issue)}
           onReviewer={() => setReviewerSettings(activeProject)}
           onRetry={(issue) => api.retry(activeProject, issue).catch(say)}
+          onStopTask={(issue) => stopTask(activeProject, issue)}
           onRenewLogin={requestLoginRenew}
           onBootstrapRepo={async (issue, base) => {
             const repo = meta.github?.repo ?? activeProject;
@@ -1157,6 +1176,7 @@ export default function App() {
           onSetFullTests={(issue, mode) => api.setFullTests(activeProject, issue, mode).catch(say)}
           onSetResolveConflicts={(issue, mode) => api.setResolveConflicts(activeProject, issue, mode).catch(say)}
           onSetDesign={(issue, on) => api.setDesign(activeProject, issue, on).catch(say)}
+          onSetPlanChangeApproval={(issue, mode) => api.setPlanChangeApproval(activeProject, issue, mode).catch(say)}
           onSetMode={(issue, mode) => api.setMode(activeProject, issue, mode).catch(say)}
           onStartCr={(issue) => api.startCr(activeProject, issue).catch(say)}
           onMergeMain={(issue) => inflight.current.run(actionKey('merge', activeProject, issue), () => conPendientes(() => api.mergeMain(activeProject, issue)))}
@@ -1348,6 +1368,7 @@ export default function App() {
               chatId={chatView.chatId}
               tabs={(
                 <TaskTabs
+                  machines={machines}
                   tabs={projectTabs}
                   tasks={visible}
                   holders={holders}
@@ -1395,6 +1416,8 @@ export default function App() {
               // dialog, the same one as the card's «📝 Revisar plan».
               onReviewTaskPlan={() => setTaskDialog({ project: chatTask.project, issue: chatTask.issue, kind: 'plan' })}
               onRenewLogin={requestLoginRenew}
+              // Only a task's run has a «Detener»; a project chat has no pipeline.
+              onStopTask={chatTask.kind === 'project' ? null : (issue) => stopTask(chatTask.project, issue)}
               models={models}
             />
           )}
