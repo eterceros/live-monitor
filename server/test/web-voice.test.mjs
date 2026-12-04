@@ -250,3 +250,11 @@ test('el toque que enciende el altavoz y el que envía desbloquean la voz del m�
   assert.match(panel, /else primeSpeech\(\);/, 'al encenderlo');
   assert.match(panel, /if \(voiceOn && voiceSupported\) primeSpeech\(\);/, 'al enviar con la voz encendida');
 });
+
+test('el micrófono de las órdenes se abre cuando la voz ya suena, nunca antes', () => {
+  const speech = src('useSpeech.js');
+  assert.match(speech, /utterance\.onstart = \(\) => listenForStop\(\);/, 'al empezar a sonar cada frase');
+  const speakBody = speech.slice(speech.indexOf('const speak = useCallback'), speech.indexOf('}, [next]);'));
+  assert.ok(speakBody.length > 0, 'encontré speak()');
+  assert.doesNotMatch(speakBody, /listenForStop\(\)/, 'speak() no abre el micrófono antes de que suene nada');
+});

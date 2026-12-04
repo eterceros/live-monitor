@@ -43,6 +43,8 @@ await page.addInitScript(() => {
       if (!u.text.trim()) { window.__primed = (window.__primed ?? 0) + 1; return; }
       window.__spoken.push({ text: u.text, rate: u.rate, voice: u.voice?.name ?? null });
       synth.speaking = true;
+      // Starts sounding a moment after it is queued, like an engine: `onstart` is when the page may open the microphone.
+      setTimeout(() => { window.__timeline.push('sound'); u.onstart?.(); }, 5);
       // Finishes a moment later, like an engine: the queue moves on by itself.
       setTimeout(() => { synth.speaking = false; u.onend?.(); }, 60);
     },
@@ -51,8 +53,10 @@ await page.addInitScript(() => {
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
   // A recogniser the test speaks through: `window.__recs.at(-1)` is the live one.
   window.__recs = [];
+  // In what order the voice starts sounding and a microphone opens.
+  window.__timeline = [];
   window.webkitSpeechRecognition = function Rec() {
-    this.start = () => { this.started = true; };
+    this.start = () => { this.started = true; window.__timeline.push('mic'); };
     this.stop = () => { this.stopped = true; setTimeout(() => this.onend?.(), 0); };
     this.abort = () => { this.aborted = true; setTimeout(() => this.onend?.(), 0); };
     window.__recs.push(this);
@@ -76,6 +80,11 @@ await page.routeWebSocket(/\/ws/, (ws) => {
 });
 
 await page.goto(BASE, { waitUntil: 'networkidle' });
+// A dialog the throwaway board may open on its own (a newer SDK on npm, say) is not what this checks: closed.
+for (let i = 0; i < 3 && await page.locator('.modal-backdrop').count(); i += 1) {
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+}
 await page.screenshot({ path: path.join(OUT, '01-board.png') });
 
 // Open the task's chat: the card has a chat button.
@@ -254,11 +263,13 @@ check('y uno en español, una voz española', spanish.length > 0 && spanish.ever
 
 // Voice commands while it talks (the switch is off by default: turned on here).
 await page.evaluate(() => localStorage.setItem('hfsmon-voice-listen', 'true'));
-await page.evaluate(() => { window.__spoken.length = 0; window.__cancels = 0; });
+await page.evaluate(() => { window.__spoken.length = 0; window.__cancels = 0; window.__timeline.length = 0; });
 const long = `<voz>${'Una frase larga que sigue sonando mientras se escucha. '.repeat(10)}</voz>`;
 toPage({ ...chat, message: { id: 'l1', role: 'assistant', text: long, ts: new Date().toISOString() } });
 await page.waitForTimeout(250);
 check('mientras habla, el micrófono de las órdenes está escuchando', (await page.evaluate(() => window.__recs.at(-1).started === true)));
+const timeline = await page.evaluate(() => window.__timeline.slice());
+check('el micrófono se abre cuando la voz ya suena, no antes', timeline[0] === 'sound' && timeline.includes('mic'), timeline.join(','));
 await say('para');
 await page.waitForTimeout(250);
 check('«para» entero lo calla', (await page.evaluate(() => window.__cancels)) >= 1);
