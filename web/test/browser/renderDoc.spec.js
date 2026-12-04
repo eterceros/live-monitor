@@ -82,8 +82,9 @@ test('links: external opens a new tab, local paths open in the viewer, the rest 
 
   await expect(out(page).locator('span.link-unresolved', { hasText: 'unknown' })).toHaveCount(1);
   for (const text of ['js', 'proto', 'data', 'bare']) {
-    const node = out(page).locator('a, span', { hasText: new RegExp(`^${text}$`) }).first();
-    await expect(node).not.toHaveAttribute('href', /.+/);
+    const node = out(page).locator('a, span', { hasText: new RegExp(`^${text}$`) });
+    await expect(node).toHaveCount(1); // the text is still there...
+    await expect(node).not.toHaveAttribute('href', /.+/); // ...but goes nowhere
   }
 });
 

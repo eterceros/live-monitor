@@ -4,8 +4,10 @@ import { defineConfig, devices } from '@playwright/test';
 // document viewer's sanitizing (DOMPurify), markdown (marked) and diagrams
 // (mermaid). They run against the Vite dev server, which serves the harness
 // page in test/browser/ next to the app; `vite build` never includes it.
-// The port sits in the local board's e2e range; override it when it is taken.
-const port = Number(process.env.LIVEMON_BROWSER_TEST_PORT) || 19391;
+// The port stays outside the boards' stack and e2e ranges; override it with
+// LIVEMON_BROWSER_TEST_PORT when it is taken. Chromium is not downloaded by
+// `npm ci`: run `npx playwright install chromium` once per machine.
+const port = Number(process.env.LIVEMON_BROWSER_TEST_PORT) || 18391;
 
 export default defineConfig({
   testDir: 'test/browser',
