@@ -50,7 +50,14 @@ export async function withRetries(attempt, {
       return { ok: false, failure: previous, attempts: n };
     }
     onRetry(n, previous);
-    if (backoff) await wait(backoff[Math.min(n - 1, backoff.length - 1)]);
+    if (backoff) {
+      await wait(backoff[Math.min(n - 1, backoff.length - 1)]);
+      // Asked again after the wait: a stop that came during it runs no further attempt.
+      if (!shouldRetry(previous, n)) {
+        if (previous.error) throw previous.error;
+        return { ok: false, failure: previous, attempts: n };
+      }
+    }
   }
   return { ok: false, failure: previous, attempts: max + 1 };
 }

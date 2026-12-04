@@ -192,3 +192,44 @@ test('setPlanChangeApproval acepta auto o ask, y nada más', () => {
   assert.throws(() => pipeline.setPlanChangeApproval(key, 'on'), /mode must be auto or ask/);
   assert.throws(() => pipeline.setPlanChangeApproval('hfs#999999999', 'ask'), /Unknown task/);
 });
+
+test('las tareas que añade un cambio heredan la cuenta de la tarea que lo propuso', async () => {
+  const task = freshTask();
+  const { record, t } = freshRecord();
+  const host = pipeline.planHostsForTest.fixPlanHost(task, record);
+  pipeline.fixHooks.runClaude = async (options) => {
+    await toolOf(options.mcpServers)({
+      reason: 'falta un paso',
+      newTasks: [{ id: 'n1', what: 'paso nuevo', files: ['b.txt'], dependsOn: ['t1'] }],
+    }, {});
+    return { ok: true, sessionId: 'S' };
+  };
+  await host.repair(t);
+  assert.deepEqual(record.replans, { t1: 1, n1: 1 }, 'n1 no empieza de cero');
+  assert.equal(record.changes.at(-1).approvedBy, 'board');
+});
+
+test(`tope por plan: tras ${4} cambios aprobados por el tablero, el siguiente se pregunta aunque sea el 1.º de su tarea`, async () => {
+  const task = freshTask();
+  const { record, t } = freshRecord();
+  assert.equal(pipeline.PLAN_AUTO_CHANGES_MAX, 4);
+  record.changes = Array.from({ length: pipeline.PLAN_AUTO_CHANGES_MAX }, (_, i) => ({ taskId: `x${i}`, approvedBy: 'board' }));
+  const host = pipeline.planHostsForTest.fixPlanHost(task, record);
+  const r = await proposeOnce(task, host, t, 1, { answer: 'Aplicar el cambio' });
+  assert.equal(r.parked, true, 'se pregunta a la persona');
+  assert.equal(record.changes.at(-1).approvedBy, 'person');
+});
+
+test('el prompt de reparación dice quién aprueba, según el modo de la tarea', async () => {
+  const prompts = [];
+  for (const mode of ['auto', 'ask']) {
+    const task = freshTask({ planChangeApproval: mode });
+    const { record, t } = freshRecord();
+    const host = pipeline.planHostsForTest.fixPlanHost(task, record);
+    pipeline.fixHooks.runClaude = async (options) => { prompts.push(options.prompt); return { ok: true, sessionId: 'S' }; };
+    await host.repair(t);
+  }
+  assert.match(prompts[0], /El tablero aprueba solo los primeros cambios \(hasta 2 por tarea, 4 en todo el plan\)/);
+  assert.doesNotMatch(prompts[0], /nada cambia sin su sí/);
+  assert.match(prompts[1], /La persona decide; nada cambia sin su sí/);
+});

@@ -810,10 +810,11 @@ export async function runClaude({
   metrics, design,
 }) {
   // The pipeline run this session belongs to, if any («Detener»). A run the
-  // person already cut opens nothing more: that is what keeps a retry loop or
-  // a repair round from starting a session after the stop.
+  // person stopped opens nothing more — also while the cut itself waits (on
+  // the git lock, say): that is what keeps a retry loop or a repair round from
+  // starting a session after the stop.
   const stopCtl = currentRunControl(metrics?.task ?? null);
-  if (stopCtl?.cut) throw new StoppedByUser();
+  if (stopCtl?.cut || stopCtl?.stopped) throw new StoppedByUser();
   const startedMs = Date.now();
   // The phase open when the session starts, not when it ends: a session can
   // outlive its phase's span, and the share per phase is read from this.

@@ -3174,6 +3174,8 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     // try, so the failure path is the one it always was; a run that skipped the
     // triage (or has the overlap off) only has that `pre_fix`.
     let deps = earlyInstall && !earlyInstall.error ? earlyInstall.value : null;
+    // A stop that came during the overlapped install ends here, before a new install starts.
+    throwIfStopped(task);
     if (!deps?.ok) {
       if (earlyInstall) store.addLog(task, 'deps', 'the install run in parallel with the triage did not finish cleanly: retried before the fix');
       deps = await steps.prepareDependencies(task, undefined, 'pre_fix');
@@ -3199,6 +3201,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     // is the fix's own, so the pre-fix step had nothing to install. For a
     // project with `e2e: null` this is the only install after the fix. A failed
     // install gets ONE repair round (the exception to `dependencyError`).
+    throwIfStopped(task);
     let postDeps = await steps.prepareDependencies(task, undefined, 'post_fix');
     // Only for the blank-repo case (`e2e: null`): the manifest is the fix's own.
     // With an explicit install command the failure is the environment's.
@@ -3367,7 +3370,8 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
       throw demo.error;
     }
     // Not swallowed either: the run was stopped on the demo, and «Reintentar» does it.
-    if (demo.error instanceof StoppedByUser || stopRequested(task)) {
+    // A demo that finished before the stop took effect is kept: the run is over.
+    if (demo.error instanceof StoppedByUser || (demo.error && stopRequested(task))) {
       task.phase = 'demo';
       throw demo.error instanceof StoppedByUser ? demo.error : new StoppedByUser();
     }
@@ -3784,9 +3788,14 @@ export async function triageVerdictFor(task, triage, { cfg = cfgOf(task), onEven
       canUseTool: taskCanUseTool(task, 'triage'),
       hooks: ghGateHooks(task, 'triage'),
       prompt: TRIAGE_REASK,
-    }).catch((e) => ({ ok: false, error: reasonOf(e), resultText: '' }));
+    }).catch((e) => {
+      if (e instanceof StoppedByUser) throw e;
+      return { ok: false, error: reasonOf(e), resultText: '' };
+    });
     if (again.quota) throw new QuotaExhausted('triage');
   }
+  // A session cut by «Detener» is not an unreadable verdict: no made-up «complex» is stored.
+  throwIfStopped(task);
   const second = again?.ok ? parseTriageResult(triageText(again)) : null;
   if (second) {
     store.addLog(task, 'triage', 'verdict read after the second question');
@@ -4545,6 +4554,23 @@ const withStop = (problem) => `${problem}${/[.!?]$/.test(problem) ? '' : '.'}`;
  */
 export const PLAN_CHANGE_ASK_FROM = 3;
 
+/**
+ * Changes the board may approve by itself over the whole plan. Each change may
+ * add tasks, and those start with their parent's count, but without a cap per
+ * plan a run could still keep rewriting itself across many tasks with nobody
+ * asked — the case asking is there to catch.
+ */
+export const PLAN_AUTO_CHANGES_MAX = 4;
+
+/**
+ * What a plan session is told about who approves its `propose_change`: it has
+ * to match what the host does, or the session holds back a change the board
+ * would apply, or tells the person to approve one already applied.
+ */
+export const approvalRuleFor = (autoApprove) => (autoApprove
+  ? `El tablero aprueba solo los primeros cambios (hasta ${PLAN_CHANGE_ASK_FROM - 1} por tarea, ${PLAN_AUTO_CHANGES_MAX} en todo el plan) y los deja anotados para la persona; a partir de ahí decide la persona. La herramienta te dice si se aplicó.`
+  : 'La persona decide; nada cambia sin su sí, y la herramienta te dice si se aplicó.');
+
 /** Whether a task's plan changes are approved by the board (`'auto'`, the default) or always asked (`'ask'`). */
 export const planChangeApprovalOf = (task) => (task?.planChangeApproval === 'ask' ? 'ask' : 'auto');
 
@@ -4566,7 +4592,8 @@ async function proposePlanChange({ task, record, t, args, busy, ask, changedFor,
   const first = validatePlanChange(record, t.id, args);
   if (!first.ok) return { ok: false, text: `${withStop(first.problem)} Corrígelo y vuelve a proponerlo, o sigue sin cambiar el plan.` };
   const nth = (record.replans?.[t.id] ?? 0) + 1;
-  const byBoard = autoApprove && nth < PLAN_CHANGE_ASK_FROM;
+  const boardSoFar = (record.changes ?? []).filter((c) => c.approvedBy === 'board').length;
+  const byBoard = autoApprove && nth < PLAN_CHANGE_ASK_FROM && boardSoFar < PLAN_AUTO_CHANGES_MAX;
   if (!byBoard) {
     if (busy()) return { ok: false, text: 'Hay otra pregunta pendiente en esta tarea; vuelve a proponerlo en un momento.' };
 
@@ -4583,8 +4610,11 @@ async function proposePlanChange({ task, record, t, args, busy, ask, changedFor,
   const again = validatePlanChange(record, t.id, args);
   if (!again.ok) return { ok: false, text: withStop(again.problem) };
   const line = applyPlanChange(record, again.change);
-  record.replans = { ...(record.replans ?? {}), [t.id]: nth };
   const entry = record.changes?.at(-1);
+  // A task the change added inherits its parent's count: otherwise each change
+  // could add tasks that start with free approvals of their own.
+  const inherited = Object.fromEntries((entry?.added ?? []).map((id) => [id, nth]));
+  record.replans = { ...(record.replans ?? {}), ...inherited, [t.id]: nth };
   if (entry) entry.approvedBy = byBoard ? 'board' : 'person';
   store.addLog(task, 'plan', byBoard
     ? `${line} (approved by the board: change ${nth} to ${t.id}; from change ${PLAN_CHANGE_ASK_FROM} on you are asked)`
@@ -4611,8 +4641,9 @@ const bubbleChangesOf = (record) => (record.changes ?? []).map((c) => ({
 }));
 
 /** The repair turn's prompt: the failure, the check, and the way out through the plan. */
-function repairPromptFor(task, machine, stage, t) {
+function repairPromptFor(task, machine, stage, t, autoApprove) {
   return renderPrompt('plan-repair', {
+    approvalRule: approvalRuleFor(autoApprove),
     ...promptVarsFor(task, stage),
     taskId: t.id, what: t.what, check: t.check ?? '(sin comprobación)',
     output: lastLines(t.lastFailure?.output, 60),
@@ -4672,6 +4703,7 @@ function fixPlanHost(task, record) {
       const prompt = attempt === 1 || !t.lastFailure
         ? renderPrompt('plan-task', {
           ...promptVarsFor(task, `fix:${t.id}`),
+          approvalRule: approvalRuleFor(planChangeApprovalOf(task) === 'auto'),
           taskId: t.id, what: t.what, files: t.files.map((f) => `\`${f}\``).join(', ') || '(los que haga falta)',
           checkLine: t.check ? `- **Comprobación del tablero**: \`${t.check}\`\n` : '',
           upstream: upstream.length ? `\n\nLo que hicieron las tareas de las que dependes:\n${upstream.map((d) => `- **${d.id}** (${d.filesChanged.map((f) => `${f.path} +${f.added} −${f.removed}`).join(', ') || 'sin diff'}): ${d.summary.slice(0, 1500)}`).join('\n')}\n` : '',
@@ -4718,7 +4750,7 @@ function fixPlanHost(task, record) {
         canUseTool: taskCanUseTool(task, `fix:${t.id}`),
         hooks: ghGateHooks(task, `fix:${t.id}`),
         mcpServers: mcpServers(t),
-        prompt: repairPromptFor(task, machine, `fix:${t.id}`, t),
+        prompt: repairPromptFor(task, machine, `fix:${t.id}`, t, planChangeApprovalOf(task) === 'auto'),
       });
       noteMaxTurns(task, `fix:${t.id}`, result, maxTurnsFor('fix', cfg));
       runs.delete(t.id);
@@ -6865,6 +6897,7 @@ function chatPlanHost(task, chat, live) {
       const prompt = attempt === 1 || !t.lastFailure
         ? renderPrompt('plan-task', {
           ...promptVarsFor(task, `plan:${t.id}`),
+          approvalRule: approvalRuleFor(false),
           taskId: t.id, what: t.what, files: t.files.map((f) => `\`${f}\``).join(', ') || '(los que haga falta)',
           checkLine: t.check ? `- **Comprobación del tablero**: \`${t.check}\`\n` : '',
           upstream: upstream.length ? `\n\nLo que hicieron las tareas de las que dependes:\n${upstream.map((d) => `- **${d.id}** (${d.filesChanged.map((f) => `${f.path} +${f.added} −${f.removed}`).join(', ') || 'sin diff'}): ${d.summary.slice(0, 1500)}`).join('\n')}\n` : '',
@@ -6918,7 +6951,7 @@ function chatPlanHost(task, chat, live) {
           if (ev.kind === 'text' && !ev.parentId) emit({ kind: 'text', text: ev.text, parentId: id });
           else if (['tool', 'tool_end', 'progress', 'text'].includes(ev.kind)) emit({ ...ev, parentId: ev.parentId ?? id });
         },
-        prompt: repairPromptFor(task, machine, `plan:${t.id}`, t),
+        prompt: repairPromptFor(task, machine, `plan:${t.id}`, t, false),
       });
       live.planRuns.delete(t.id);
       noteMaxTurns(task, `plan:${t.id}`, result, maxTurnsFor('chatPlan', cfg));

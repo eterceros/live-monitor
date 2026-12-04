@@ -7,6 +7,16 @@
     <meta name="theme-color" content="#161b24" />
     <link rel="apple-touch-icon" href="/favicon.svg" />
     <title>Live Monitor</title>
+    <script>
+      // The saved theme before the first paint (theme.js applies it again, and owns the rules):
+      // the module script runs after parsing, so a light choice would flash dark.
+      try {
+        var c = JSON.parse(localStorage.getItem('hfsmon-theme') || '"dark"');
+        var light = c === 'light' || (c === 'system' && window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
+        document.documentElement.dataset.theme = light ? 'light' : 'dark';
+        if (light) document.querySelector('meta[name="theme-color"]').setAttribute('content', '#ffffff');
+      } catch (e) { /* storage disabled: theme.js falls back to dark */ }
+    </script>
   </head>
   <body>
     <div id="root"></div>
