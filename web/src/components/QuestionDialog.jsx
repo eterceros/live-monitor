@@ -43,7 +43,7 @@ const SPOKEN = 'question-dialog:';
  * and turns into «stop» while it is the one being read. Outside a provider, or
  * in a browser with no synthesiser, it is not drawn.
  */
-function ListenButton({ voice, id, text, label, className = '' }) {
+function ListenButton({ voice, id, text, label, className = '', onStart = null }) {
   const t = useStrings();
   if (!voice?.supported) return null;
   const on = voice.speaking && voice.replayId === id;
@@ -51,7 +51,7 @@ function ListenButton({ voice, id, text, label, className = '' }) {
   return (
     <button type="button" className={`btn btn-icon btn-sm q-listen${on ? ' is-on' : ''} ${className}`.trim()}
       aria-pressed={on} aria-label={name} title={name}
-      onClick={(e) => { e.stopPropagation(); if (on) voice.stop(); else voice.replay(id, [text]); }}>
+      onClick={(e) => { e.stopPropagation(); if (on) voice.stop(); else { onStart?.(); voice.replay(id, [text]); } }}>
       <Icon name={on ? 'stop' : 'play'} />
     </button>
   );
@@ -60,7 +60,10 @@ function ListenButton({ voice, id, text, label, className = '' }) {
 /** What is read for an option: its label without the «(Recomendado)» mark, then its description. */
 const optionSpeech = (o, recommended) => [bareLabel(o.label) + (isRecommended(o.label) ? ` (${recommended})` : ''), o.description].filter(Boolean).join('. ');
 
-function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, onSubmit, onSkip = null, onDismiss = null, submitting = false, attachOwner = null }) {
+function ChoiceDialog({
+  questions, source = 'claude', who = '', preview = null, onSubmit, onSkip = null, onDismiss = null, submitting = false,
+  attachOwner = null, autoRead = false,
+}) {
   const t = useStrings();
   const voice = useContext(VoiceReplayContext);
   // Files go with the answer to Claude only: the board's own questions decide, they read nothing.
@@ -125,16 +128,20 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
     return () => document.removeEventListener('paste', onPaste);
   }, []);
 
-  // Read the question aloud as the dialog opens, when the chat it belongs to
-  // speaks; and never keep reading a question that is gone.
+  // `autoRead` (the owner speaks, and the question just arrived): the question
+  // is said as the dialog opens, after whatever is being said. A question that
+  // is gone is not read on; only the voice stops, the hands-free loop goes on.
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
+  const alive = useRef(true);
   useEffect(() => {
+    alive.current = true;
     const v = voiceRef.current;
-    if (v?.supported && v.voiceOn) v.replay(`${SPOKEN}q0`, [questions[0].question]);
+    if (autoRead && v?.supported) v.announce?.(`${SPOKEN}q0`, [questions[0].question]);
     return () => {
+      alive.current = false;
       const now = voiceRef.current;
-      if (now?.speaking && String(now.replayId ?? '').startsWith(SPOKEN)) now.stop();
+      if (now?.speaking && String(now.replayId ?? '').startsWith(SPOKEN)) now.quiet?.();
     };
   }, []);
 
@@ -148,11 +155,12 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
     setAttachError(null);
     try {
       const uploaded = await attachments.upload(attachOwner);
-      onSubmit(answers, uploaded);
+      // Closed while the files went up: closing is not answering.
+      if (alive.current) onSubmit(answers, uploaded);
     } catch (e) {
-      setAttachError(fill(t.chat.panel.attachFailed, { error: e.message }));
+      if (alive.current) setAttachError(fill(t.chat.panel.attachFailed, { error: e.message }));
     } finally {
-      setUploading(false);
+      if (alive.current) setUploading(false);
     }
   };
   const busy = submitting || uploading;
@@ -199,11 +207,13 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
 
       <div className="q-question-row">
         <p className="q-question">{q.question}</p>
-        <ListenButton voice={voice} id={`${SPOKEN}q${tab}`} text={q.question} label={t.chat.question.listenQuestion} />
+        <ListenButton voice={voice} id={`${SPOKEN}q${tab}`} text={q.question} label={t.chat.question.listenQuestion} onStart={dictation.abort} />
       </div>
       {q.multiSelect && <p className="q-hint">{t.chat.question.multiHint}</p>}
 
-      <div className={`q-body ${showPreview ? 'with-preview' : ''}`}>
+      <div className={`q-body ${showPreview ? 'with-preview' : ''}`}
+        onDragOver={(e) => { if (canAttach) e.preventDefault(); }}
+        onDrop={(e) => { if (!canAttach) return; e.preventDefault(); e.stopPropagation(); if (e.dataTransfer.files.length) attachments.addFiles([...e.dataTransfer.files]); }}>
         <div className="q-options" role={q.multiSelect ? 'group' : 'radiogroup'}>
           {options.map((o) => {
             const on = d.picked.includes(o.label);
@@ -220,7 +230,7 @@ function ChoiceDialog({ questions, source = 'claude', who = '', preview = null, 
                   </span>
                 </button>
                 <ListenButton voice={voice} id={`${SPOKEN}${tab}:${o.label}`} text={optionSpeech(o, t.chat.question.recommended)}
-                  label={fill(t.chat.question.listenOption, { label: bareLabel(o.label) })} className="option-listen" />
+                  label={fill(t.chat.question.listenOption, { label: bareLabel(o.label) })} className="option-listen" onStart={dictation.abort} />
               </div>
             );
           })}

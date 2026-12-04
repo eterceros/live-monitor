@@ -1089,7 +1089,7 @@ app.post('/api/projects/:project/tasks/:issue/chats/:chatId/background/:itemId/s
 // refused with 409 so the other device learns it was already settled.
 app.post('/api/projects/:project/tasks/:issue/chats/:chatId/answer', withTask(async (task, req, res) => {
   try {
-    const placed = await placeAnswerAttachments(keyOf(task), req.body?.attachments);
+    const placed = await placeAnswerAttachments(keyOf(task), req.body ?? {}, req.params.chatId);
     res.json(await answerChatPending(keyOf(task), req.params.chatId, req.body ?? {}, { placed }));
   } catch (e) {
     res.status(e.code === 'PENDING_GONE' ? 409 : 400).json({ error: e.message, code: e.code ?? null });
@@ -1113,7 +1113,7 @@ app.post('/api/projects/:project/tasks/:issue/chats/:chatId/plan/stop', withTask
 // the plan the board wants approved before the fix.
 app.post('/api/projects/:project/tasks/:issue/answer', withTask(async (task, req, res) => {
   try {
-    const placed = await placeAnswerAttachments(keyOf(task), req.body?.attachments);
+    const placed = await placeAnswerAttachments(keyOf(task), req.body ?? {});
     res.json(answerTaskPending(keyOf(task), req.body ?? {}, { placed }));
   } catch (e) {
     res.status(e.code === 'PENDING_GONE' ? 409 : 400).json({ error: e.message, code: e.code ?? null });
@@ -1850,7 +1850,7 @@ app.post(`${HB}/chats/:chatId/background/:itemId/stop`, withHolder(async (holder
 }));
 app.post(`${HB}/chats/:chatId/answer`, withHolder(async (holder, req, res) => {
   try {
-    const placed = await placeAnswerAttachments(hkey(holder), req.body?.attachments);
+    const placed = await placeAnswerAttachments(hkey(holder), req.body ?? {}, req.params.chatId);
     res.json(await answerChatPending(hkey(holder), req.params.chatId, req.body ?? {}, { placed }));
   } catch (e) {
     res.status(e.code === 'PENDING_GONE' ? 409 : 400).json({ error: e.message, code: e.code ?? null });

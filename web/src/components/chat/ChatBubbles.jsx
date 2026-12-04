@@ -129,6 +129,9 @@ export function PendingBubble({ message: m, pending, onOpen }) {
             <span><b>{q.header}</b> → {join(m.answers[q.question])}</span>
           </div>
         ))}
+        {isQ && m.status === 'answered' && m.attachments?.length > 0 && (
+          <div className="cb-attached">{m.attachments.map((a) => <span key={a}><Icon name="paperclip" /> {a}</span>)}</div>
+        )}
         {isQ && waiting && !live && !publish && <div className="cb-line cb-line--quiet">{m.questions.map((q) => q.header).join(' · ')}</div>}
         {!isQ && m.progress && <div className="cb-progress">{m.progress}</div>}
         {!isQ && m.status === 'revise' && m.feedback && <div className="cb-line cb-line--quiet">«{m.feedback}»</div>}

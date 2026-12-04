@@ -318,6 +318,8 @@ export default function ChatPanel({
   useEffect(() => { dropUndo(); }, [chat?.id]);
   const [sending, setSending] = useState(false);
   const [dropping, setDropping] = useState(false);
+  // Questions that arrived while this chat was open, by message id: only those are read aloud.
+  const heardLive = useRef(new Set());
   const scrollRef = useRef(null);
   const fileInput = useRef(null);
   const dictation = useDictation({ onText: setText });
@@ -429,6 +431,8 @@ export default function ChatPanel({
       setMessages((prev) => [...prev, ev.detail.message]);
       // Only a message that arrives now is read: loading a chat never speaks its history.
       const said = ev.detail.message;
+      // A question that arrives now (not one found on loading) is read as its dialog opens.
+      if (said?.role === 'question') heardLive.current.add(said.id);
       if (voiceOnRef.current && said?.role === 'assistant') {
         noteReplyRef.current();
         const { spoken } = splitVoice(said.text);
@@ -559,8 +563,18 @@ export default function ChatPanel({
     speech.speak(blocks);
   };
   const stopSpeaking = () => { handsFree.end(); speech.stop(); };
-  // `voiceOn`: the question dialog reads its question aloud as it opens when this chat speaks.
-  const replayValue = { supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking, voiceOn: voiceOn && voiceSupported };
+  // What the question dialog says by itself as it opens: queued after whatever
+  // the chat is saying (the reply that asked comes first), and nothing is cut —
+  // not the hands-free loop, not a dictation (then it says nothing at all).
+  const announce = (id, blocks) => {
+    if (dictation.listening) return;
+    setReplayId(id);
+    speech.speak(blocks);
+  };
+  const replayValue = {
+    supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking,
+    announce, quiet: speech.stop,
+  };
   const lastSpoken = voiceSupported ? lastSpokenReply(messages, splitVoice) : null;
   // A disabled button says why, as the artboard's «Escribe algo para enviar».
   const sendTitle = canSend ? undefined : !ready ? t.chat.panel.sendNoWorktree : t.chat.panel.sendEmpty;
@@ -572,9 +586,12 @@ export default function ChatPanel({
     <VoiceReplayContext.Provider value={replayValue}>
     <section
       className={`subpanel subpanel-chat ${dropping ? 'dropping' : ''}`}
-      onDragOver={(e) => { e.preventDefault(); if (canAttach) setDropping(true); }}
+      onDragOver={(e) => { if (!e.currentTarget.contains(e.target)) return; e.preventDefault(); if (canAttach) setDropping(true); }}
       onDragLeave={() => setDropping(false)}
       onDrop={(e) => {
+        // A dialog is a portal: React bubbles its drops up here, but a file
+        // dropped on a question goes with the answer, not with the next message.
+        if (!e.currentTarget.contains(e.target)) return;
         e.preventDefault();
         setDropping(false);
         if (canAttach && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]);
@@ -893,6 +910,7 @@ export default function ChatPanel({
           preview={pendingMessage.preview ?? null}
           submitting={answering}
           attachOwner={task}
+          autoRead={voiceOn && voiceSupported && heardLive.current.has(pendingMessage.id)}
           onSubmit={(answers, attached) => answer({ answers, ...(attached?.length ? { attachments: attached } : {}) })}
           onSkip={() => answer({ decision: 'skip' })}
           onDismiss={() => setDismissedId(pending.id)}

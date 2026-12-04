@@ -103,6 +103,8 @@ export function useDictation({ onText, lang }) {
     setError(null);
 
     rec.onresult = (event) => {
+      // A recogniser that was stopped or cut has nothing more to say here.
+      if (recognition.current !== rec) return;
       let heard = '';
       for (let i = 0; i < event.results.length; i++) heard += event.results[i][0].transcript;
       onText(prefix.current + heard.trimStart());

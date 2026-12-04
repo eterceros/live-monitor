@@ -6121,19 +6121,41 @@ const attachmentsNote = (attachments = []) => (attachments.length
   : '');
 
 /**
+ * Whether an answer may bring files: the question it answers is still the one
+ * pending (same id) and Claude asked it. The board's own questions decide and
+ * read nothing, and a skip has no answer to carry them. Checked before any
+ * upload, so a slow copy to a runner never goes out for a question already
+ * answered elsewhere; the answer itself checks again after the wait.
+ */
+function answerTakesFiles(task, chatId, body) {
+  if (body?.decision === 'skip') return false;
+  if (chatId != null) {
+    const chat = chatById(task, chatId);
+    if (!chat?.pending || chat.pending.id !== body?.id || chat.pending.kind !== 'question') return false;
+    const entry = liveChats.get(liveKey(ownerKeyOf(task), chat.id))?.pending.get(body.id);
+    return Boolean(entry) && entry.kind === 'question' && entry.source !== 'board';
+  }
+  if (!task.pending || task.pending.id !== body?.id || task.pending.kind !== 'question') return false;
+  const entry = taskPending.get(ownerKeyOf(task));
+  return Boolean(entry) && !entry.decode && entry.source !== 'board';
+}
+
+/**
  * Files sent with an answer to a question, carried to the machine where the
  * owner's session reads them (as a turn does with its attachments). Only paths
- * inside the attachments folder are taken; an unknown owner gives `[]`, and
- * the answer then fails on its own.
+ * inside the attachments folder are taken, and only for an answer that may
+ * bring them ({@link answerTakesFiles}); otherwise `[]`, and the answer goes
+ * on (or fails) on its own.
  *
  * @param {string} ownerKey a task key or a project-chat holder key.
- * @param {unknown} list the `attachments` of the answer's body.
+ * @param {object} body the answer's body (`id`, `attachments`, `decision`).
+ * @param {string|null} chatId the chat answered, or `null` for the task's own question.
  * @returns {Promise<{name: string, path: string}[]>}
  */
-export async function placeAnswerAttachments(ownerKey, list) {
-  const accepted = acceptedAttachments(list);
+export async function placeAnswerAttachments(ownerKey, body = {}, chatId = null) {
+  const accepted = acceptedAttachments(body?.attachments);
   const task = accepted.length ? chatOwnerOf(ownerKey) : null;
-  if (!task) return [];
+  if (!task || !answerTakesFiles(task, chatId, body)) return [];
   const machine = machineOf(task);
   return Promise.all(accepted.map(async (a) => ({
     name: String(a.name ?? ''), path: await machine.putAttachment(ownerDirName(task), a.path, a.name),

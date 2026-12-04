@@ -41,13 +41,25 @@ const questions = [
 ];
 const upload = (task, name) => attachments.saveAttachment(`hfs#${task.issue}`, { name, dataBase64: Buffer.from('png').toString('base64') });
 
-test('placeAnswerAttachments keeps only files inside the attachments folder', async () => {
+test('placeAnswerAttachments keeps only files inside the attachments folder, and only for a pending question of Claude', async () => {
   const task = freshTask();
+  const chat = task.chats[0];
+  const live = pipeline.liveEntryOf(task, chat);
   const saved = upload(task, 'captura.png');
-  const placed = await pipeline.placeAnswerAttachments(`hfs#${task.issue}`, [saved, { name: 'x', path: '/etc/passwd' }, null, 'junk']);
+  const key = `hfs#${task.issue}`;
+  // Nothing pending yet: nothing is placed.
+  assert.deepEqual(await pipeline.placeAnswerAttachments(key, { id: 'qp', attachments: [saved] }, chat.id), []);
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions: [questions[0]] }, ctx('qp'));
+  await until(() => chat.pending?.id === 'qp', 'qp');
+  const placed = await pipeline.placeAnswerAttachments(key, { id: 'qp', attachments: [saved, { name: 'x', path: '/etc/passwd' }, null, 'junk'] }, chat.id);
   assert.deepEqual(placed, [{ name: saved.name, path: saved.path }]);
-  assert.deepEqual(await pipeline.placeAnswerAttachments(`hfs#${task.issue}`, 'not a list'), []);
-  assert.deepEqual(await pipeline.placeAnswerAttachments('hfs#999999', [saved]), [], 'an unknown owner places nothing');
+  assert.deepEqual(await pipeline.placeAnswerAttachments(key, { id: 'qp', attachments: 'not a list' }, chat.id), []);
+  assert.deepEqual(await pipeline.placeAnswerAttachments(key, { id: 'other', attachments: [saved] }, chat.id), [], 'another question id');
+  assert.deepEqual(await pipeline.placeAnswerAttachments(key, { id: 'qp', decision: 'skip', attachments: [saved] }, chat.id), [], 'a skip');
+  assert.deepEqual(await pipeline.placeAnswerAttachments('hfs#999999', { id: 'qp', attachments: [saved] }, chat.id), [], 'an unknown owner');
+  assert.deepEqual(await pipeline.placeAnswerAttachments(key, { id: 'qp', attachments: [saved] }), [], 'the task has no question of its own');
+  await pipeline.answerChatPending(task.issue, chat.id, { id: 'qp', decision: 'skip' });
+  await parked;
 });
 
 test('a chat question answered with files: the note ends the last answer, the stored answers stay clean', async () => {
@@ -57,7 +69,8 @@ test('a chat question answered with files: the note ends the last answer, the st
   const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('qa1'));
   await until(() => chat.pending?.id === 'qa1', 'qa1');
   const saved = upload(task, 'pantalla.png');
-  const placed = await pipeline.placeAnswerAttachments(`hfs#${task.issue}`, [saved]);
+  const placed = await pipeline.placeAnswerAttachments(`hfs#${task.issue}`, { id: 'qa1', attachments: [saved] }, chat.id);
+  assert.equal(placed.length, 1);
   await pipeline.answerChatPending(task.issue, chat.id, { id: 'qa1', answers: { '¿Qué enfoque?': 'B', '¿Qué partes?': ['X', 'Y'] } }, { placed });
   const result = await parked;
   assert.equal(result.updatedInput.answers['¿Qué enfoque?'], 'B');
@@ -87,7 +100,8 @@ test('a task question answered with files carries the note to the session', asyn
   const parked = cb('AskUserQuestion', { questions: [questions[0]] }, ctx('tqa'));
   await until(() => task.pending?.id === 'tqa', 'tqa');
   const saved = upload(task, 'log.txt');
-  const placed = await pipeline.placeAnswerAttachments(`hfs#${task.issue}`, [saved]);
+  const placed = await pipeline.placeAnswerAttachments(`hfs#${task.issue}`, { id: 'tqa', attachments: [saved] });
+  assert.equal(placed.length, 1);
   pipeline.answerTaskPending(task.issue, { id: 'tqa', answers: { '¿Qué enfoque?': 'A' } }, { placed });
   const answer = (await parked).updatedInput.answers['¿Qué enfoque?'];
   assert.match(answer, /^A\n\nEl usuario adjuntó/);
@@ -97,7 +111,7 @@ test('a task question answered with files carries the note to the session', asyn
 test('the routes place the files and pass them on', async () => {
   const { readFileSync } = await import('node:fs');
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  const placedCalls = src.match(/const placed = await placeAnswerAttachments\((keyOf\(task\)|hkey\(holder\)), req\.body\?\.attachments\);/g) ?? [];
+  const placedCalls = src.match(/const placed = await placeAnswerAttachments\((keyOf\(task\)|hkey\(holder\)), req\.body \?\? \{\}(, req\.params\.chatId)?\);/g) ?? [];
   assert.equal(placedCalls.length, 3, 'task chat, task and project chat answer routes');
   assert.equal((src.match(/\{ placed \}\)\);/g) ?? []).length, 3);
 });

@@ -20,6 +20,13 @@ const SPEECH_FAKES = () => {
   window.SpeechRecognition = FakeRecognition;
   window.webkitSpeechRecognition = FakeRecognition;
   window.__live = () => [...window.__recs].reverse().find((r) => r.started && !r.aborted && !r.stopped);
+  // To the newest recogniser, live or not: what a late result would do.
+  window.__hearAny = (text) => {
+    const r = window.__recs[window.__recs.length - 1];
+    const result = [{ transcript: text }];
+    result.isFinal = false;
+    r?.onresult?.({ resultIndex: 0, results: [result] });
+  };
   window.__hear = (text) => {
     const r = window.__live();
     if (!r) return false;
@@ -31,6 +38,7 @@ const SPEECH_FAKES = () => {
   // A synthesiser that records what it is asked to say; each sentence lasts
   // `window.__sayMs`, long enough to see a «stop» button.
   window.__spoken = [];
+  window.__cancels = 0;
   window.__sayMs = 1500;
   const synth = {
     speaking: false, pending: false, current: null,
@@ -42,6 +50,7 @@ const SPEECH_FAKES = () => {
       u.__timer = setTimeout(() => { if (this.current === u) { this.speaking = false; this.current = null; } u.onend?.(); }, String(u.text).trim() ? window.__sayMs : 0);
     },
     cancel() {
+      window.__cancels += 1;
       const u = this.current;
       this.current = null;
       this.speaking = false;
@@ -54,7 +63,7 @@ const SPEECH_FAKES = () => {
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
 };
 
-async function mount(page, { query = '', voiceDefault = false, messages = [] } = {}) {
+async function mount(page, { query = '', voiceDefault = false, messages = [], chatVoice = null } = {}) {
   const calls = [];
   await page.addInitScript(SPEECH_FAKES);
   await page.addInitScript((on) => {
@@ -62,6 +71,9 @@ async function mount(page, { query = '', voiceDefault = false, messages = [] } =
     localStorage.setItem('hfsmon-voice-listen', 'false');
     localStorage.setItem('hfsmon-voice-handsfree', 'false');
   }, voiceDefault);
+  if (chatVoice !== null) {
+    await page.addInitScript((on) => localStorage.setItem('hfsmon-voice-chats', JSON.stringify({ c1: on })), chatVoice);
+  }
   await page.routeWebSocket('**/ws', () => {});
   await page.route('**/api/**', async (route) => {
     const req = route.request();
@@ -100,6 +112,7 @@ test.describe('the chat composer', () => {
     expect((await recs(page))[0].aborted).toBe(true);
     // Nothing the old recogniser could still say lands in the box.
     expect(await page.evaluate(() => window.__hear('late words'))).toBe(false);
+    await page.evaluate(() => window.__hearAny('late words'));
     await page.waitForTimeout(100);
     await expect(box).toHaveValue('');
     expect(errors).toEqual([]);
@@ -234,5 +247,89 @@ test.describe('the question dialog', () => {
       answers: { 'Which approach?': 'Slow' },
       attachments: [{ name: 'shot.png', path: '/data/attachments/demo/7/1-shot.png', bytes: 3 }],
     });
+  });
+
+  test('closing the dialog does not cut another voice on the page', async ({ page }) => {
+    await mount(page, { query: '?mount=dialog' });
+    await expect(dialog(page)).toBeVisible();
+    // The chat (or anyone) is speaking while the dialog, silent, is closed.
+    await page.evaluate(() => window.speechSynthesis.speak(new SpeechSynthesisUtterance('other voice')));
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#closed')).toBeVisible();
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => window.__cancels)).toBe(0);
+  });
+
+  test('closing the dialog while it reads stops its reading', async ({ page }) => {
+    await mount(page, { query: '?mount=dialog' });
+    await dialog(page).locator('.q-question-row .q-listen').click();
+    await expect.poll(() => page.evaluate(() => window.__spoken)).toEqual(['Which approach?']);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#closed')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.speechSynthesis.speaking)).toBe(false);
+  });
+});
+
+test.describe('a question arriving in a speaking chat', () => {
+  const QUESTION = {
+    id: 'm1', role: 'question', status: 'pending', questions: [{
+      question: 'Which approach?', header: 'Approach', multiSelect: false,
+      options: [{ label: 'Fast (Recommended)', description: 'Ship it today' }, { label: 'Slow', description: 'Take a week' }],
+    }],
+  };
+  const arrive = (page, message) => page.evaluate((m) => window.dispatchEvent(new CustomEvent('task-chat', {
+    detail: { project: 'demo', issue: 7, chatId: 'c1', message: m },
+  })), message);
+
+  test('the reply that asked is said first, then the question; nothing is cut', async ({ page }) => {
+    await mount(page, { chatVoice: true });
+    await expect(page.locator('textarea.cp-input')).toBeVisible();
+    await arrive(page, { id: 'a1', role: 'assistant', text: '<voz>I have a doubt about the approach.</voz>\n\nDetails.' });
+    await expect.poll(() => page.evaluate(() => window.__spoken)).toEqual(['I have a doubt about the approach.']);
+    const cancels = await page.evaluate(() => window.__cancels);
+    await arrive(page, QUESTION);
+    await page.evaluate(() => window.harnessSetPending({ id: 'p1', kind: 'question', messageId: 'm1' }));
+    await expect(page.locator('.qdialog')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.__spoken), { timeout: 5000 })
+      .toEqual(['I have a doubt about the approach.', 'Which approach?']);
+    expect(await page.evaluate(() => window.__cancels)).toBe(cancels);
+  });
+
+  test('a question already waiting when the chat loads is not read', async ({ page }) => {
+    await mount(page, { query: '?pending=1', messages: [QUESTION], chatVoice: true });
+    await expect(page.locator('.qdialog')).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__spoken)).toEqual([]);
+  });
+
+  test('with the chat silent, an arriving question is not read', async ({ page }) => {
+    await mount(page, { chatVoice: false });
+    await expect(page.locator('textarea.cp-input')).toBeVisible();
+    await arrive(page, QUESTION);
+    await page.evaluate(() => window.harnessSetPending({ id: 'p1', kind: 'question', messageId: 'm1' }));
+    await expect(page.locator('.qdialog')).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__spoken)).toEqual([]);
+  });
+
+  test('a file dropped on the dialog goes with the answer, not into the composer', async ({ page }) => {
+    await mount(page, { query: '?pending=1', messages: [QUESTION] });
+    await expect(page.locator('.qdialog')).toBeVisible();
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'dropped.txt', { type: 'text/plain' }));
+      const target = document.querySelector('.qdialog .q-body');
+      target.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      target.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await expect(page.locator('.qdialog .cp-file')).toHaveCount(1);
+    // Dropped on the dialog's head, outside its options: the composer still gets nothing.
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['y'], 'stray.txt', { type: 'text/plain' }));
+      document.querySelector('.qdialog .modal-head').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(200);
+    await expect(page.locator('.subpanel-chat .cp-file')).toHaveCount(0);
   });
 });

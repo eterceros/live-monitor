@@ -11,6 +11,7 @@ import QuestionDialog from '../../src/components/QuestionDialog.jsx';
 import DialogVoice from '../../src/components/DialogVoice.jsx';
 import { DialogProvider } from '../../src/useDialog.jsx';
 import { FileViewerProvider } from '../../src/viewer/FileViewer.jsx';
+import { readVoiceDefault } from '../../src/voicePrefs.js';
 import '../../src/tokens.css';
 import '../../src/styles.css';
 import '../../src/btn.css';
@@ -38,8 +39,14 @@ export const QUESTIONS = [{
 window.harnessQuestions = QUESTIONS;
 
 function Panel() {
+  // `window.harnessSetPending(p)`: the chat starts waiting on `p`, as when the
+  // board's socket says so (the message itself comes as a `task-chat` event).
+  const [current, setCurrent] = React.useState(task);
+  window.harnessSetPending = (p) => setCurrent((cur) => ({
+    ...cur, chats: cur.chats.map((c) => ({ ...c, pending: p, messageCount: c.messageCount + 1 })),
+  }));
   return (
-    <ChatPanel task={task} chatId="c1" onSelectChat={() => {}} onClose={() => {}} onCreateWorktree={() => {}}
+    <ChatPanel task={current} chatId="c1" onSelectChat={() => {}} onClose={() => {}} onCreateWorktree={() => {}}
       onSend={(chatId, text, attachments, opts) => log.push({ kind: 'send', chatId, text, attachments, opts })} />
   );
 }
@@ -50,7 +57,7 @@ function LoneDialog() {
   return (
     <DialogVoice>
       <QuestionDialog questions={QUESTIONS} source={params.get('source') ?? 'claude'} who="#7"
-        attachOwner={task}
+        attachOwner={task} autoRead={readVoiceDefault()}
         // Stays open after an answer, as when the answer is refused: what
         // the dialog itself does on submit is then what is seen.
         onSubmit={(answers, attached) => log.push({ kind: 'answer', answers, attached: attached ?? [] })}

@@ -17,6 +17,7 @@ import Topbar from './components/topbar/Topbar.jsx';
 import KpiStrip from './components/kpi/KpiStrip.jsx';
 import QuestionDialog from './components/QuestionDialog.jsx';
 import DialogVoice from './components/DialogVoice.jsx';
+import { readVoiceDefault } from './voicePrefs.js';
 import PlanReview from './components/PlanReview.jsx';
 import MoveDialog from './components/MoveDialog.jsx';
 import PrTitleDialog from './components/PrTitleDialog.jsx';
@@ -1288,6 +1289,7 @@ export default function App() {
             preview={dialogTask.pending.preview ?? null}
             submitting={deciding}
             attachOwner={dialogTask}
+            autoRead={readVoiceDefault()}
             onSubmit={(answers, attached) => decideTask(() => api.answerTask(dialogTask.project, dialogTask.issue, { id: dialogTask.pending.id, answers, ...(attached?.length ? { attachments: attached } : {}) }))}
             onSkip={() => decideTask(() => api.answerTask(dialogTask.project, dialogTask.issue, { id: dialogTask.pending.id, decision: 'skip' }))}
             onDismiss={() => setTaskDialog(null)}
