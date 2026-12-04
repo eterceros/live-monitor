@@ -272,6 +272,10 @@ export default {
     otherPlaceholder: 'write what you prefer…',
     otherHint: 'None of these: write your own.',
     previewHint: 'Hover an option to see its preview.',
+    listenQuestion: 'Listen to the question',
+    listenOption: 'Listen to «{label}»',
+    listenStop: 'Stop reading',
+    attach: 'Attach an image or file to the answer (Ctrl+V works too)',
   },
 
   publish: {

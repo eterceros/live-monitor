@@ -279,6 +279,10 @@ export default {
     otherPlaceholder: 'escribe lo que prefieres…',
     otherHint: 'Ninguna de estas: escribe la tuya.',
     previewHint: 'Pasa por una opción para ver su vista previa.',
+    listenQuestion: 'Escuchar la pregunta',
+    listenOption: 'Escuchar «{label}»',
+    listenStop: 'Detener la lectura',
+    attach: 'Adjuntar imagen o archivo a la respuesta (también Ctrl+V)',
   },
 
   publish: {

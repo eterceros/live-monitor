@@ -272,6 +272,10 @@ export default {
     otherPlaceholder: 'schreib, was du bevorzugst…',
     otherHint: 'Keine davon: schreib deine eigene.',
     previewHint: 'Fahr über eine Option, um ihre Vorschau zu sehen.',
+    listenQuestion: 'Frage anhören',
+    listenOption: '«{label}» anhören',
+    listenStop: 'Vorlesen beenden',
+    attach: 'Bild oder Datei an die Antwort anhängen (auch Strg+V)',
   },
 
   publish: {

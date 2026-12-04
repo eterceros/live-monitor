@@ -16,6 +16,7 @@ import TaskTabs from './components/TaskTabs.jsx';
 import Topbar from './components/topbar/Topbar.jsx';
 import KpiStrip from './components/kpi/KpiStrip.jsx';
 import QuestionDialog from './components/QuestionDialog.jsx';
+import DialogVoice from './components/DialogVoice.jsx';
 import PlanReview from './components/PlanReview.jsx';
 import MoveDialog from './components/MoveDialog.jsx';
 import PrTitleDialog from './components/PrTitleDialog.jsx';
@@ -1279,16 +1280,19 @@ export default function App() {
 
       {/* A task's own dialogs, from its card: a session's question, or the plan to approve. */}
       {dialogTask && taskDialog.kind === 'answer' && dialogTask.pending?.kind === 'question' && (
-        <QuestionDialog
-          questions={dialogTask.pending.questions}
-          source={dialogTask.pending.source ?? 'claude'}
-          who={`#${dialogTask.issue} · ${dialogTask.pending.phase ?? ''}`}
-          preview={dialogTask.pending.preview ?? null}
-          submitting={deciding}
-          onSubmit={(answers) => decideTask(() => api.answerTask(dialogTask.project, dialogTask.issue, { id: dialogTask.pending.id, answers }))}
-          onSkip={() => decideTask(() => api.answerTask(dialogTask.project, dialogTask.issue, { id: dialogTask.pending.id, decision: 'skip' }))}
-          onDismiss={() => setTaskDialog(null)}
-        />
+        <DialogVoice>
+          <QuestionDialog
+            questions={dialogTask.pending.questions}
+            source={dialogTask.pending.source ?? 'claude'}
+            who={`#${dialogTask.issue} · ${dialogTask.pending.phase ?? ''}`}
+            preview={dialogTask.pending.preview ?? null}
+            submitting={deciding}
+            attachOwner={dialogTask}
+            onSubmit={(answers, attached) => decideTask(() => api.answerTask(dialogTask.project, dialogTask.issue, { id: dialogTask.pending.id, answers, ...(attached?.length ? { attachments: attached } : {}) }))}
+            onSkip={() => decideTask(() => api.answerTask(dialogTask.project, dialogTask.issue, { id: dialogTask.pending.id, decision: 'skip' }))}
+            onDismiss={() => setTaskDialog(null)}
+          />
+        </DialogVoice>
       )}
       {dialogTask && taskDialog.kind === 'plan' && dialogTask.workPlan && !dialogTask.workPlan.slim && (
         <PlanReview

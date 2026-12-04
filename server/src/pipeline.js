@@ -42,6 +42,7 @@ import {
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
+import { acceptedAttachments } from './attachments.js';
 import { prBodyProblems, prBodyComplaint, ensureClosesLine } from './prbody.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
@@ -6119,6 +6120,42 @@ const attachmentsNote = (attachments = []) => (attachments.length
     attachments.map((a) => `- ${a.path}`).join('\n')}`
   : '');
 
+/**
+ * Files sent with an answer to a question, carried to the machine where the
+ * owner's session reads them (as a turn does with its attachments). Only paths
+ * inside the attachments folder are taken; an unknown owner gives `[]`, and
+ * the answer then fails on its own.
+ *
+ * @param {string} ownerKey a task key or a project-chat holder key.
+ * @param {unknown} list the `attachments` of the answer's body.
+ * @returns {Promise<{name: string, path: string}[]>}
+ */
+export async function placeAnswerAttachments(ownerKey, list) {
+  const accepted = acceptedAttachments(list);
+  const task = accepted.length ? chatOwnerOf(ownerKey) : null;
+  if (!task) return [];
+  const machine = machineOf(task);
+  return Promise.all(accepted.map(async (a) => ({
+    name: String(a.name ?? ''), path: await machine.putAttachment(ownerDirName(task), a.path, a.name),
+  })));
+}
+
+/**
+ * The answers Claude gets back when files came with them: the note that names
+ * them goes at the end of the last answer (a multi-select's last pick), so the
+ * same «ábrelos con Read» a chat message carries reaches the session.
+ */
+function answersWithNote(questions, answers, placed) {
+  if (!placed.length || !questions.length) return answers;
+  const key = questions[questions.length - 1].question;
+  const note = attachmentsNote(placed);
+  const last = answers[key];
+  return {
+    ...answers,
+    [key]: Array.isArray(last) ? [...last.slice(0, -1), `${last[last.length - 1]}${note}`] : `${last}${note}`,
+  };
+}
+
 /** Tells a user bubble which way it reached the model. */
 function markDelivery(task, chat, messageId, delivery) {
   const message = chat.messages.find((m) => m.id === messageId);
@@ -6393,7 +6430,7 @@ async function findPlan(task, chat, live, input) {
  * (`approve` + `selected` / `revise` + `feedback`). First answer wins; a
  * second one, or one for a question that is gone, is refused with 409.
  */
-export async function answerChatPending(issue, chatId, body = {}) {
+export async function answerChatPending(issue, chatId, body = {}, { placed = [] } = {}) {
   assertNoUpgradeRunning();
   const task = chatOwnerOf(issue);
   const chat = task && chatById(task, chatId);
@@ -6423,12 +6460,15 @@ export async function answerChatPending(issue, chatId, body = {}) {
     }
     const checked = validateAnswers(message.questions, body.answers);
     if (!checked.ok) throw new Error(checked.problem);
+    // Files only reach Claude: the board's own questions decide, they read nothing.
+    const files = entry.source === 'board' ? [] : placed;
+    const patch = { status: 'answered', answers: checked.answers, ...(files.length ? { attachments: files.map((f) => f.name) } : {}) };
     if (entry.source === 'board') {
-      settle({ behavior: 'allow', answers: checked.answers }, { status: 'answered', answers: checked.answers });
+      settle({ behavior: 'allow', answers: checked.answers }, patch);
     } else {
-      settle({ behavior: 'allow', updatedInput: { questions: message.questions, answers: checked.answers } }, { status: 'answered', answers: checked.answers });
+      settle({ behavior: 'allow', updatedInput: { questions: message.questions, answers: answersWithNote(message.questions, checked.answers, files) } }, patch);
     }
-    store.addLog(task, 'chat', `«${chat.title}»: ${describeAnswers(message.questions, checked.answers)}`);
+    store.addLog(task, 'chat', `«${chat.title}»: ${describeAnswers(message.questions, checked.answers)}${files.length ? ` (+${files.length} adjuntos)` : ''}`);
     return { ok: true };
   }
 
@@ -7157,7 +7197,7 @@ export function taskCanUseTool(task, phase) {
 }
 
 /** A person answering what a task waits on: a question. Plans go through `decideTaskPlan`. */
-export function answerTaskPending(issue, body = {}) {
+export function answerTaskPending(issue, body = {}, { placed = [] } = {}) {
   assertNoUpgradeRunning();
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
@@ -7173,12 +7213,14 @@ export function answerTaskPending(issue, body = {}) {
   }
   const checked = validateAnswers(task.pending.questions, body.answers);
   if (!checked.ok) throw new Error(checked.problem);
-  store.addLog(task, phase, describeAnswers(task.pending.questions, checked.answers));
+  // Files only reach a question Claude asked: the board's own ones decide.
+  const files = entry.decode || entry.source === 'board' ? [] : placed;
+  store.addLog(task, phase, `${describeAnswers(task.pending.questions, checked.answers)}${files.length ? ` (+${files.length} adjuntos)` : ''}`);
   settleTaskPending(task, entry.decode
     ? entry.decode(checked.answers)
     : entry.source === 'board'
     ? readBoardDecision(Object.values(checked.answers)[0])
-    : { behavior: 'allow', updatedInput: { questions: task.pending.questions, answers: checked.answers } });
+    : { behavior: 'allow', updatedInput: { questions: task.pending.questions, answers: answersWithNote(task.pending.questions, checked.answers, files) } });
   return { ok: true };
 }
 

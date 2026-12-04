@@ -13,6 +13,7 @@ import { VoiceReplayContext, lastSpokenReply } from '../voiceReplay.js';
 import { detailCommand, splitVoice } from '../voice.js';
 import { onVoicePrefsChange, readVoiceHandsFree, readVoiceOn, writeVoiceOn } from '../voicePrefs.js';
 import { useComposerHeight } from '../useComposerHeight.js';
+import { useAttachments } from '../useAttachments.js';
 import Icon from './Icon.jsx';
 import Pill from './ui/Pill.jsx';
 import Chip from './ui/Chip.jsx';
@@ -37,7 +38,6 @@ import { ChatPathsContext } from '../viewer/context.js';
 import { collectPaths, fallbackFor, signatureOf } from '../viewer/chatPaths.js';
 import './planBubble.css';
 
-const MAX_MB = 20;
 // How long the typing has to stop before the draft is mirrored to the
 // browser. Dictation calls `setText` on every interim result, and each write
 // is a parse, a sort and a stringify of every draft there is.
@@ -287,7 +287,9 @@ export default function ChatPanel({
     window.addEventListener('pagehide', flushDraft);
     return () => window.removeEventListener('pagehide', flushDraft);
   }, []);
-  const [files, setFiles] = useState([]);      // { name, size, dataBase64 }
+  // { name, size, dataBase64 }: picked, pasted or dropped, sent with the next message.
+  const attachments = useAttachments({ onProblem: (text) => say(text) });
+  const { files, setFiles, addFiles } = attachments;
   // «Borrado · Deshacer»: what the ✕ emptied, kept for a few seconds so a click
   // by mistake does not cost a long dictation.
   const [cleared, setCleared] = useState(null);   // { text, files }
@@ -481,30 +483,13 @@ export default function ChatPanel({
   // message that opened a day, and a cached divider would stay behind it.
   const dividers = dayDividers(messages);
 
-  const addFiles = async (list) => {
-    for (const file of list) {
-      if (file.size > MAX_MB * 1024 * 1024) {
-        say(fill(t.chat.panel.tooBig, { name: file.name, mb: MAX_MB }));
-        continue;
-      }
-      const dataBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      // A pasted screenshot arrives as "image.png"; timestamp it so several in
-      // one conversation stay tellable apart.
-      const name = file.name && file.name !== 'image.png'
-        ? file.name
-        : fill(t.chat.panel.screenshotName, { time: new Date().toTimeString().slice(0, 8).replaceAll(':', '') });
-      setFiles((prev) => [...prev, { name, size: file.size, dataBase64 }]);
-    }
-  };
-
   const send = async () => {
     const body = text.trim();
     if ((!body && !files.length) || !ready || sending || !chat) return;
+    // Sent by hand, the microphone is done: a recogniser still listening would
+    // write the sent text back into the box with its next result. (The
+    // hands-free loop only sends once its dictation has ended.)
+    dictation.abort();
     // Sent from a tap or a key: the moment a phone lets the page speak (see primeSpeech).
     if (voiceOn && voiceSupported) primeSpeech();
     // `/clear` is not a message: it asks, and the server empties the chat.
@@ -522,10 +507,7 @@ export default function ChatPanel({
     }
     setSending(true);
     try {
-      const uploaded = [];
-      for (const f of files) {
-        uploaded.push(await api.uploadAttachment(task, { name: f.name, dataBase64: f.dataBase64 }));
-      }
+      const uploaded = await attachments.upload(task);
       onSend(chat.id, body || t.chat.panel.defaultPrompt, uploaded, { voice: voiceOn && voiceSupported });
       setText('');
       setFiles([]);
@@ -577,7 +559,8 @@ export default function ChatPanel({
     speech.speak(blocks);
   };
   const stopSpeaking = () => { handsFree.end(); speech.stop(); };
-  const replayValue = { supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking };
+  // `voiceOn`: the question dialog reads its question aloud as it opens when this chat speaks.
+  const replayValue = { supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking, voiceOn: voiceOn && voiceSupported };
   const lastSpoken = voiceSupported ? lastSpokenReply(messages, splitVoice) : null;
   // A disabled button says why, as the artboard's «Escribe algo para enviar».
   const sendTitle = canSend ? undefined : !ready ? t.chat.panel.sendNoWorktree : t.chat.panel.sendEmpty;
@@ -909,7 +892,8 @@ export default function ChatPanel({
           who={`${ownerLabel} · ${chat.title}`}
           preview={pendingMessage.preview ?? null}
           submitting={answering}
-          onSubmit={(answers) => answer({ answers })}
+          attachOwner={task}
+          onSubmit={(answers, attached) => answer({ answers, ...(attached?.length ? { attachments: attached } : {}) })}
           onSkip={() => answer({ decision: 'skip' })}
           onDismiss={() => setDismissedId(pending.id)}
         />
@@ -941,7 +925,7 @@ export default function ChatPanel({
           {files.map((f, i) => (
             <span className="cp-file" key={i}>
               <Icon name="paperclip" /> <span className="cp-file-name">{f.name}</span> <em>{Math.round(f.size / 1024)} KB</em>
-              <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeFile} title={t.chat.panel.removeFile} onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}><Icon name="x" /></button>
+              <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeFile} title={t.chat.panel.removeFile} onClick={() => attachments.remove(i)}><Icon name="x" /></button>
             </span>
           ))}
         </div>
@@ -1004,19 +988,7 @@ export default function ChatPanel({
                         ? t.chat.panel.placeholderPlanMode
                         : promptHint}
             onChange={(e) => setText(e.target.value)}
-            onPaste={(e) => {
-              // A screenshot on the clipboard often shows up only in `items`,
-              // with `files` empty — reading just one of the two silently lost
-              // the image and pasted nothing.
-              const fromFiles = [...(e.clipboardData.files ?? [])];
-              const fromItems = [...(e.clipboardData.items ?? [])]
-                .filter((i) => i.kind === 'file')
-                .map((i) => i.getAsFile())
-                .filter(Boolean);
-              const seen = new Set(fromFiles.map((f) => `${f.name}:${f.size}`));
-              const pasted = [...fromFiles, ...fromItems.filter((f) => !seen.has(`${f.name}:${f.size}`))];
-              if (pasted.length) { e.preventDefault(); addFiles(pasted); }
-            }}
+            onPaste={attachments.onPaste}
             onKeyDown={(e) => {
               // Typing over a dictation: the microphone steps aside (nothing else is
               // written), or its next result would put its words over what was typed.
