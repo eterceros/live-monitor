@@ -1,6 +1,8 @@
 // First on purpose: the saved language is applied (strings and <html lang>)
 // before anything below renders, so there is no flash of the wrong one.
 import './i18n/boot.js';
+// Same for the colour theme: <html data-theme> is set before the first paint.
+import './themeBoot.js';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';

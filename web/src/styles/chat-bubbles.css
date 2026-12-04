@@ -3,17 +3,44 @@
 .cb-msg { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .cb-msg--user { align-items: flex-end; }
 
-.cb-who { font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.cb-who { display: inline-flex; align-items: center; gap: 6px; min-height: 22px; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
 .cb-time { margin-left: 6px; font-weight: 400; font-variant-numeric: tabular-nums; }
 
-/* You: a neutral bubble. Cyan is for what is live, never for a message. */
+/* You and Claude must be told apart at a glance (design canvas, direction A).
+   You: a bubble on the right, a soft accent tint and an accent bar on its
+   right edge — the one place a message carries cyan, on purpose. */
 .cb-user {
   max-width: 88%; box-sizing: border-box; padding: 9px 12px;
-  border-radius: 12px 12px 4px 12px; background: var(--surface-3); color: var(--text);
+  border-radius: 12px 3px 3px 12px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--col));
+  box-shadow: inset -3px 0 0 var(--accent);
+  color: var(--text);
   font-size: var(--fs-md); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-/* Claude: no bubble, the text sits on the column. */
-.cb-claude { font-size: var(--fs-md); line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
+/* Claude: no bubble, a thin grey bar on the left. */
+.cb-claude {
+  padding-left: 12px; box-shadow: inset 2px 0 0 var(--line-strong);
+  font-size: var(--fs-md); line-height: 1.55; color: var(--text); overflow-wrap: anywhere;
+}
+
+/* «Responder»: shown on hover (and keyboard focus) of a message; always on a touch screen. */
+.cb-msg { border-radius: 8px; }
+.cb-msg:hover { background: var(--tint-neutral); box-shadow: 0 0 0 6px var(--tint-neutral); }
+.cb-reply {
+  --btn-h: 22px; gap: 4px; padding: 0 8px; font-size: var(--fs-xs); font-weight: 500;
+  background: var(--tint-neutral-hover); color: var(--text); opacity: 0;
+}
+.cb-reply svg { width: 13px; height: 13px; }
+.cb-msg:hover .cb-reply, .cb-reply:focus-visible { opacity: 1; }
+@media (hover: none) { .cb-reply { opacity: 1; } }
+/* The quote a reply carries, shown back inside your bubble. */
+.cb-quote {
+  margin: 0 0 6px; padding-left: 8px; white-space: normal;
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
+  color: var(--text-2); font-size: var(--fs-sm);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.cb-quote-who { display: block; font-size: var(--fs-xs); color: var(--muted); }
 .cb-claude .md > :first-child { margin-top: 0; }
 .cb-claude .md > :last-child { margin-bottom: 0; }
 .cb-board-only { white-space: pre-wrap; overflow-wrap: anywhere; }

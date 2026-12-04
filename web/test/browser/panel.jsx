@@ -4,6 +4,7 @@
 // `?mount=panel` (default) or `?mount=dialog`; `window.harnessLog` records
 // what the components hand to their parents.
 import '../../src/i18n/boot.js';
+import '../../src/themeBoot.js';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import ChatPanel from '../../src/components/ChatPanel.jsx';

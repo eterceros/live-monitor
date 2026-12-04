@@ -30,7 +30,9 @@ test('the active chat tab is unmistakable and does not shift the strip', () => {
   assert.doesNotMatch(on, /font-weight/, '.chat-tab.is-active: no font-weight on the container');
   assert.doesNotMatch(off, /font-weight/, '.chat-tab: no font-weight on the container');
   assert.ok(bg(on) && bg(on) !== 'none' && bg(on) !== bg(off), '.chat-tab.is-active: its own background');
-  assert.match(on, /box-shadow:[^;]*inset 0 -2px 0 var\(--text-2\)/, '.chat-tab.is-active: a mark under it');
+  // Direction A of the design canvas: an accent tint and a 3px accent bar on top.
+  assert.match(on, /background: color-mix\(in srgb, var\(--accent\) 12%, var\(--col\)\)/, '.chat-tab.is-active: an accent tint');
+  assert.match(on, /box-shadow:[^;]*inset 0 3px 0 var\(--accent\)/, '.chat-tab.is-active: a 3px accent bar on top');
   assert.ok(weight(ruleOf('.chat-tab.is-active .chat-tab-name')) >= 600, 'chat tab name: bold');
   // Bold is reserved in advance by a hidden bold ghost, so no tab changes width.
   const ghost = ruleOf('.chat-tab-name::after');

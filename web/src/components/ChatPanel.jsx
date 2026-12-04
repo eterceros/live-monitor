@@ -14,6 +14,7 @@ import { detailCommand, splitVoice } from '../voice.js';
 import { onVoicePrefsChange, readVoiceHandsFree, readVoiceOn, writeVoiceOn } from '../voicePrefs.js';
 import { useComposerHeight } from '../useComposerHeight.js';
 import { useAttachments } from '../useAttachments.js';
+import { withQuote, timeOf, excerptOf } from '../chatQuote.js';
 import Icon from './Icon.jsx';
 import Pill from './ui/Pill.jsx';
 import Chip from './ui/Chip.jsx';
@@ -316,6 +317,9 @@ export default function ChatPanel({
   useEffect(() => { if (cleared && text) dropUndo(); }, [text]);
   useEffect(() => () => clearTimeout(clearTimer.current), []);
   useEffect(() => { dropUndo(); }, [chat?.id]);
+  // «Responder»: the message the next one answers, `{ id, who, ts, text }`, shown above the box.
+  const [quote, setQuote] = useState(null);
+  useEffect(() => { setQuote(null); }, [chat?.id]);
   const [sending, setSending] = useState(false);
   const [dropping, setDropping] = useState(false);
   // Questions that arrived while this chat was open, by message id: only those are read aloud.
@@ -512,7 +516,11 @@ export default function ChatPanel({
     setSending(true);
     try {
       const uploaded = await attachments.upload(task);
-      onSend(chat.id, body || t.chat.panel.defaultPrompt, uploaded, { voice: voiceOn && voiceSupported });
+      // A command (`/…`) goes as typed: a quote before it would stop it being one. The quote then waits for the next message.
+      const said = body || t.chat.panel.defaultPrompt;
+      const quoting = quote && !said.startsWith('/');
+      onSend(chat.id, quoting ? withQuote({ who: quote.who, time: timeOf(quote.ts), text: quote.text }, said) : said, uploaded, { voice: voiceOn && voiceSupported });
+      if (quoting) setQuote(null);
       setText('');
       setFiles([]);
     } catch (e) {
@@ -887,7 +895,7 @@ export default function ChatPanel({
             ? <LoginCard key={m.id ?? i} machine={m.machine ?? task.machine} onRenew={onRenewLogin} />
           : m.role === 'question' || m.role === 'plan'
             ? <PendingBubble key={m.id ?? i} message={m} pending={pending} onOpen={() => setDismissedId(null)} />
-            : <MessageBubble key={m.id ?? i} m={m} />),
+            : <MessageBubble key={m.id ?? i} m={m} onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null} />),
         ])}
         {chat?.busy && <ThinkingBubble task={task} chat={chat} pending={pending} onAnswer={() => setDismissedId(null)} />}
         {chat?.blocked && !chat.busy && (
@@ -936,6 +944,17 @@ export default function ChatPanel({
           onContinue={() => api.continuePlan(task, chat.id).catch(say)}
           onDismiss={() => setPlanOpen(false)}
         />
+      )}
+
+      {quote && (
+        <div className="cp-quote" role="note">
+          <span className="cp-quote-text">
+            <span className="cp-quote-who"><Icon name="reply" /> {fill(t.chat.panel.replyingTo, { who: quote.who })}{timeOf(quote.ts) ? ` · ${timeOf(quote.ts)}` : ''}</span>
+            <span className="cp-quote-excerpt">{excerptOf(quote.text)}</span>
+          </span>
+          <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeQuote} title={t.chat.panel.removeQuote}
+            onClick={() => setQuote(null)}><Icon name="x" /></button>
+        </div>
       )}
 
       {files.length > 0 && (
