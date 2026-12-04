@@ -116,6 +116,13 @@ export default {
     text: 'Se toma el último commit de la rama como el fix y se sigue desde los tests e2e.',
     confirm: 'Seguir desde tests',
   },
+  stopTask: {
+    title: '¿Detener #{issue}?',
+    text: 'Se corta lo que esté corriendo en {phase}: las sesiones de Claude, los tests y el plan. Lo hecho se queda en la rama; Reintentar la retoma desde esa fase. La app arrancada no se toca.',
+    confirm: 'Detener',
+    confirmHint: 'La tarea queda detenida hasta que pulses Reintentar',
+    keep: 'Dejarla seguir',
+  },
   mergeHelp: {
     title: 'Resolver el conflicto con el agente',
     text: 'Se le pedirá al agente de esta tarea que integre main y resuelva el conflicto. Consume un turno de Claude.',

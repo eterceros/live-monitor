@@ -83,6 +83,13 @@
 .cb-ok { color: var(--green); }
 .cb-ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cb-progress { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
+/* The plan's changes: who approved each one is what the person must be able to see. */
+.task-plan-changes { margin-top: 6px; font-size: var(--fs-sm); color: var(--text-2); }
+.task-plan-changes-head { font-weight: 600; color: var(--text); margin-bottom: 2px; }
+.task-plan-changes ul { margin: 0; padding-left: 16px; }
+.task-plan-change { overflow-wrap: anywhere; }
+.task-plan-change-why { color: var(--muted); }
+.task-plan-change-who { color: var(--muted); font-style: italic; }
 
 /* Thinking: the one live thing in the thread, so its dot is cyan. */
 .cb-thinking {

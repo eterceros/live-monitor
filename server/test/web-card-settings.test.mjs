@@ -53,8 +53,10 @@ test('Demo in the card: the server resolves it and TaskCard still derives demoOn
   assert.match(card, /const demoOn = task\.demoWanted \?\? task\.demo !== 'off'/);
 });
 
-test('Manual and Lienzos de diseño are state + one action button (StateButton)', () => {
-  assert.equal(count(/<StateButton\b/g), 2);
+test('Manual, Lienzos de diseño and Preguntar cambios del plan are state + one action button (StateButton)', () => {
+  assert.equal(count(/<StateButton\b/g), 3);
+  pin('card.settings.planChanges', 'Preguntar cambios del plan');
+  assert.match(settings, /onSetPlanChangeApproval\(task\.issue, askPlanChanges \? 'auto' : 'ask'\)/);
   pin('card.settings.manual', 'Manual');
   assert.match(settings, /name=\{t\.card\.settings\.manual\}/);
   assert.match(settings, /onSetMode\(task\.issue, mode === 'manual' \? 'auto' : 'manual'\)/);

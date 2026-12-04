@@ -123,6 +123,15 @@
 
   /* charts: categorical series (validated), de-emphasis, chrome */
   --series-1: #00a5b9;        /* phases */
+  /* machines: one vivid colour each (machineColor.js), apart from the state
+     colours — no cyan, amber, green or red. */
+  --machine-1: #f472b6;       /* pink */
+  --machine-2: #a3e635;       /* lime */
+  --machine-3: #fb923c;       /* orange */
+  --machine-4: #60a5fa;       /* blue */
+  --machine-5: #c084fc;       /* purple */
+  --machine-6: #facc15;       /* yellow */
+  --machine-7: #2dd4bf;       /* teal */
   --series-muted: #737b86;    /* waits: dead time, de-emphasised */
   --chart-axis: rgba(255, 255, 255, 0.16);
 
@@ -280,6 +289,13 @@
 
   /* charts */
   --series-1: #008ea1;
+  --machine-1: #c0267a;
+  --machine-2: #4d7c0f;
+  --machine-3: #c2410c;
+  --machine-4: #1d5fd6;
+  --machine-5: #8b3fd1;
+  --machine-6: #a16207;
+  --machine-7: #0f766e;
   --series-muted: #9aa1aa;
   --chart-axis: rgba(15, 20, 28, 0.18);
   --done-cell: rgba(17, 21, 28, 0.42);

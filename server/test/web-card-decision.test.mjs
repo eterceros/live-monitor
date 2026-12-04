@@ -24,7 +24,18 @@ test('the stretched card shows a CardSection titled «Decisión pendiente»', ()
   pin('card.decision.failed', 'Falló');
   pin('card.decision.failedAt', 'Falló en {phase}');
   assert.match(src, /<CardSection title=\{t\.card\.decision\.title\} tone="warn" count=\{count\}>/);
-  assert.match(src, /title=\{failedAt \? fill\(t\.card\.decision\.failedAt, \{ phase: failedAt \}\) : t\.card\.decision\.failed\} tone="danger"/);
+  assert.match(src, /: \(failedAt \? fill\(t\.card\.decision\.failedAt, \{ phase: failedAt \}\) : t\.card\.decision\.failed\)\}/);
+  // A run you stopped is not a failure: its own title, and no red.
+  pin('card.decision.stoppedAt', 'Detenida en {phase}');
+  assert.match(src, /\? \(failedAt \? fill\(t\.card\.decision\.stoppedAt, \{ phase: failedAt \}\) : t\.card\.decision\.stopped\)/);
+  assert.match(src, /tone=\{stopped \? 'default' : 'danger'\}/);
+});
+
+test('«Detener» stands in the footer of a run with no busy state and heads the stretched card', () => {
+  pin('card.decision.stop', 'Detener');
+  assert.match(footer, /\{!busy && <StopButton task=\{task\} busy=\{busy\} onStopTask=\{onStopTask\} \/>\}/);
+  assert.match(src, /const stoppable = Boolean\(onStopTask\) && canStopTask\(task, busy\)/);
+  assert.match(src, /if \(count === 0\) return stopRow \|\| null;/);
 });
 
 test('Responder is the solid amber button', () => {

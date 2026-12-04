@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client';
 import ChatPanel from '../../src/components/ChatPanel.jsx';
 import QuestionDialog from '../../src/components/QuestionDialog.jsx';
 import DialogVoice from '../../src/components/DialogVoice.jsx';
+import TaskCard from '../../src/components/TaskCard.jsx';
 import { DialogProvider } from '../../src/useDialog.jsx';
 import { FileViewerProvider } from '../../src/viewer/FileViewer.jsx';
 import { readVoiceDefault } from '../../src/voicePrefs.js';
@@ -20,6 +21,8 @@ import '../../src/styles/primitives.css';
 import '../../src/styles/dialogs.css';
 import '../../src/styles/chat.css';
 import '../../src/styles/chat-bubbles.css';
+import '../../src/styles/card.css';
+import '../../src/styles/primitives.css';
 
 const log = [];
 window.harnessLog = log;
@@ -67,10 +70,26 @@ function LoneDialog() {
   );
 }
 
+// `?mount=cards`: three cards on three machines, for the machine colours.
+const MACHINES = [{ name: 'local' }, { name: 'dev-worker1' }, { name: 'msi' }];
+function Cards() {
+  return (
+    <div style={{ display: 'flex', gap: 12, padding: 16, alignItems: 'flex-start' }}>
+      {MACHINES.map((m, i) => (
+        <TaskCard key={m.name} machines={MACHINES}
+          task={{ project: 'demo', issue: 10 + i, title: `Task on ${m.name}`, state: i === 1 ? 'error' : 'assigned', machine: m.name, labels: [], chats: [] }} />
+      ))}
+    </div>
+  );
+}
+
+const MOUNTS = { dialog: LoneDialog, cards: Cards };
+const Mounted = MOUNTS[params.get('mount')] ?? Panel;
+
 createRoot(document.getElementById('root')).render(
   <DialogProvider>
     <FileViewerProvider>
-      {params.get('mount') === 'dialog' ? <LoneDialog /> : <Panel />}
+      <Mounted />
     </FileViewerProvider>
   </DialogProvider>,
 );

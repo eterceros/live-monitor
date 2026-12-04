@@ -25,6 +25,9 @@ function freshTask() {
   const task = store.addTask({ number: n, title: `t${n}`, labels: [], url: `https://x/${n}`, closed: false }, 'hfs');
   task.worktreePath = tempDir(`hfsmon-wt-${n}-`);
   task.branch = `feat/${n}-x`;
+  // These tests are about asking the person: the fix host's default approves
+  // the first changes by itself (plan-change-auto.test.mjs covers that).
+  task.planChangeApproval = 'ask';
   return task;
 }
 

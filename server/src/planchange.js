@@ -225,8 +225,9 @@ const PROPOSE_SCHEMA = {
 
 const PROPOSE_DESCRIPTION = 'Propón un cambio al PLAN de trabajo: la línea `check` de la tarea que falló, o tareas '
   + 'nuevas que dependan de ella. Úsalo solo cuando el fallo está en el plan (la comprobación mal escrita, una '
-  + 'tarea que falta), no en el código. El tablero enseña la propuesta a la persona y nada cambia sin su sí; '
-  + 'recibes de vuelta si se aplicó y, si no, por qué.';
+  + 'tarea que falta), no en el código. El tablero valida la propuesta (una inválida nunca se aplica) y, según '
+  + 'la tarea, la aprueba solo dejándolo anotado o se la pregunta a la persona; recibes de vuelta si se aplicó y, '
+  + 'si no, por qué.';
 
 /** The tool as the session sees it: `mcp__plan__propose_change`. */
 export function planChangeTool({ onPropose }) {

@@ -116,6 +116,13 @@ export default {
     text: 'Le dernier commit de la branche est pris comme le correctif et on reprend à partir des tests e2e.',
     confirm: 'Reprendre depuis les tests',
   },
+  stopTask: {
+    title: 'Arrêter #{issue} ?',
+    text: 'Ce qui tourne à l’étape {phase} est coupé : les sessions Claude, les tests et le plan. Ce qui est fait reste sur la branche ; Réessayer reprend depuis cette étape. Une app lancée n’est pas touchée.',
+    confirm: 'Arrêter',
+    confirmHint: 'La tâche reste arrêtée jusqu’à ce que tu appuies sur Réessayer',
+    keep: 'La laisser continuer',
+  },
   mergeHelp: {
     title: 'Résoudre le conflit avec l’agent',
     text: 'On demandera à l’agent de cette tâche d’intégrer main et de résoudre le conflit. Cela consomme un tour de Claude.',

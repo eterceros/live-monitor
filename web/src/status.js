@@ -100,6 +100,23 @@ export const orphanStates = () => Object.keys(STATUS)
 
 export const meta = (state) => STATUS[state] ?? { icon: 'dot', label: state, hint: '', tone: 'idle' };
 
+/**
+ * A task stopped with «Detener» is in `error` for the server — that is what
+ * «Reintentar» resumes — but nothing failed: it says «Detenida», neutral.
+ */
+const STOPPED = {
+  icon: 'stop',
+  tone: 'idle',
+  get label() { return strings().card.decision.stopped; },
+  get hint() { return strings().card.decision.stoppedNote; },
+};
+
+/** Whether a task in `error` is there because the person stopped its run. */
+export const isStoppedTask = (task) => task?.state === 'error' && task.errorCode === 'stopped';
+
+/** `meta` for a whole task: the state's, except a stopped task's own. */
+export const taskMeta = (task) => (isStoppedTask(task) ? STOPPED : meta(task?.state));
+
 /** The step a machine move is on, or failed at, as the card and the move dialog say it. */
 export function moveStepLabel(moving) {
   const { step, from, to } = moving ?? {};

@@ -88,8 +88,41 @@ export function TaskPlanBubble({ message: m, task, onReview }) {
           </div>
         )}
         {m.status === 'approved' && m.progress && <div className="cb-progress">{m.progress}</div>}
+        {m.changes?.length > 0 && <PlanChanges changes={m.changes} />}
         {m.status === 'failed' && m.error && <div className="task-plan-error">{m.error}</div>}
       </BoardCard>
+    </div>
+  );
+}
+
+/**
+ * The changes made to a running plan, one line each: which task, what changed,
+ * why, and who approved it — the board approves the first ones by itself, and
+ * this is where you see that it did.
+ */
+function PlanChanges({ changes }) {
+  const t = useStrings();
+  const b = t.chat.bubbles;
+  const check = (c) => (c ? `\`${c}\`` : b.planNoCheck);
+  return (
+    <div className="task-plan-changes">
+      <div className="task-plan-changes-head">{b.planChanges}</div>
+      <ul>
+        {changes.map((c, i) => {
+          const parts = [];
+          if ((c.before?.check ?? null) !== (c.after?.check ?? null)) {
+            parts.push(fill(b.planCheck, { before: check(c.before?.check ?? null), after: check(c.after?.check ?? null) }));
+          }
+          if (c.added?.length) parts.push(fill(b.planAdded, { ids: c.added.join(', ') }));
+          return (
+            <li key={`${c.at ?? ''}-${i}`} className={`task-plan-change is-${c.approvedBy === 'board' ? 'board' : 'person'}`}>
+              <b>{c.taskId}</b>{parts.length ? ` · ${parts.join(' · ')}` : ''}
+              {c.reason && <span className="task-plan-change-why"> — {c.reason}</span>}
+              <span className="task-plan-change-who"> ({c.approvedBy === 'board' ? b.byBoard : b.byPerson})</span>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }

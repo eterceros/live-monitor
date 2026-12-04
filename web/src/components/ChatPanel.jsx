@@ -5,7 +5,7 @@ import {
   thinkingModeOf, thinkingModesOfModel, thinkingOptions,
 } from '../modelRules.js';
 import { sameTask } from '../taskKey.js';
-import { latestPhaseModel, modelEffortLabel, meta } from '../status.js';
+import { latestPhaseModel, modelEffortLabel, taskMeta } from '../status.js';
 import { useDictation, dictationSupport, useStopDictationOnEscape } from '../useDictation.js';
 import { useSpeech, speechSupport, primeSpeech } from '../useSpeech.js';
 import { useHandsFree } from '../useHandsFree.js';
@@ -28,6 +28,7 @@ import BackgroundStrip, { runCount } from './BackgroundStrip.jsx';
 import PlanReview from './PlanReview.jsx';
 import LoginCard from './LoginCard.jsx';
 import { useDialog } from '../useDialog.jsx';
+import StopButton from './card/StopButton.jsx';
 import { ago, dayDividers } from '../time.js';
 import { readDrafts, saveDraft } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
@@ -85,6 +86,7 @@ export default function ChatPanel({
   onReviewTaskPlan = null,   // opens the task's own plan dialog, from the board's plan bubble
   onRenewLogin = null,       // opens the renew-login dialog for a machine, from the auth card
   onAuthorise = null,        // (project, machine, then): opens the machines table, and runs `then` once the machine is allowed
+  onStopTask = null,         // «Detener» the task's pipeline run (asks first); never for a project chat
   models = { list: [], fallback: 'opus' },
   tabs = null,   // the strip of task tabs, drawn above everything else
 }) {
@@ -531,7 +533,7 @@ export default function ChatPanel({
   };
 
   // What the header says besides the number and the branch.
-  const stateMeta = isProject ? null : meta(task.state);
+  const stateMeta = isProject ? null : taskMeta(task);
   const planCount = (() => {
     if (isProject) return null;
     if (chat?.plan) return { done: chat.plan.done, total: chat.plan.total, scope: 'chat' };
@@ -665,9 +667,12 @@ export default function ChatPanel({
               </Pill>
             )
             : (
-              <Pill tone={PILL_TONE[stateMeta.tone] ?? 'neutral'} live={stateMeta.tone === 'busy'} icon={stateMeta.icon} title={stateMeta.hint || undefined}>
-                {stateMeta.label}
-              </Pill>
+              <>
+                <Pill tone={PILL_TONE[stateMeta.tone] ?? 'neutral'} live={stateMeta.tone === 'busy'} icon={stateMeta.icon} title={stateMeta.hint || undefined}>
+                  {stateMeta.label}
+                </Pill>
+                <StopButton task={task} busy={stateMeta.tone === 'busy'} onStopTask={onStopTask} className="cp-stop" />
+              </>
             )}
           {planCount && (
             <span className="cp-meta-text" title={fill(planCount.scope === 'chat' ? t.chat.panel.planOfChat : t.chat.panel.planOfTask, planCount)}>
