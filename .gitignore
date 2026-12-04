@@ -22,3 +22,7 @@ config.local.json
 
 # Scratch directory of tools/prompt-baseline freeze.
 server/test/fixtures/prompt-baseline/.freeze-tmp/
+
+# Playwright output of the web browser tests (npm run test:browser in web/).
+web/test-results/
+web/playwright-report/

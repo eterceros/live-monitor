@@ -9,8 +9,9 @@ import es from '../../web/src/i18n/strings/es.js';
 const E = (path) => path.split('.').reduce((o, k) => o[k], es);
 
 /**
- * The web has no test runner and no Playwright dependency, so what can be
- * checked without a browser is checked statically: the viewport meta says
+ * The web has no unit-test runner, so what can be checked without a browser
+ * is checked statically (browser checks live in web/test/browser, run with
+ * `npm run test:browser` in web/): the viewport meta says
  * what a phone needs, and `status.js` — pure JS, no React — agrees with the
  * phases the server has. The layout, dialog, tab and card rules that used to be
  * read here live in `web-layout-dvh`, `web-modal-mobile`, `web-chat-tabs`,
