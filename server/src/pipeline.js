@@ -42,6 +42,7 @@ import {
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
+import { acceptedAttachments } from './attachments.js';
 import { prBodyProblems, prBodyComplaint, ensureClosesLine } from './prbody.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
@@ -89,6 +90,7 @@ import {
   holderKey, isHolderKey, getHolderByKey, ensureHolderWorktree, refreshHolderWorktree, PROJECT_WORKTREE_DIR,
 } from './projectchats.js';
 import { withRetries, isTransient, lastLines, BACKOFF_MS } from './retry.js';
+import { StoppedByUser, newRunControl, runWithControl, outsideRunControl } from './stop.js';
 import { begin as beginSpan, end as endSpan, span, record as recordSpan, openPhaseOf, metricsHooks } from './metrics.js';
 import { DEFAULT_PROJECT_ID, coerceKey, keyOf, makeKey } from './keys.js';
 import { configFor, projectOf, baseBranchOf, projectDesignOf, rememberReviewer, setReviewer, setNoReviewer, setBaseBranch, LOGIN_RE } from './projects.js';
@@ -158,6 +160,10 @@ const running = new Set();          // task keys with an in-flight pipeline
 // nothing on its own for it — but the run you ordered is not parked at the
 // first phase boundary for being manual, which is what made the click useless.
 const userRuns = new Set();
+// The control of each pipeline run in flight, for «Detener» (stop.js), by task
+// key. Only `startPipeline` runs are here: a conflict resolution or a change
+// request holds `running` too, but is not what the button stops.
+const runStops = new Map();
 
 /**
  * The key a caller meant: a canonical key as it is, a bare issue number as the
@@ -195,6 +201,26 @@ const e2eGateFor = (machine) => {
 
 /** Whether a pipeline is in flight for this issue right now. */
 export const isRunning = (issue) => running.has(keyIn(issue));
+
+/** Whether «Detener» applies: a pipeline run in flight that nobody stopped yet. */
+export const isStoppable = (issue) => {
+  const ctl = runStops.get(keyIn(issue));
+  return Boolean(ctl && !ctl.stopped);
+};
+
+/** Whether the person stopped the run and it is still winding down (an install it waits for, a git lock). */
+export const isStopping = (issue) => Boolean(runStops.get(keyIn(issue))?.stopped);
+
+/** Whether the run in flight for this task was stopped by the person. */
+const stopRequested = (task) => Boolean(runStops.get(keyOf(task))?.stopped);
+
+/** A checkpoint of the run: past a stop, nothing else of it starts. */
+function throwIfStopped(task) {
+  if (stopRequested(task)) throw new StoppedByUser();
+}
+
+/** The abort signal of this task's run, for the commands «Detener» may cut. Undefined outside a pipeline run. */
+const runSignal = (task) => runStops.get(keyOf(task))?.abort.signal;
 
 /** The same question, by the name `move.js` asks it. */
 export const isPipelineRunning = (issue) => running.has(keyIn(issue));
@@ -256,8 +282,18 @@ export function activeCount() {
   return store.all().filter((t) => t.state !== 'resolving_conflicts' && (ACTIVE_STATES.includes(t.state) || running.has(keyOf(t)))).length;
 }
 
-/** Starts pipelines for queued tasks while there are free slots (limit set from the dashboard). */
+/**
+ * Starts pipelines for queued tasks while there are free slots (limit set from the dashboard).
+ *
+ * Outside any run's control: `tick` is called from inside runs (their end, a
+ * state change), and what it starts belongs to other tasks — a «Detener» of
+ * the run that happened to call it must not reach them.
+ */
 export function tick() {
+  return outsideRunControl(tickNow);
+}
+
+function tickNow() {
   // An upgrade scheduled or under way: nothing new starts, so the board can
   // become idle and the upgrade can take it.
   if (upgradeHoldsNewWork()) return;
@@ -2769,6 +2805,8 @@ function startPipeline(task, resumeFrom = 'assigned') {
     return;
   }
   running.add(key);
+  const ctl = newRunControl(task);
+  runStops.set(key, ctl);
   // The time spent in `assigned` waiting for a free slot (see `tick`).
   if (task.slotWaitSince) {
     recordSpan(task, { kind: 'wait', name: 'slot', startedAt: task.slotWaitSince, endedAt: new Date().toISOString(), meta: { within: null } });
@@ -2788,9 +2826,18 @@ function startPipeline(task, resumeFrom = 'assigned') {
   // Called from inside a promise so a body that throws synchronously still
   // reaches the catch and the finally, instead of leaving the issue held.
   Promise.resolve()
-    .then(() => pipelineHooks.run(task, resumeFrom))
+    .then(() => runWithControl(ctl, () => pipelineHooks.run(task, resumeFrom)))
+    .then(() => {
+      // A body that returned after the stop (a question answered «stop», a
+      // step that swallowed the cut) did not finish: `phase` is only cleared
+      // by a run that reached its end, and that one stays finished.
+      if (ctl.stopped && task.phase) settleStopped(task);
+    })
     .catch((e) => {
-      if (e instanceof PausedForMode) {
+      // Stopped by the person: whatever the cut made the run throw (a session
+      // error, a plan that stopped, the quota met on the way out) is the stop.
+      if (ctl.stopped || e instanceof StoppedByUser) settleStopped(task);
+      else if (e instanceof PausedForMode) {
         task.phase = null;
         store.setState(task, restingState(task));
       }
@@ -2803,10 +2850,12 @@ function startPipeline(task, resumeFrom = 'assigned') {
         markAuthFailure(task);
       }
       // A replanning opened by «Pedir cambios» that the run never reached.
-      failPlanning(task, e.message);
+      failPlanning(task, ctl.stopped ? 'stopped by the user' : e.message);
       store.touch(task);
     })
     .finally(() => {
+      ctl.active = false;
+      if (runStops.get(key) === ctl) runStops.delete(key);
       running.delete(key);
       // Nothing plans once the run is over: a planning still open was left
       // behind by a run that stopped before the fix (paused for the mode).
@@ -2819,6 +2868,76 @@ function startPipeline(task, resumeFrom = 'assigned') {
       if (task.pending && task.pending.kind !== 'plan') expireTaskPending(task, 'the phase ended');
       tick();
     });
+}
+
+/**
+ * How a run the person stopped is left: in `error`, on the phase it was in —
+ * which is what «Reintentar» resumes from — and with its own code, so the card
+ * says «stopped» and not «failed». The quota's marker goes: a stopped task is
+ * yours, and the quota's clock must not start it again.
+ */
+function settleStopped(task) {
+  const phase = normalizePhase(task.phase) ?? 'assigned';
+  task.phase = phase;
+  if (task.quotaPark) clearQuotaPark(task);
+  store.setState(task, 'error', { error: `Stopped by you at ${PHASE_LABEL[phase]}. Use Retry.` });
+  task.errorCode = 'stopped';
+  task.errorInfo = { phase };
+  store.addLog(task, 'stop', `⏹ the run stopped at ${PHASE_LABEL[phase]}; «Retry» resumes from there`);
+}
+
+/**
+ * «Detener»: ends the task's pipeline run where it is.
+ *
+ * The request is noted at once (every checkpoint of the run reads it), and
+ * what runs is cut: the run's Claude sessions (interrupt, then kill the tree,
+ * then close), the commands that take its abort signal, the fix plan through
+ * `stopPlan`, and the question it may be waiting on. Never while the board
+ * holds the git lock of the worktree — a merge cut halfway is worse than a few
+ * seconds more — so then the cut waits in that lock's queue. The stack is not
+ * touched, and neither is an install the run waits for (a cut `npm` leaves a
+ * `node_modules` that looks installed): the run ends when those do.
+ *
+ * Throws 409 when there is no pipeline run to stop.
+ */
+export function stopTask(issue) {
+  const task = store.get(issue);
+  if (!task) throw Object.assign(new Error(`Unknown task #${issue}`), { status: 404 });
+  const key = keyOf(task);
+  const ctl = runStops.get(key);
+  if (!running.has(key) || !ctl) throw conflict('The task is not running a pipeline');
+  if (task.moving && !task.moving.error) throw conflict('The task is moving to another machine');
+  if (ctl.stopped) return { stopping: true };
+  ctl.stopped = true;
+  const phase = normalizePhase(task.phase) ?? 'assigned';
+  store.addLog(task, 'stop', `⏹ stop requested by you at ${PHASE_LABEL[phase]}`);
+  store.touch(task);
+  if (task.worktreePath && gitMutex.isHeld(task.worktreePath)) {
+    store.addLog(task, 'stop', 'a git operation holds the worktree: the run is cut as soon as it ends');
+    gitMutex.runExclusive(task.worktreePath, () => cutRun(task, ctl)).catch(() => {});
+  } else {
+    cutRun(task, ctl);
+  }
+  return { stopping: true };
+}
+
+/** Cuts what a stopped run has going (see `stopTask`). Idempotent. */
+function cutRun(task, ctl) {
+  if (!ctl.active || ctl.cut) return;
+  ctl.cut = true;
+  ctl.abort.abort(new StoppedByUser());
+  if (ctl.plan) {
+    try { stopPlan(ctl.plan.record, ctl.plan.host); } catch (e) { store.addLog(task, 'stop', `⚠️ could not stop the plan: ${e.message}`); }
+  }
+  for (const cut of [...ctl.sessions]) {
+    try { cut(); } catch { /* a session already gone */ }
+  }
+  // Nothing may hang on a question nobody can answer usefully now. A plan
+  // waits as long as it takes, so it is answered here, explicitly; the plan
+  // record is kept and asked again on «Reintentar» (see `fixPhase`).
+  const entry = taskPending.get(ownerKeyOf(task));
+  if (entry?.kind === 'plan') settleTaskPending(task, { action: 'stopped' });
+  else if (entry || task.pending) expireTaskPending(task, 'you stopped the task');
 }
 
 /**
@@ -2913,7 +3032,7 @@ function startSettled(make) {
 }
 
 /** How a run ended, as the phase span says it. */
-const outcomeOf = (e) => (e instanceof QuotaExhausted ? 'parked' : e instanceof PausedForMode ? 'paused' : 'error');
+const outcomeOf = (e) => (e instanceof StoppedByUser ? 'stopped' : e instanceof QuotaExhausted ? 'parked' : e instanceof PausedForMode ? 'paused' : 'error');
 // Steps and waits close the same way the phase around them does.
 metricsHooks.outcomeOfError = outcomeOf;
 
@@ -2939,6 +3058,9 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
   // the PR exists, so a failure opening it looked like a failure of the Browser
   // QA, and Retry paid for the QA again (#1125).
   const enter = (phase) => {
+    // A phase boundary is where a stop that could not cut anything (the run
+    // was between sessions, or inside a git lock) takes effect.
+    throwIfStopped(task);
     task.phase = phase;
     phases.enter(phase);
     store.touch(task);
@@ -3052,6 +3174,8 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     // try, so the failure path is the one it always was; a run that skipped the
     // triage (or has the overlap off) only has that `pre_fix`.
     let deps = earlyInstall && !earlyInstall.error ? earlyInstall.value : null;
+    // A stop that came during the overlapped install ends here, before a new install starts.
+    throwIfStopped(task);
     if (!deps?.ok) {
       if (earlyInstall) store.addLog(task, 'deps', 'the install run in parallel with the triage did not finish cleanly: retried before the fix');
       deps = await steps.prepareDependencies(task, undefined, 'pre_fix');
@@ -3077,10 +3201,12 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     // is the fix's own, so the pre-fix step had nothing to install. For a
     // project with `e2e: null` this is the only install after the fix. A failed
     // install gets ONE repair round (the exception to `dependencyError`).
+    throwIfStopped(task);
     let postDeps = await steps.prepareDependencies(task, undefined, 'post_fix');
     // Only for the blank-repo case (`e2e: null`): the manifest is the fix's own.
     // With an explicit install command the failure is the environment's.
     if (!postDeps.ok && cfgOf(task).e2e == null) {
+      throwIfStopped(task);
       store.addLog(task, 'deps', 'the install failed after the fix: one repair round');
       await steps.fixPhase(
         task,
@@ -3200,11 +3326,13 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
         await span(task, { kind: 'step', name: 'compose_pr_body' }, () => steps.composePrBody(task, issue)).catch((e) => {
           // The quota is the run's business and parks the task on `pr`; anything
           // else is only prose, and prose must never be what stops a PR.
-          if (e instanceof QuotaExhausted) throw e;
+          // A stop is the person's: no PR is opened after it.
+          if (e instanceof QuotaExhausted || e instanceof StoppedByUser) throw e;
           task.prBody = null;
           store.addLog(task, 'pr', `⚠️ could not write the PR body (${reasonOf(e)}); it is opened with the usual body`);
         });
       }
+      throwIfStopped(task);
       await span(task, { kind: 'step', name: 'draft_pr' }, () => steps.draftPrPhase(task, issue));
       store.setState(task, 'pr_draft');
     } catch (e) {
@@ -3240,6 +3368,12 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     if (demo.error instanceof QuotaExhausted) {
       enter('demo');
       throw demo.error;
+    }
+    // Not swallowed either: the run was stopped on the demo, and «Reintentar» does it.
+    // A demo that finished before the stop took effect is kept: the run is over.
+    if (demo.error instanceof StoppedByUser || (demo.error && stopRequested(task))) {
+      task.phase = 'demo';
+      throw demo.error instanceof StoppedByUser ? demo.error : new StoppedByUser();
     }
     if (demo.error) store.addLog(task, 'demo', `⚠️ could not generate the demo steps: ${demo.error.message}`);
   } else {
@@ -3431,7 +3565,7 @@ export async function withInfraRetries(task, stage, what, fn) {
   return withRetries(async () => ({ ok: true, value: await fn() }), {
     max: config.retry?.max ?? 3,
     backoff: retryHooks.backoff,
-    shouldRetry: (failure) => isTransient(failure.error),
+    shouldRetry: (failure) => !stopRequested(task) && isTransient(failure.error),
     onRetry: (n, failure) => {
       retry = n;
       store.addLog(task, stage, `⚠️ ${what} failed (${lastLines(failure.output, 1)}); retry ${n} of ${config.retry?.max ?? 3} after a wait`);
@@ -3654,9 +3788,14 @@ export async function triageVerdictFor(task, triage, { cfg = cfgOf(task), onEven
       canUseTool: taskCanUseTool(task, 'triage'),
       hooks: ghGateHooks(task, 'triage'),
       prompt: TRIAGE_REASK,
-    }).catch((e) => ({ ok: false, error: reasonOf(e), resultText: '' }));
+    }).catch((e) => {
+      if (e instanceof StoppedByUser) throw e;
+      return { ok: false, error: reasonOf(e), resultText: '' };
+    });
     if (again.quota) throw new QuotaExhausted('triage');
   }
+  // A session cut by «Detener» is not an unreadable verdict: no made-up «complex» is stored.
+  throwIfStopped(task);
   const second = again?.ok ? parseTriageResult(triageText(again)) : null;
   if (second) {
     store.addLog(task, 'triage', 'verdict read after the second question');
@@ -4091,6 +4230,25 @@ async function fixPhase(task, issue, extraContext = '', { continuing = false } =
     // that fails, or a restart in the middle of it, leaves them for Retry.
     let feedback = task.planFeedback ?? null;
     let rejectedText = feedback ? task.planRejectedText ?? null : null;
+    // A plan whose wait for your approval was cut by «Detener»: it is asked
+    // again, the same version, and never run without your yes.
+    if (record?.awaitingApproval) {
+      store.addLog(task, 'plan', `plan v${record.version ?? 1} was still waiting for your approval when the run stopped: asking again`);
+      patchPlanBubble(task, record.messageId, { status: 'pending' });
+      const decision = await awaitPlanApproval(task, record);
+      if (decision.action === 'quota') throw new QuotaExhausted('fixing');
+      if (decision.action === 'revise') {
+        feedback = decision.feedback ?? task.planFeedback ?? null;
+        rejectedText = record.text;
+        record = null;
+        task.workPlan = null;
+        if (task.state !== 'fixing') store.setState(task, 'fixing');
+      } else if (decision.action !== 'approve') {
+        throw new Error(`Waiting on plan v${record.version} ended without approving it or asking for changes (${decision.action ?? 'no decision'})`);
+      } else {
+        store.setState(task, 'fixing');
+      }
+    }
     let seed = '';
     if (moved) {
       // `extraContext` already carries what the branch holds when it has commits.
@@ -4285,10 +4443,21 @@ async function fixPhase(task, issue, extraContext = '', { continuing = false } =
 async function runFixPlan(task, issue, record) {
   store.setState(task, 'fixing');
   const host = fixPlanHost(task, record);
-  const plan = ['stopped', 'failed'].includes(record.status)
-    ? await continuePlan(record, host)
-    : await runPlan(record, host);
+  // «Detener» stops the plan through its own host, the way the chat's button does.
+  const ctl = runStops.get(keyOf(task));
+  if (ctl) ctl.plan = { record, host };
+  let plan;
+  try {
+    throwIfStopped(task);
+    plan = ['stopped', 'failed'].includes(record.status)
+      ? await continuePlan(record, host)
+      : await runPlan(record, host);
+  } finally {
+    if (ctl) ctl.plan = null;
+  }
   store.touch(task);
+  // Stopped by the person: the record is `stopped`, and «Reintentar» continues it.
+  throwIfStopped(task);
   if (plan.status !== 'done') {
     // The executor stopped because the account ran out, not because the work
     // failed: the record is `stopped` with every commit it made on disk, and
@@ -4379,38 +4548,102 @@ const NO_ANSWER = Object.freeze({ approve: false, note: null, none: true });
 const withStop = (problem) => `${problem}${/[.!?]$/.test(problem) ? '' : '.'}`;
 
 /**
- * One `propose_change` call: validate, ask the person, apply. Nothing changes
- * without a yes, and the yes is re-checked against the plan as it is by then (a
- * sibling task may have added an id meanwhile, or the plan may have stopped).
+ * The re-plan of one plan task from which the person is asked even with
+ * automatic approval on: two changes to the same task are the plan adjusting
+ * to the environment; a third says the plan itself is in doubt.
+ */
+export const PLAN_CHANGE_ASK_FROM = 3;
+
+/**
+ * Changes the board may approve by itself over the whole plan. Each change may
+ * add tasks, and those start with their parent's count, but without a cap per
+ * plan a run could still keep rewriting itself across many tasks with nobody
+ * asked — the case asking is there to catch.
+ */
+export const PLAN_AUTO_CHANGES_MAX = 4;
+
+/**
+ * What a plan session is told about who approves its `propose_change`: it has
+ * to match what the host does, or the session holds back a change the board
+ * would apply, or tells the person to approve one already applied.
+ */
+export const approvalRuleFor = (autoApprove) => (autoApprove
+  ? `El tablero aprueba solo los primeros cambios (hasta ${PLAN_CHANGE_ASK_FROM - 1} por tarea, ${PLAN_AUTO_CHANGES_MAX} en todo el plan) y los deja anotados para la persona; a partir de ahí decide la persona. La herramienta te dice si se aplicó.`
+  : 'La persona decide; nada cambia sin su sí, y la herramienta te dice si se aplicó.');
+
+/** Whether a task's plan changes are approved by the board (`'auto'`, the default) or always asked (`'ask'`). */
+export const planChangeApprovalOf = (task) => (task?.planChangeApproval === 'ask' ? 'ask' : 'auto');
+
+/**
+ * One `propose_change` call: validate, approve, apply. The proposal is always
+ * validated — an invalid change is refused whoever would have approved it —
+ * and re-checked against the plan as it is when it is applied (a sibling task
+ * may have added an id meanwhile, or the plan may have stopped).
+ *
+ * With `autoApprove` the board says yes by itself to the first
+ * `PLAN_CHANGE_ASK_FROM - 1` changes of each plan task, and asks the person
+ * from then on; the count lives on the record (`replans`), so a restart or a
+ * «Reintentar» keeps it. Without it the person is asked every time. What the
+ * board approved goes to the log and to the plan's bubble, marked as such.
  * `busy()` says whether the slot for a question is taken — a proposal never
  * overwrites another question; `ask(question)` resolves the decision.
  */
-async function proposePlanChange({ task, record, t, args, busy, ask, changedFor, onChange }) {
+async function proposePlanChange({ task, record, t, args, busy, ask, changedFor, onChange, autoApprove = false }) {
   const first = validatePlanChange(record, t.id, args);
   if (!first.ok) return { ok: false, text: `${withStop(first.problem)} Corrígelo y vuelve a proponerlo, o sigue sin cambiar el plan.` };
-  if (busy()) return { ok: false, text: 'Hay otra pregunta pendiente en esta tarea; vuelve a proponerlo en un momento.' };
+  const nth = (record.replans?.[t.id] ?? 0) + 1;
+  const boardSoFar = (record.changes ?? []).filter((c) => c.approvedBy === 'board').length;
+  const byBoard = autoApprove && nth < PLAN_CHANGE_ASK_FROM && boardSoFar < PLAN_AUTO_CHANGES_MAX;
+  if (!byBoard) {
+    if (busy()) return { ok: false, text: 'Hay otra pregunta pendiente en esta tarea; vuelve a proponerlo en un momento.' };
 
-  // Through the same normalization as the board's ask (header length, preview kept apart).
-  const pq = planChangeQuestion(record, first.change);
-  const norm = normalizeQuestions(pq);
-  if (!norm.ok) return { ok: false, text: `No se pudo preguntar a la persona: ${withStop(norm.problem)}` };
-  const decision = await ask({ questions: norm.questions, preview: pq.questions[0].preview });
-  if (decision?.none) return { ok: false, text: 'Nadie respondió a la propuesta; sigue sin cambiar el plan.' };
-  if (!decision?.approve) return { ok: false, text: `La persona no aplicó el cambio${decision?.note ? `: ${decision.note}` : '.'}` };
+    // Through the same normalization as the board's ask (header length, preview kept apart).
+    const pq = planChangeQuestion(record, first.change);
+    const norm = normalizeQuestions(pq);
+    if (!norm.ok) return { ok: false, text: `No se pudo preguntar a la persona: ${withStop(norm.problem)}` };
+    const decision = await ask({ questions: norm.questions, preview: pq.questions[0].preview });
+    if (decision?.none) return { ok: false, text: 'Nadie respondió a la propuesta; sigue sin cambiar el plan.' };
+    if (!decision?.approve) return { ok: false, text: `La persona no aplicó el cambio${decision?.note ? `: ${decision.note}` : '.'}` };
+  }
 
   if (record.status !== 'running') return { ok: false, text: 'El plan ya no está en ejecución; el cambio no se aplicó.' };
   const again = validatePlanChange(record, t.id, args);
   if (!again.ok) return { ok: false, text: withStop(again.problem) };
   const line = applyPlanChange(record, again.change);
-  store.addLog(task, 'plan', line);
+  const entry = record.changes?.at(-1);
+  // A task the change added inherits its parent's count: otherwise each change
+  // could add tasks that start with free approvals of their own.
+  const inherited = Object.fromEntries((entry?.added ?? []).map((id) => [id, nth]));
+  record.replans = { ...(record.replans ?? {}), ...inherited, [t.id]: nth };
+  if (entry) entry.approvedBy = byBoard ? 'board' : 'person';
+  store.addLog(task, 'plan', byBoard
+    ? `${line} (approved by the board: change ${nth} to ${t.id}; from change ${PLAN_CHANGE_ASK_FROM} on you are asked)`
+    : line);
   onChange();
   changedFor.add(t.id);
-  return { ok: true, text: 'Aplicado. El tablero vuelve a ejecutar la comprobación al terminar tu turno.' };
+  return {
+    ok: true,
+    text: byBoard
+      ? 'Aplicado: el tablero lo aprobó solo y queda anotado para la persona. El tablero vuelve a ejecutar la comprobación al terminar tu turno.'
+      : 'Aplicado. El tablero vuelve a ejecutar la comprobación al terminar tu turno.',
+  };
 }
 
+/** The plan's changes as its bubble shows them: what changed, why, and who approved it. */
+const bubbleChangesOf = (record) => (record.changes ?? []).map((c) => ({
+  at: c.at ?? null,
+  taskId: c.taskId,
+  reason: c.reason ?? null,
+  before: c.before ?? null,
+  after: c.after ?? null,
+  added: c.added ?? [],
+  approvedBy: c.approvedBy ?? 'person',
+}));
+
 /** The repair turn's prompt: the failure, the check, and the way out through the plan. */
-function repairPromptFor(task, machine, stage, t) {
+function repairPromptFor(task, machine, stage, t, autoApprove) {
   return renderPrompt('plan-repair', {
+    approvalRule: approvalRuleFor(autoApprove),
     ...promptVarsFor(task, stage),
     taskId: t.id, what: t.what, check: t.check ?? '(sin comprobación)',
     output: lastLines(t.lastFailure?.output, 60),
@@ -4429,19 +4662,25 @@ function fixPlanHost(task, record) {
   const cwd = task.worktreePath;
   const runs = new Map();
   let lastProgress = null;
-  // Tasks whose plan change the person approved since the last repair turn began.
+  let lastChanges = null;
+  // Tasks whose plan change was approved since the last repair turn began.
   const changedFor = new Set();
   const onChange = () => {
-    // The approved plan's bubble follows the run, one line per change.
+    // The approved plan's bubble follows the run, one line per change — and
+    // carries the plan's changes, so one the board approved by itself is seen.
     const progress = planSummaryLine(record);
-    if (record.messageId && progress !== lastProgress) {
+    const changes = record.changes?.length ?? 0;
+    if (record.messageId && (progress !== lastProgress || changes !== lastChanges)) {
       lastProgress = progress;
-      patchPlanBubble(task, record.messageId, { progress });
+      lastChanges = changes;
+      patchPlanBubble(task, record.messageId, { progress, ...(changes ? { changes: bubbleChangesOf(record) } : {}) });
     }
     store.touch(task);
   };
   const propose = (t) => (args) => proposePlanChange({
     task, record, t, args, changedFor, onChange,
+    // Read at each proposal: switching it on the card applies to the run in flight.
+    autoApprove: planChangeApprovalOf(task) === 'auto',
     busy: () => Boolean(task.pending),
     ask: (question) => new Promise((resolve) => parkTaskPending(task, {
       id: `${proposalPrefix(record, t)}${askSuffix()}`, kind: 'question', source: 'board', phase: 'plan',
@@ -4464,6 +4703,7 @@ function fixPlanHost(task, record) {
       const prompt = attempt === 1 || !t.lastFailure
         ? renderPrompt('plan-task', {
           ...promptVarsFor(task, `fix:${t.id}`),
+          approvalRule: approvalRuleFor(planChangeApprovalOf(task) === 'auto'),
           taskId: t.id, what: t.what, files: t.files.map((f) => `\`${f}\``).join(', ') || '(los que haga falta)',
           checkLine: t.check ? `- **Comprobación del tablero**: \`${t.check}\`\n` : '',
           upstream: upstream.length ? `\n\nLo que hicieron las tareas de las que dependes:\n${upstream.map((d) => `- **${d.id}** (${d.filesChanged.map((f) => `${f.path} +${f.added} −${f.removed}`).join(', ') || 'sin diff'}): ${d.summary.slice(0, 1500)}`).join('\n')}\n` : '',
@@ -4510,7 +4750,7 @@ function fixPlanHost(task, record) {
         canUseTool: taskCanUseTool(task, `fix:${t.id}`),
         hooks: ghGateHooks(task, `fix:${t.id}`),
         mcpServers: mcpServers(t),
-        prompt: repairPromptFor(task, machine, `fix:${t.id}`, t),
+        prompt: repairPromptFor(task, machine, `fix:${t.id}`, t, planChangeApprovalOf(task) === 'auto'),
       });
       noteMaxTurns(task, `fix:${t.id}`, result, maxTurnsFor('fix', cfg));
       runs.delete(t.id);
@@ -4520,7 +4760,7 @@ function fixPlanHost(task, record) {
       return { changed: changedFor.has(t.id), quota: Boolean(result?.quota) };
     },
     check: async (t) => {
-      const r = await machine.posixShell(t.check, { cwd, timeoutMs: 20 * 60_000 }).catch((e) => ({ ok: false, stdout: '', stderr: e.message }));
+      const r = await machine.posixShell(t.check, { cwd, timeoutMs: 20 * 60_000, signal: runSignal(task) }).catch((e) => ({ ok: false, stdout: '', stderr: e.message }));
       const output = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.trim();
       store.addLog(task, 'plan', `${t.id}: check \`${t.check}\` ${r.ok ? '✓' : `✗\n${lastLines(output, 8)}`}`);
       return { ok: Boolean(r.ok), output: lastLines(output, 80) };
@@ -4889,6 +5129,8 @@ async function testPhase(task, { machine = machineOf(task) } = {}) {
               cwd: task.worktreePath,
               timeoutMs: (cfg.e2e.prepareTimeoutMinutes ?? 90) * 60 * 1000,
               env,
+              // «Detener» cuts the build and the suite: they are the longest stretch of a run.
+              signal: runSignal(task),
               onLine: (l) => store.addLog(task, 'e2e', l),
             });
             if (!prep.ok) return { ok: false, tail: prep.stderr.slice(-4000) };
@@ -4904,7 +5146,7 @@ async function testPhase(task, { machine = machineOf(task) } = {}) {
           store.addLog(task, 'e2e', `running${full ? '' : ` [${run.name}]`}: ${testCommand} (attempt ${attempt})`);
           const startedRun = Date.now();
           const r = await machine.shell(testCommand, {
-            cwd, timeoutMs, env, onLine: (l) => store.addLog(task, 'e2e', l),
+            cwd, timeoutMs, env, signal: runSignal(task), onLine: (l) => store.addLog(task, 'e2e', l),
           });
           // One line per run with its verdict and time: what a scope costs, and which one stopped the phase.
           store.addLog(task, 'e2e', `[${run.name}] ${r.ok ? 'passed' : 'FAILED'} in ${Math.round((Date.now() - startedRun) / 1000)} s (attempt ${attempt})`);
@@ -4916,6 +5158,8 @@ async function testPhase(task, { machine = machineOf(task) } = {}) {
       }
     }).finally(() => endSpan(task, turnWait, { outcome: 'error' }));
 
+    // A suite cut by «Detener» says nothing about the fix: no repair round.
+    throwIfStopped(task);
     if (testResult.ok) {
       store.addLog(task, 'e2e', 'tests e2e en verde ✅');
       return;
@@ -6119,6 +6363,64 @@ const attachmentsNote = (attachments = []) => (attachments.length
     attachments.map((a) => `- ${a.path}`).join('\n')}`
   : '');
 
+/**
+ * Whether an answer may bring files: the question it answers is still the one
+ * pending (same id) and Claude asked it. The board's own questions decide and
+ * read nothing, and a skip has no answer to carry them. Checked before any
+ * upload, so a slow copy to a runner never goes out for a question already
+ * answered elsewhere; the answer itself checks again after the wait.
+ */
+function answerTakesFiles(task, chatId, body) {
+  if (body?.decision === 'skip') return false;
+  if (chatId != null) {
+    const chat = chatById(task, chatId);
+    if (!chat?.pending || chat.pending.id !== body?.id || chat.pending.kind !== 'question') return false;
+    const entry = liveChats.get(liveKey(ownerKeyOf(task), chat.id))?.pending.get(body.id);
+    return Boolean(entry) && entry.kind === 'question' && entry.source !== 'board';
+  }
+  if (!task.pending || task.pending.id !== body?.id || task.pending.kind !== 'question') return false;
+  const entry = taskPending.get(ownerKeyOf(task));
+  return Boolean(entry) && !entry.decode && entry.source !== 'board';
+}
+
+/**
+ * Files sent with an answer to a question, carried to the machine where the
+ * owner's session reads them (as a turn does with its attachments). Only paths
+ * inside the attachments folder are taken, and only for an answer that may
+ * bring them ({@link answerTakesFiles}); otherwise `[]`, and the answer goes
+ * on (or fails) on its own.
+ *
+ * @param {string} ownerKey a task key or a project-chat holder key.
+ * @param {object} body the answer's body (`id`, `attachments`, `decision`).
+ * @param {string|null} chatId the chat answered, or `null` for the task's own question.
+ * @returns {Promise<{name: string, path: string}[]>}
+ */
+export async function placeAnswerAttachments(ownerKey, body = {}, chatId = null) {
+  const accepted = acceptedAttachments(body?.attachments);
+  const task = accepted.length ? chatOwnerOf(ownerKey) : null;
+  if (!task || !answerTakesFiles(task, chatId, body)) return [];
+  const machine = machineOf(task);
+  return Promise.all(accepted.map(async (a) => ({
+    name: String(a.name ?? ''), path: await machine.putAttachment(ownerDirName(task), a.path, a.name),
+  })));
+}
+
+/**
+ * The answers Claude gets back when files came with them: the note that names
+ * them goes at the end of the last answer (a multi-select's last pick), so the
+ * same «ábrelos con Read» a chat message carries reaches the session.
+ */
+function answersWithNote(questions, answers, placed) {
+  if (!placed.length || !questions.length) return answers;
+  const key = questions[questions.length - 1].question;
+  const note = attachmentsNote(placed);
+  const last = answers[key];
+  return {
+    ...answers,
+    [key]: Array.isArray(last) ? [...last.slice(0, -1), `${last[last.length - 1]}${note}`] : `${last}${note}`,
+  };
+}
+
 /** Tells a user bubble which way it reached the model. */
 function markDelivery(task, chat, messageId, delivery) {
   const message = chat.messages.find((m) => m.id === messageId);
@@ -6393,7 +6695,7 @@ async function findPlan(task, chat, live, input) {
  * (`approve` + `selected` / `revise` + `feedback`). First answer wins; a
  * second one, or one for a question that is gone, is refused with 409.
  */
-export async function answerChatPending(issue, chatId, body = {}) {
+export async function answerChatPending(issue, chatId, body = {}, { placed = [] } = {}) {
   assertNoUpgradeRunning();
   const task = chatOwnerOf(issue);
   const chat = task && chatById(task, chatId);
@@ -6423,12 +6725,15 @@ export async function answerChatPending(issue, chatId, body = {}) {
     }
     const checked = validateAnswers(message.questions, body.answers);
     if (!checked.ok) throw new Error(checked.problem);
+    // Files only reach Claude: the board's own questions decide, they read nothing.
+    const files = entry.source === 'board' ? [] : placed;
+    const patch = { status: 'answered', answers: checked.answers, ...(files.length ? { attachments: files.map((f) => f.name) } : {}) };
     if (entry.source === 'board') {
-      settle({ behavior: 'allow', answers: checked.answers }, { status: 'answered', answers: checked.answers });
+      settle({ behavior: 'allow', answers: checked.answers }, patch);
     } else {
-      settle({ behavior: 'allow', updatedInput: { questions: message.questions, answers: checked.answers } }, { status: 'answered', answers: checked.answers });
+      settle({ behavior: 'allow', updatedInput: { questions: message.questions, answers: answersWithNote(message.questions, checked.answers, files) } }, patch);
     }
-    store.addLog(task, 'chat', `«${chat.title}»: ${describeAnswers(message.questions, checked.answers)}`);
+    store.addLog(task, 'chat', `«${chat.title}»: ${describeAnswers(message.questions, checked.answers)}${files.length ? ` (+${files.length} adjuntos)` : ''}`);
     return { ok: true };
   }
 
@@ -6592,6 +6897,7 @@ function chatPlanHost(task, chat, live) {
       const prompt = attempt === 1 || !t.lastFailure
         ? renderPrompt('plan-task', {
           ...promptVarsFor(task, `plan:${t.id}`),
+          approvalRule: approvalRuleFor(false),
           taskId: t.id, what: t.what, files: t.files.map((f) => `\`${f}\``).join(', ') || '(los que haga falta)',
           checkLine: t.check ? `- **Comprobación del tablero**: \`${t.check}\`\n` : '',
           upstream: upstream.length ? `\n\nLo que hicieron las tareas de las que dependes:\n${upstream.map((d) => `- **${d.id}** (${d.filesChanged.map((f) => `${f.path} +${f.added} −${f.removed}`).join(', ') || 'sin diff'}): ${d.summary.slice(0, 1500)}`).join('\n')}\n` : '',
@@ -6645,7 +6951,7 @@ function chatPlanHost(task, chat, live) {
           if (ev.kind === 'text' && !ev.parentId) emit({ kind: 'text', text: ev.text, parentId: id });
           else if (['tool', 'tool_end', 'progress', 'text'].includes(ev.kind)) emit({ ...ev, parentId: ev.parentId ?? id });
         },
-        prompt: repairPromptFor(task, machine, `plan:${t.id}`, t),
+        prompt: repairPromptFor(task, machine, `plan:${t.id}`, t, false),
       });
       live.planRuns.delete(t.id);
       noteMaxTurns(task, `plan:${t.id}`, result, maxTurnsFor('chatPlan', cfg));
@@ -7157,7 +7463,7 @@ export function taskCanUseTool(task, phase) {
 }
 
 /** A person answering what a task waits on: a question. Plans go through `decideTaskPlan`. */
-export function answerTaskPending(issue, body = {}) {
+export function answerTaskPending(issue, body = {}, { placed = [] } = {}) {
   assertNoUpgradeRunning();
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
@@ -7173,12 +7479,14 @@ export function answerTaskPending(issue, body = {}) {
   }
   const checked = validateAnswers(task.pending.questions, body.answers);
   if (!checked.ok) throw new Error(checked.problem);
-  store.addLog(task, phase, describeAnswers(task.pending.questions, checked.answers));
+  // Files only reach a question Claude asked: the board's own ones decide.
+  const files = entry.decode || entry.source === 'board' ? [] : placed;
+  store.addLog(task, phase, `${describeAnswers(task.pending.questions, checked.answers)}${files.length ? ` (+${files.length} adjuntos)` : ''}`);
   settleTaskPending(task, entry.decode
     ? entry.decode(checked.answers)
     : entry.source === 'board'
     ? readBoardDecision(Object.values(checked.answers)[0])
-    : { behavior: 'allow', updatedInput: { questions: task.pending.questions, answers: checked.answers } });
+    : { behavior: 'allow', updatedInput: { questions: task.pending.questions, answers: answersWithNote(task.pending.questions, checked.answers, files) } });
   return { ok: true };
 }
 
@@ -7218,6 +7526,22 @@ export function setFixGaps(issue, mode) {
   return mode;
 }
 
+/**
+ * Who approves the plan changes a fix plan's sessions propose: `'auto'` (the
+ * board, up to `PLAN_CHANGE_ASK_FROM - 1` per plan task) or `'ask'` (you, each
+ * time). Read at each proposal, so it applies to a run already in flight.
+ */
+export function setPlanChangeApproval(issue, mode) {
+  assertNoUpgradeRunning();
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  if (mode !== 'auto' && mode !== 'ask') throw new Error(`mode must be auto or ask, not ${JSON.stringify(mode)}`);
+  task.planChangeApproval = mode;
+  store.addLog(task, 'plan', `plan changes: ${mode === 'ask' ? 'you are asked every time' : `approved by the board, you are asked from change ${PLAN_CHANGE_ASK_FROM} of the same task on`}`);
+  store.touch(task);
+  return mode;
+}
+
 /** The per-task design mark. Only a person's action writes it; a strict boolean. */
 export function setDesign(issue, on) {
   assertNoUpgradeRunning();
@@ -7230,8 +7554,13 @@ export function setDesign(issue, on) {
   return on;
 }
 
-/** Parks the pipeline on «Plan listo» until someone approves or asks for changes. */
+/**
+ * Parks the pipeline on «Plan listo» until someone approves or asks for changes.
+ * `awaitingApproval` stays on the record until it is approved: a run cut while
+ * waiting («Detener») must ask again on «Reintentar», never run the plan unseen.
+ */
 function awaitPlanApproval(task, record) {
+  record.awaitingApproval = true;
   store.setState(task, 'plan_ready');
   return new Promise((resolve) => parkTaskPending(task, {
     id: record.id, kind: 'plan', source: 'board', phase: 'plan', resolve,
@@ -7304,6 +7633,7 @@ export function decideTaskPlan(issue, body = {}) {
   const selected = Array.isArray(body.selected) && body.selected.length ? body.selected : record.tasks.map((t) => t.id);
   if (!taskPending.has(ownerKeyOf(task)) && !canAutoStart(task)) userRuns.add(ownerKeyOf(task));
   applySelection(record, selected);
+  delete record.awaitingApproval;
   patchPlanBubble(task, record.messageId, { status: 'approved', selected: [...record.selected], decidedAt: new Date().toISOString() });
   store.addLog(task, 'plan', `plan approved: ${record.selected.length} of ${record.tasks.length} tasks`);
   // The approval and the selection are already on the record: out of quota the

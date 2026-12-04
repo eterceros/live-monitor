@@ -56,3 +56,17 @@ test('isTransient reads the English board messages the same way as the Spanish o
 test('lastLines recorta al final y quita las vacías', () => {
   assert.equal(lastLines('a\n\nb\nc\n', 2), 'b\nc');
 });
+
+test('shouldRetry se vuelve a preguntar tras la espera: un «Detener» durante el backoff no lanza otro intento', async () => {
+  let stopped = false;
+  let attempts = 0;
+  const r = await withRetries(async () => { attempts += 1; return { ok: false, failure: { kind: 'error', output: 'x' } }; }, {
+    max: 3,
+    backoff: [10],
+    wait: async () => { stopped = true; },
+    shouldRetry: () => !stopped,
+  });
+  assert.equal(attempts, 1, 'ningún intento tras la espera');
+  assert.equal(r.ok, false);
+  assert.equal(r.attempts, 1);
+});

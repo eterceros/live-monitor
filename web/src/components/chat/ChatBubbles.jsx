@@ -3,6 +3,7 @@ import { api } from '../../api.js';
 import Icon from '../Icon.jsx';
 import Markdown from '../Markdown.jsx';
 import { splitVoice } from '../../voice.js';
+import { splitQuote } from '../../chatQuote.js';
 import { VoiceReplayContext } from '../../voiceReplay.js';
 import Stamp from '../Stamp.jsx';
 import LiveDot from '../ui/LiveDot.jsx';
@@ -27,8 +28,20 @@ const PLAN_STATES = ['pending', 'approved', 'revise', 'expired'];
 const join = (v) => (Array.isArray(v) ? v.join(', ') : v);
 
 /** The «who · time» line over a bubble. */
-function Who({ name, ts }) {
-  return <span className="cb-who">{name}<Stamp ts={ts} className="cb-time" /></span>;
+function Who({ name, ts, children = null }) {
+  return <span className="cb-who">{name}<Stamp ts={ts} className="cb-time" />{children}</span>;
+}
+
+/** Your text, with the quote «Responder» put at its head shown as a quote. */
+function UserText({ text }) {
+  const { quote, rest } = splitQuote(text);
+  if (!quote) return text;
+  return (
+    <>
+      <span className="cb-quote"><span className="cb-quote-who">{quote.head}</span>{quote.text}</span>
+      {rest}
+    </>
+  );
 }
 
 /** The board's card: neutral at rest, amber with a stripe while it waits for you. */
@@ -75,8 +88,41 @@ export function TaskPlanBubble({ message: m, task, onReview }) {
           </div>
         )}
         {m.status === 'approved' && m.progress && <div className="cb-progress">{m.progress}</div>}
+        {m.changes?.length > 0 && <PlanChanges changes={m.changes} />}
         {m.status === 'failed' && m.error && <div className="task-plan-error">{m.error}</div>}
       </BoardCard>
+    </div>
+  );
+}
+
+/**
+ * The changes made to a running plan, one line each: which task, what changed,
+ * why, and who approved it — the board approves the first ones by itself, and
+ * this is where you see that it did.
+ */
+function PlanChanges({ changes }) {
+  const t = useStrings();
+  const b = t.chat.bubbles;
+  const check = (c) => (c ? `\`${c}\`` : b.planNoCheck);
+  return (
+    <div className="task-plan-changes">
+      <div className="task-plan-changes-head">{b.planChanges}</div>
+      <ul>
+        {changes.map((c, i) => {
+          const parts = [];
+          if ((c.before?.check ?? null) !== (c.after?.check ?? null)) {
+            parts.push(fill(b.planCheck, { before: check(c.before?.check ?? null), after: check(c.after?.check ?? null) }));
+          }
+          if (c.added?.length) parts.push(fill(b.planAdded, { ids: c.added.join(', ') }));
+          return (
+            <li key={`${c.at ?? ''}-${i}`} className={`task-plan-change is-${c.approvedBy === 'board' ? 'board' : 'person'}`}>
+              <b>{c.taskId}</b>{parts.length ? ` · ${parts.join(' · ')}` : ''}
+              {c.reason && <span className="task-plan-change-why"> — {c.reason}</span>}
+              <span className="task-plan-change-who"> ({c.approvedBy === 'board' ? b.byBoard : b.byPerson})</span>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
@@ -129,6 +175,9 @@ export function PendingBubble({ message: m, pending, onOpen }) {
             <span><b>{q.header}</b> → {join(m.answers[q.question])}</span>
           </div>
         ))}
+        {isQ && m.status === 'answered' && m.attachments?.length > 0 && (
+          <div className="cb-attached">{m.attachments.map((a) => <span key={a}><Icon name="paperclip" /> {a}</span>)}</div>
+        )}
         {isQ && waiting && !live && !publish && <div className="cb-line cb-line--quiet">{m.questions.map((q) => q.header).join(' · ')}</div>}
         {!isQ && m.progress && <div className="cb-progress">{m.progress}</div>}
         {!isQ && m.status === 'revise' && m.feedback && <div className="cb-line cb-line--quiet">«{m.feedback}»</div>}
@@ -138,15 +187,23 @@ export function PendingBubble({ message: m, pending, onOpen }) {
 }
 
 /** One of your messages or Claude's, with its attachments and delivery note. */
-export function MessageBubble({ m }) {
+export function MessageBubble({ m, onReply = null }) {
   const t = useStrings();
   const replay = useContext(VoiceReplayContext);
   const mine = m.role === 'user';
   // Claude's `<voz>` summaries (see voice.js) come out of the text and are shown apart.
   const voice = m.role === 'assistant' ? splitVoice(m.text) : null;
+  const who = mine ? t.chat.bubbles.you : 'Claude'; // i18n-ok: a product name
+  // What a reply quotes: what is on screen, without the spoken summaries, and without the quote you put at its head.
+  const quoted = voice ? voice.text : splitQuote(m.text).rest;
   return (
     <div className={`cb-msg${mine ? ' cb-msg--user' : ''}`}>
-      <Who name={mine ? t.chat.bubbles.you : 'Claude'} ts={m.ts} />{/* i18n-ok: a product name */}
+      <Who name={who} ts={m.ts}>
+        {onReply && quoted?.trim() && (
+          <button type="button" className="btn btn-xs cb-reply" title={t.chat.bubbles.replyTitle}
+            onClick={() => onReply({ id: m.id, who, ts: m.ts, text: quoted })}><Icon name="reply" /> {t.chat.bubbles.reply}</button>
+        )}
+      </Who>
       {/* Claude writes Markdown, and printed raw it read as stray
           asterisks and backticks. You do not: a `*` you typed stays
           a `*`. So only its messages are rendered. A `boardOnly` one
@@ -171,7 +228,7 @@ export function MessageBubble({ m }) {
             </div>
           );
         })}
-        {voice ? (voice.text ? <Markdown text={voice.text} /> : null) : m.text}
+        {voice ? (voice.text ? <Markdown text={voice.text} /> : null) : <UserText text={m.text} />}
         {m.attachments?.length > 0 && (
           <div className="cb-attached">{m.attachments.map((a) => <span key={a}><Icon name="paperclip" /> {a}</span>)}</div>
         )}

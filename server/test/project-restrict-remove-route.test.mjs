@@ -183,7 +183,10 @@ test('re-import restores the removed project settings; body fields win; restrict
   assert.equal(removed.length, 1);
   assert.equal(removed[0].id, 'docs');
 
-  const again = await call('POST', '/api/projects', { repoPath: docs.toUpperCase().split(path.sep).join('/'), assignee: 'nobody' });
+  // Another spelling of the same checkout: upper case where paths ignore case
+  // (Windows); on Linux an upper-cased path is another folder, so the same path.
+  const spelling = process.platform === 'win32' ? docs.toUpperCase() : docs;
+  const again = await call('POST', '/api/projects', { repoPath: spelling.split(path.sep).join('/'), assignee: 'nobody' });
   assert.equal(again.status, 201, JSON.stringify(again.body));
   assert.equal(again.body.id, 'docs');
   assert.equal(again.body.reviewer, 'some-reviewer');

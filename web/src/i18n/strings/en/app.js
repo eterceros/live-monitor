@@ -116,6 +116,13 @@ export default {
     text: 'The branch\'s last commit is taken as the fix and the run continues from the e2e tests.',
     confirm: 'Continue from tests',
   },
+  stopTask: {
+    title: 'Stop #{issue}?',
+    text: 'What is running in {phase} is cut: the Claude sessions, the tests and the plan. What was done stays on the branch; Retry resumes from that phase. A running app is left alone.',
+    confirm: 'Stop',
+    confirmHint: 'The task stays stopped until you press Retry',
+    keep: 'Let it run',
+  },
   mergeHelp: {
     title: 'Resolve the conflict with the agent',
     text: 'The agent of this task will be asked to merge main and resolve the conflict. It uses one Claude turn.',

@@ -209,14 +209,16 @@
   white-space: nowrap;
 }
 .chat-tab:hover { background: var(--tint-neutral); color: var(--text); }
-/* The selected chat has a background of its own and a mark under it. The bold
-   is paid for in advance by the name's hidden ghost below, and lives on the
-   name only: on this box it would reach `.run-count` (no ghost) and the tab
-   would change width when selected. */
+/* The selected chat is a real tab (design canvas, direction A): an accent
+   tint, a 3px accent bar on top and hairline sides, standing on the strip's
+   line. The bold is paid for in advance by the name's hidden ghost below, and
+   lives on the name only: on this box it would reach `.run-count` (no ghost)
+   and the tab would change width when selected. */
 .chat-tab.is-active {
-  background: var(--tint-neutral-hover);
+  border-radius: 8px 8px 0 0;
+  background: color-mix(in srgb, var(--accent) 12%, var(--col));
   color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--text-2);
+  box-shadow: inset 0 3px 0 var(--accent), inset 1px 0 0 var(--line-strong), inset -1px 0 0 var(--line-strong);
 }
 .chat-tab .chat-tab-label {
   display: inline-flex;
@@ -238,7 +240,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-tab.is-active .chat-tab-name { font-weight: 600; }
+.chat-tab.is-active .chat-tab-name { font-weight: 700; }
 .chat-tab-name::after {
   content: attr(data-label);
   font-weight: 700;
@@ -366,6 +368,19 @@
 }
 
 /* ---- Attachments, dictation, composer -------------------------------------- */
+/* «Responder»: the message being answered, on a card of its own above the box. */
+.cp-quote {
+  flex: none; display: flex; align-items: flex-start; gap: 8px;
+  margin: 8px 12px 0; padding: 7px 6px 7px 11px; border-radius: 8px;
+  background: var(--surface-3); box-shadow: inset 3px 0 0 var(--accent);
+}
+.cp-quote-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cp-quote-who { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-2xs); color: var(--muted); }
+.cp-quote-who svg { width: 12px; height: 12px; }
+.cp-quote-excerpt {
+  font-size: var(--fs-sm); color: var(--text-2);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 .cp-files {
   display: flex;
   flex-wrap: wrap;

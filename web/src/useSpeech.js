@@ -177,7 +177,9 @@ export function useSpeech({ onCommand = null } = {}) {
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; queue.current = []; stopListening(); if (speechSupport()) window.speechSynthesis.cancel(); };
+    // Only our own sentence is cut: the synthesiser is the page's, and another
+    // voice (the chat's, under a dialog that closes) may be speaking.
+    return () => { alive.current = false; queue.current = []; stopListening(); if (playing.current && speechSupport()) window.speechSynthesis.cancel(); };
   }, [stopListening]);
 
   return { speaking, speak, stop };

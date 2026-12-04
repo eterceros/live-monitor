@@ -51,7 +51,7 @@
 }
 .ui-seg-btn.is-active {
   background: var(--seg-active-bg);
-  box-shadow: var(--shadow-1), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--ring-hi);
   color: var(--text);
   font-weight: 600;
   cursor: default;

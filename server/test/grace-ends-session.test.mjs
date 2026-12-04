@@ -24,6 +24,11 @@ beforeEach(() => {
   claudeHooks.graceEndMs = 20;
 });
 after(restore);
+// The product unrefs its timers (the server stays alive through its own
+// handles); a test awaiting one of them would otherwise find the event loop
+// empty and be cancelled, with every test queued behind it.
+const keepAlive = setInterval(() => {}, 60_000);
+after(() => clearInterval(keepAlive));
 
 const T = { timeout: 5000 };
 const tick = () => new Promise((resolve) => { setImmediate(resolve); });

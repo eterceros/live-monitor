@@ -115,7 +115,7 @@ test('el recorte de chats recordados no crece sin límite', () => {
 test('el cableado: altavoz junto al micro, marca de voz al enviar y solo se habla lo que llega ahora', () => {
   const panel = src('components/ChatPanel.jsx');
   assert.match(panel, /<MicButton[\s\S]*?\/>\s*\{voiceSupported && \(/, 'el altavoz va justo después del micrófono');
-  assert.match(panel, /onSend\(chat\.id, body \|\| t\.chat\.panel\.defaultPrompt, uploaded, \{ voice: voiceOn && voiceSupported \}\)/);
+  assert.match(panel, /onSend\(chat\.id, quoting \? withQuote\([^\n]*: said, uploaded, \{ voice: voiceOn && voiceSupported \}\)/);
   // Hablar solo desde el evento de mensajes vivos, nunca al cargar el historial.
   assert.match(panel, /const onChat = [\s\S]*?voiceOnRef\.current && said\?\.role === 'assistant'[\s\S]*?speechRef\.current\.speak\(spoken\)/);
   assert.match(panel, /e\.key === 'Escape'/, 'Esc calla la voz');
@@ -129,13 +129,15 @@ test('el resumen hablado se pinta aparte y sus etiquetas no llegan a la pantalla
   const bubbles = src('components/chat/ChatBubbles.jsx');
   assert.match(bubbles, /splitVoice\(m\.text\)/);
   assert.match(bubbles, /className="cb-voice"/);
-  assert.match(bubbles, /voice \? \(voice\.text \? <Markdown text=\{voice\.text\} \/> : null\) : m\.text/);
+  assert.match(bubbles, /voice \? \(voice\.text \? <Markdown text=\{voice\.text\} \/> : null\) : <UserText text=\{m\.text\} \/>/);
 });
 
 test('los ajustes de voz solo salen si el navegador sabe hablar, sin tocar los controles segmentados', () => {
   const menu = src('components/topbar/SettingsMenu.jsx');
   assert.match(menu, /\{speechSupport\(\) && \(/);
-  assert.equal((menu.match(/<SegmentedControl/g) ?? []).length, 3, 'la velocidad y la voz son desplegables, no un cuarto control segmentado');
+  assert.equal((menu.match(/<SegmentedControl/g) ?? []).length, 4, 'filas del proyecto, tema, expandir tarjetas y git; ninguno de voz');
+  const voiceBlock = menu.slice(menu.indexOf('{speechSupport() && ('));
+  assert.doesNotMatch(voiceBlock.slice(0, voiceBlock.indexOf('\n            )}')), /<SegmentedControl/, 'la velocidad y la voz son desplegables, no controles segmentados');
   assert.match(menu, /writeVoiceDefault\(!voice\.isDefault\)/);
   assert.match(menu, /writeVoiceListen\(!voice\.listen\)/);
 });

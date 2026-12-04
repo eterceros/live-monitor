@@ -1,7 +1,7 @@
 // The Artifact gate as the board wires it: a PreToolUse hook inside
 // `ghGateHooks` (a `canUseTool` rule never runs under bypass), the
 // confirmation parked on the chat or the task, and plan mode.
-import { test, before } from 'node:test';
+import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { tempDir } from './teardown.mjs';
 
@@ -16,6 +16,12 @@ before(async () => {
   ({ store } = await import('../src/store.js'));
   ({ config } = await import('../src/config.js'));
 });
+
+// The product unrefs its timers (the server stays alive through its own
+// handles); a test awaiting one of them would otherwise find the event loop
+// empty and be cancelled, with every test queued behind it.
+const keepAlive = setInterval(() => {}, 60_000);
+after(() => clearInterval(keepAlive));
 
 let n = 9500;
 function freshTask(fields = {}) {

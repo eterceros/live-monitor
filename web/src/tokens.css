@@ -1,20 +1,28 @@
 /*
  * Design tokens: the only source of CSS variables (type, radius,
- * shadow, tones, surfaces, charts, control heights). Dark theme only: there is
- * no theme switch. Imported before styles.css.
+ * shadow, tones, surfaces, charts, control heights). Imported before styles.css.
  *
- * Palette of direction "C refinada" (Panel de operaciones oscuro):
- *  - Cyan (`--accent`, alias `--live`) marks only what is running right now and
- *    the keyboard focus ring. Nothing at rest is cyan.
+ * Two themes. `:root` is the dark one (the default) and holds every token;
+ * `:root[data-theme="light"]` redefines only the colours (surfaces, ink,
+ * lines, tones, tints, shadows, charts). theme.js sets `data-theme` on <html>
+ * from the choice stored in this browser (Oscuro / Claro / Sistema, where
+ * Sistema follows prefers-color-scheme live). Sizes, type and radii are shared.
+ *
+ * Palette of direction "C refinada" (Panel de operaciones):
+ *  - Cyan (`--accent`, alias `--live`) marks what is running right now, the
+ *    keyboard focus ring and, as the one exception, your own messages in the
+ *    chat (their bubble is tinted cyan). Nothing else at rest is cyan.
  *  - Amber means "needs you" (answer, approve, decide), green "ready / OK",
  *    red "error". Every tone ships with an icon; colour never travels alone.
+ *    On white the tones are darker so text in them keeps AA (>= 4.5:1).
  *  - Depth comes from surface steps, not outlines: --bg < --col < --card <
  *    --surface-3 < --surface-4. `--card-border` is a quiet hairline; inputs
  *    and other controls use `--line-strong` (>= 3:1 against their surface).
  *
  * The first block is the :root of ui-shots/directions/C-panel-operaciones/
- * tokens-C.css (dark part only); the second adds the tokens the artboards
- * need on top. Tests read these names literally (server/test/web-tokens.test.mjs).
+ * tokens-C.css (dark part); the second adds the tokens the artboards need on
+ * top. The light block comes from the approved light design canvas.
+ * Tests read these names literally (server/test/web-tokens.test.mjs).
  */
 :root {
   color-scheme: dark;
@@ -115,6 +123,15 @@
 
   /* charts: categorical series (validated), de-emphasis, chrome */
   --series-1: #00a5b9;        /* phases */
+  /* machines: one vivid colour each (machineColor.js), apart from the state
+     colours — no cyan, amber, green or red. */
+  --machine-1: #f472b6;       /* pink */
+  --machine-2: #a3e635;       /* lime */
+  --machine-3: #fb923c;       /* orange */
+  --machine-4: #60a5fa;       /* blue */
+  --machine-5: #c084fc;       /* purple */
+  --machine-6: #facc15;       /* yellow */
+  --machine-7: #2dd4bf;       /* teal */
   --series-muted: #737b86;    /* waits: dead time, de-emphasised */
   --chart-axis: rgba(255, 255, 255, 0.16);
 
@@ -172,9 +189,125 @@
   /* segmented control: active segment (the menu redefines it) */
   --seg-active-bg: var(--surface-4);
 
+  /* ---- one-off colours that used to be written in place ---- */
+  --shadow-press: inset 0 1px 2px rgba(0, 0, 0, 0.35);  /* a button held down */
+  --shadow-side-color: rgba(0, 0, 0, 0.45);             /* side panel / viewer file list */
+  --ring-hi: rgba(255, 255, 255, 0.08);                 /* inner ring of the active segment */
+  --backdrop: rgba(8, 11, 16, 0.62);                    /* modal and viewer backdrops */
+  --hover-strong: #232b39;                              /* quota meter hover */
+  --viewer-head-bg: #131822;
+  --viewer-btn-hover: #2c3748;
+  --on-solid-soft: rgba(255, 255, 255, 0.92);           /* secondary text on a solid primary */
+
   /* layout */
   --col-w: 320px;                                       /* a board column */
   --card-w: 304px;                                      /* a card inside it */
+}
+
+/* ================= light theme =================
+   Only colours change. Every colour token of :root is redefined here, so a
+   surface never shows a dark value on white (web-tokens.test.mjs checks it). */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* surfaces */
+  --bg: #eef1f4;
+  --col: #ffffff;
+  --card: #f6f8fa;
+  --card-border: #dde2e8;
+  --surface-3: #eceff3;
+  --surface-4: #e2e7ec;
+  --edge-hi: inset 0 0 0 1px rgba(15, 20, 28, 0.06);
+  --scrim: rgba(15, 20, 28, 0.38);
+  --backdrop: rgba(15, 20, 28, 0.42);
+
+  /* ink */
+  --text: #11151c;
+  --text-2: #3b424b;
+  --muted: #5d646e;
+  --faint: #a3a9b1;
+  --line: rgba(15, 20, 28, 0.1);
+  --line-strong: #7d848e;
+
+  /* tones: darker, for AA text on white */
+  --accent: #00809a;
+  --green: #1d7f45;
+  --red: #c42f2f;
+  --amber: #9a6200;
+  --violet: #6a58d6;
+  --project: #9a2ca8;
+  --project-soft: #f6e6f8;
+  --project-border: #d6a2de;
+  --project-card: #f2eef9;
+  --live-bg: #e7f4f6;
+
+  /* elevation */
+  --shadow-1: 0 1px 2px rgba(15, 20, 28, 0.08);
+  --shadow-2: 0 4px 14px rgba(15, 20, 28, 0.1);
+  --shadow-3: 0 14px 36px rgba(15, 20, 28, 0.14);
+  --shadow-pop: 0 10px 28px rgba(15, 20, 28, 0.16), 0 0 0 1px rgba(15, 20, 28, 0.08);
+  --shadow-modal: 0 28px 80px rgba(15, 20, 28, 0.22), 0 0 0 1px rgba(15, 20, 28, 0.08);
+  --shadow-press: inset 0 1px 2px rgba(15, 20, 28, 0.18);
+  --shadow-side-color: rgba(15, 20, 28, 0.14);
+  --ring-hi: rgba(15, 20, 28, 0.08);
+
+  /* semantic tones */
+  --ok-border: #9fd3b2;
+  --warn-bg: #fcf1db;
+  --warn-border: #e2bd6c;
+  --danger-bg: #fce8e7;
+  --danger-border: #e8a5a1;
+  --info-bg: #e1f3f6;
+  --info-border: #8ccfdb;
+  --info-fg: #005b6d;
+
+  /* solid primary: white text keeps AA */
+  --btn-primary-bg: #007994;
+  --btn-primary-bg-hover: #006a82;
+
+  /* tints */
+  --tint-live: rgba(0, 128, 154, 0.1);
+  --tint-warn: rgba(154, 98, 0, 0.12);
+  --tint-danger: rgba(196, 47, 47, 0.1);
+  --tint-neutral: rgba(15, 20, 28, 0.05);
+  --tint-neutral-hover: rgba(15, 20, 28, 0.08);
+  --tint-ok: rgba(29, 127, 69, 0.12);
+  --tint-violet: rgba(106, 88, 214, 0.12);
+  --tint-project: rgba(154, 44, 168, 0.12);
+
+  /* outlines */
+  --ring-warn: rgba(154, 98, 0, 0.45);
+  --ring-warn-strong: rgba(154, 98, 0, 0.6);
+  --warn-ring: rgba(154, 98, 0, 0.3);
+  --ring-danger: rgba(196, 47, 47, 0.35);
+
+  /* solid fills and the text on them */
+  --on-amber: #ffffff;                 /* #9a6200 is dark: white text, 4.9:1 */
+  --danger-solid: #c42f2f;
+  --amber-soft-fg: #7a4d00;
+  --on-solid-soft: rgba(255, 255, 255, 0.92);
+
+  /* charts */
+  --series-1: #008ea1;
+  --machine-1: #c0267a;
+  --machine-2: #4d7c0f;
+  --machine-3: #c2410c;
+  --machine-4: #1d5fd6;
+  --machine-5: #8b3fd1;
+  --machine-6: #a16207;
+  --machine-7: #0f766e;
+  --series-muted: #9aa1aa;
+  --chart-axis: rgba(15, 20, 28, 0.18);
+  --done-cell: rgba(17, 21, 28, 0.42);
+  --idle-seg: rgba(17, 21, 28, 0.2);
+
+  /* the pulsing dot */
+  --glow-dot: 0 0 0 3px rgba(0, 128, 154, 0.16), 0 0 6px rgba(0, 128, 154, 0.55);
+
+  /* one-off places */
+  --hover-strong: #e2e7ec;
+  --viewer-head-bg: #f6f8fa;
+  --viewer-btn-hover: #e2e7ec;
 }
 
 /* Form controls take the page font instead of the browser's own. Rules that

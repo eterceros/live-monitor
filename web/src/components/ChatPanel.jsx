@@ -5,7 +5,7 @@ import {
   thinkingModeOf, thinkingModesOfModel, thinkingOptions,
 } from '../modelRules.js';
 import { sameTask } from '../taskKey.js';
-import { latestPhaseModel, modelEffortLabel, meta } from '../status.js';
+import { latestPhaseModel, modelEffortLabel, taskMeta } from '../status.js';
 import { useDictation, dictationSupport, useStopDictationOnEscape } from '../useDictation.js';
 import { useSpeech, speechSupport, primeSpeech } from '../useSpeech.js';
 import { useHandsFree } from '../useHandsFree.js';
@@ -13,6 +13,8 @@ import { VoiceReplayContext, lastSpokenReply } from '../voiceReplay.js';
 import { detailCommand, splitVoice } from '../voice.js';
 import { onVoicePrefsChange, readVoiceHandsFree, readVoiceOn, writeVoiceOn } from '../voicePrefs.js';
 import { useComposerHeight } from '../useComposerHeight.js';
+import { useAttachments } from '../useAttachments.js';
+import { withQuote, timeOf, excerptOf } from '../chatQuote.js';
 import Icon from './Icon.jsx';
 import Pill from './ui/Pill.jsx';
 import Chip from './ui/Chip.jsx';
@@ -26,6 +28,7 @@ import BackgroundStrip, { runCount } from './BackgroundStrip.jsx';
 import PlanReview from './PlanReview.jsx';
 import LoginCard from './LoginCard.jsx';
 import { useDialog } from '../useDialog.jsx';
+import StopButton from './card/StopButton.jsx';
 import { ago, dayDividers } from '../time.js';
 import { readDrafts, saveDraft } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
@@ -37,7 +40,6 @@ import { ChatPathsContext } from '../viewer/context.js';
 import { collectPaths, fallbackFor, signatureOf } from '../viewer/chatPaths.js';
 import './planBubble.css';
 
-const MAX_MB = 20;
 // How long the typing has to stop before the draft is mirrored to the
 // browser. Dictation calls `setText` on every interim result, and each write
 // is a parse, a sort and a stringify of every draft there is.
@@ -84,6 +86,7 @@ export default function ChatPanel({
   onReviewTaskPlan = null,   // opens the task's own plan dialog, from the board's plan bubble
   onRenewLogin = null,       // opens the renew-login dialog for a machine, from the auth card
   onAuthorise = null,        // (project, machine, then): opens the machines table, and runs `then` once the machine is allowed
+  onStopTask = null,         // «Detener» the task's pipeline run (asks first); never for a project chat
   models = { list: [], fallback: 'opus' },
   tabs = null,   // the strip of task tabs, drawn above everything else
 }) {
@@ -287,7 +290,9 @@ export default function ChatPanel({
     window.addEventListener('pagehide', flushDraft);
     return () => window.removeEventListener('pagehide', flushDraft);
   }, []);
-  const [files, setFiles] = useState([]);      // { name, size, dataBase64 }
+  // { name, size, dataBase64 }: picked, pasted or dropped, sent with the next message.
+  const attachments = useAttachments({ onProblem: (text) => say(text) });
+  const { files, setFiles, addFiles } = attachments;
   // «Borrado · Deshacer»: what the ✕ emptied, kept for a few seconds so a click
   // by mistake does not cost a long dictation.
   const [cleared, setCleared] = useState(null);   // { text, files }
@@ -314,8 +319,13 @@ export default function ChatPanel({
   useEffect(() => { if (cleared && text) dropUndo(); }, [text]);
   useEffect(() => () => clearTimeout(clearTimer.current), []);
   useEffect(() => { dropUndo(); }, [chat?.id]);
+  // «Responder»: the message the next one answers, `{ id, who, ts, text }`, shown above the box.
+  const [quote, setQuote] = useState(null);
+  useEffect(() => { setQuote(null); }, [chat?.id]);
   const [sending, setSending] = useState(false);
   const [dropping, setDropping] = useState(false);
+  // Questions that arrived while this chat was open, by message id: only those are read aloud.
+  const heardLive = useRef(new Set());
   const scrollRef = useRef(null);
   const fileInput = useRef(null);
   const dictation = useDictation({ onText: setText });
@@ -427,6 +437,8 @@ export default function ChatPanel({
       setMessages((prev) => [...prev, ev.detail.message]);
       // Only a message that arrives now is read: loading a chat never speaks its history.
       const said = ev.detail.message;
+      // A question that arrives now (not one found on loading) is read as its dialog opens.
+      if (said?.role === 'question') heardLive.current.add(said.id);
       if (voiceOnRef.current && said?.role === 'assistant') {
         noteReplyRef.current();
         const { spoken } = splitVoice(said.text);
@@ -481,30 +493,13 @@ export default function ChatPanel({
   // message that opened a day, and a cached divider would stay behind it.
   const dividers = dayDividers(messages);
 
-  const addFiles = async (list) => {
-    for (const file of list) {
-      if (file.size > MAX_MB * 1024 * 1024) {
-        say(fill(t.chat.panel.tooBig, { name: file.name, mb: MAX_MB }));
-        continue;
-      }
-      const dataBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      // A pasted screenshot arrives as "image.png"; timestamp it so several in
-      // one conversation stay tellable apart.
-      const name = file.name && file.name !== 'image.png'
-        ? file.name
-        : fill(t.chat.panel.screenshotName, { time: new Date().toTimeString().slice(0, 8).replaceAll(':', '') });
-      setFiles((prev) => [...prev, { name, size: file.size, dataBase64 }]);
-    }
-  };
-
   const send = async () => {
     const body = text.trim();
     if ((!body && !files.length) || !ready || sending || !chat) return;
+    // Sent by hand, the microphone is done: a recogniser still listening would
+    // write the sent text back into the box with its next result. (The
+    // hands-free loop only sends once its dictation has ended.)
+    dictation.abort();
     // Sent from a tap or a key: the moment a phone lets the page speak (see primeSpeech).
     if (voiceOn && voiceSupported) primeSpeech();
     // `/clear` is not a message: it asks, and the server empties the chat.
@@ -522,11 +517,12 @@ export default function ChatPanel({
     }
     setSending(true);
     try {
-      const uploaded = [];
-      for (const f of files) {
-        uploaded.push(await api.uploadAttachment(task, { name: f.name, dataBase64: f.dataBase64 }));
-      }
-      onSend(chat.id, body || t.chat.panel.defaultPrompt, uploaded, { voice: voiceOn && voiceSupported });
+      const uploaded = await attachments.upload(task);
+      // A command (`/…`) goes as typed: a quote before it would stop it being one. The quote then waits for the next message.
+      const said = body || t.chat.panel.defaultPrompt;
+      const quoting = quote && !said.startsWith('/');
+      onSend(chat.id, quoting ? withQuote({ who: quote.who, time: timeOf(quote.ts), text: quote.text }, said) : said, uploaded, { voice: voiceOn && voiceSupported });
+      if (quoting) setQuote(null);
       setText('');
       setFiles([]);
     } catch (e) {
@@ -537,7 +533,7 @@ export default function ChatPanel({
   };
 
   // What the header says besides the number and the branch.
-  const stateMeta = isProject ? null : meta(task.state);
+  const stateMeta = isProject ? null : taskMeta(task);
   const planCount = (() => {
     if (isProject) return null;
     if (chat?.plan) return { done: chat.plan.done, total: chat.plan.total, scope: 'chat' };
@@ -577,7 +573,18 @@ export default function ChatPanel({
     speech.speak(blocks);
   };
   const stopSpeaking = () => { handsFree.end(); speech.stop(); };
-  const replayValue = { supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking };
+  // What the question dialog says by itself as it opens: queued after whatever
+  // the chat is saying (the reply that asked comes first), and nothing is cut —
+  // not the hands-free loop, not a dictation (then it says nothing at all).
+  const announce = (id, blocks) => {
+    if (dictation.listening) return;
+    setReplayId(id);
+    speech.speak(blocks);
+  };
+  const replayValue = {
+    supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking,
+    announce, quiet: speech.stop,
+  };
   const lastSpoken = voiceSupported ? lastSpokenReply(messages, splitVoice) : null;
   // A disabled button says why, as the artboard's «Escribe algo para enviar».
   const sendTitle = canSend ? undefined : !ready ? t.chat.panel.sendNoWorktree : t.chat.panel.sendEmpty;
@@ -589,9 +596,12 @@ export default function ChatPanel({
     <VoiceReplayContext.Provider value={replayValue}>
     <section
       className={`subpanel subpanel-chat ${dropping ? 'dropping' : ''}`}
-      onDragOver={(e) => { e.preventDefault(); if (canAttach) setDropping(true); }}
+      onDragOver={(e) => { if (!e.currentTarget.contains(e.target)) return; e.preventDefault(); if (canAttach) setDropping(true); }}
       onDragLeave={() => setDropping(false)}
       onDrop={(e) => {
+        // A dialog is a portal: React bubbles its drops up here, but a file
+        // dropped on a question goes with the answer, not with the next message.
+        if (!e.currentTarget.contains(e.target)) return;
         e.preventDefault();
         setDropping(false);
         if (canAttach && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]);
@@ -657,9 +667,12 @@ export default function ChatPanel({
               </Pill>
             )
             : (
-              <Pill tone={PILL_TONE[stateMeta.tone] ?? 'neutral'} live={stateMeta.tone === 'busy'} icon={stateMeta.icon} title={stateMeta.hint || undefined}>
-                {stateMeta.label}
-              </Pill>
+              <>
+                <Pill tone={PILL_TONE[stateMeta.tone] ?? 'neutral'} live={stateMeta.tone === 'busy'} icon={stateMeta.icon} title={stateMeta.hint || undefined}>
+                  {stateMeta.label}
+                </Pill>
+                <StopButton task={task} busy={stateMeta.tone === 'busy'} onStopTask={onStopTask} className="cp-stop" />
+              </>
             )}
           {planCount && (
             <span className="cp-meta-text" title={fill(planCount.scope === 'chat' ? t.chat.panel.planOfChat : t.chat.panel.planOfTask, planCount)}>
@@ -887,7 +900,7 @@ export default function ChatPanel({
             ? <LoginCard key={m.id ?? i} machine={m.machine ?? task.machine} onRenew={onRenewLogin} />
           : m.role === 'question' || m.role === 'plan'
             ? <PendingBubble key={m.id ?? i} message={m} pending={pending} onOpen={() => setDismissedId(null)} />
-            : <MessageBubble key={m.id ?? i} m={m} />),
+            : <MessageBubble key={m.id ?? i} m={m} onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null} />),
         ])}
         {chat?.busy && <ThinkingBubble task={task} chat={chat} pending={pending} onAnswer={() => setDismissedId(null)} />}
         {chat?.blocked && !chat.busy && (
@@ -909,7 +922,9 @@ export default function ChatPanel({
           who={`${ownerLabel} · ${chat.title}`}
           preview={pendingMessage.preview ?? null}
           submitting={answering}
-          onSubmit={(answers) => answer({ answers })}
+          attachOwner={task}
+          autoRead={voiceOn && voiceSupported && heardLive.current.has(pendingMessage.id)}
+          onSubmit={(answers, attached) => answer({ answers, ...(attached?.length ? { attachments: attached } : {}) })}
           onSkip={() => answer({ decision: 'skip' })}
           onDismiss={() => setDismissedId(pending.id)}
         />
@@ -936,12 +951,23 @@ export default function ChatPanel({
         />
       )}
 
+      {quote && (
+        <div className="cp-quote" role="note">
+          <span className="cp-quote-text">
+            <span className="cp-quote-who"><Icon name="reply" /> {fill(t.chat.panel.replyingTo, { who: quote.who })}{timeOf(quote.ts) ? ` · ${timeOf(quote.ts)}` : ''}</span>
+            <span className="cp-quote-excerpt">{excerptOf(quote.text)}</span>
+          </span>
+          <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeQuote} title={t.chat.panel.removeQuote}
+            onClick={() => setQuote(null)}><Icon name="x" /></button>
+        </div>
+      )}
+
       {files.length > 0 && (
         <div className="cp-files">
           {files.map((f, i) => (
             <span className="cp-file" key={i}>
               <Icon name="paperclip" /> <span className="cp-file-name">{f.name}</span> <em>{Math.round(f.size / 1024)} KB</em>
-              <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeFile} title={t.chat.panel.removeFile} onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))}><Icon name="x" /></button>
+              <button type="button" className="btn btn-close btn-xs" aria-label={t.chat.panel.removeFile} title={t.chat.panel.removeFile} onClick={() => attachments.remove(i)}><Icon name="x" /></button>
             </span>
           ))}
         </div>
@@ -1004,19 +1030,7 @@ export default function ChatPanel({
                         ? t.chat.panel.placeholderPlanMode
                         : promptHint}
             onChange={(e) => setText(e.target.value)}
-            onPaste={(e) => {
-              // A screenshot on the clipboard often shows up only in `items`,
-              // with `files` empty — reading just one of the two silently lost
-              // the image and pasted nothing.
-              const fromFiles = [...(e.clipboardData.files ?? [])];
-              const fromItems = [...(e.clipboardData.items ?? [])]
-                .filter((i) => i.kind === 'file')
-                .map((i) => i.getAsFile())
-                .filter(Boolean);
-              const seen = new Set(fromFiles.map((f) => `${f.name}:${f.size}`));
-              const pasted = [...fromFiles, ...fromItems.filter((f) => !seen.has(`${f.name}:${f.size}`))];
-              if (pasted.length) { e.preventDefault(); addFiles(pasted); }
-            }}
+            onPaste={attachments.onPaste}
             onKeyDown={(e) => {
               // Typing over a dictation: the microphone steps aside (nothing else is
               // written), or its next result would put its words over what was typed.

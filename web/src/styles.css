@@ -37,7 +37,7 @@ body {
   width: var(--side-width);
   background: var(--col);
   border-left: 1px solid var(--card-border);
-  box-shadow: -12px 0 30px rgba(0, 0, 0, 0.45);
+  box-shadow: -12px 0 30px var(--shadow-side-color);
   display: flex; flex-direction: column;
   z-index: 10;
 }
@@ -492,7 +492,7 @@ mark.hit { background: rgba(79, 142, 247, 0.3); color: inherit; border-radius: 2
    completed rail's popup (30). */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 40;
-  background: rgba(8, 11, 16, 0.62);
+  background: var(--backdrop);
   display: flex; align-items: center; justify-content: center; padding: 20px;
   max-height: 100vh; max-height: 100dvh;
 }
@@ -571,6 +571,17 @@ mark.hit { background: rgba(79, 142, 247, 0.3); color: inherit; border-radius: 2
 .q-tab.is-answered .q-dot { background: var(--accent); }
 .q-count { margin-left: auto; font-size: var(--fs-xs); color: var(--muted); }
 .q-question { margin: 0 0 10px; font-size: var(--fs-base); font-weight: 600; }
+/* The question and its «listen» button; the button keeps its size, the text wraps. */
+.q-question-row { display: flex; align-items: flex-start; gap: 6px; }
+.q-question-row .q-question { flex: 1; min-width: 0; }
+.q-listen { flex: none; }
+.q-listen.is-on { color: var(--accent); }
+/* An option's «listen» sits on the card's corner, outside the card's <button>
+   (a button inside a button is not valid HTML); the card leaves room for it. */
+.option-wrap { position: relative; }
+.option-wrap .option-card { padding-right: 40px; }
+.option-listen { position: absolute; top: 5px; right: 5px; }
+.q-files { padding: 10px 0 0; }
 .q-hint { margin: -6px 0 8px; font-size: var(--fs-sm); color: var(--muted); }
 .q-body { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .q-body.with-preview { grid-template-columns: minmax(0, 3fr) minmax(200px, 2fr); }

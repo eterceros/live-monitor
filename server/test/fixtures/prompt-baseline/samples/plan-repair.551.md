@@ -14,7 +14,7 @@ Tus archivos: <<files>>
 Analiza de quién es el fallo:
 
 - **Del código**: corrígelo ahora, en tus archivos, y verifica lo tuyo. El tablero vuelve a ejecutar la comprobación al terminar este turno.
-- **Del plan**: la línea de comprobación no sirve en este entorno (bash, raíz del worktree), o falta un trabajo que no es tuyo. Entonces llama a `mcp__plan__propose_change` con el motivo y, según el caso, la `check` nueva de esta tarea o `newTasks` que dependan de ella. La persona decide; nada cambia sin su sí, y la herramienta te dice si se aplicó.
+- **Del plan**: la línea de comprobación no sirve en este entorno (bash, raíz del worktree), o falta un trabajo que no es tuyo. Entonces llama a `mcp__plan__propose_change` con el motivo y, según el caso, la `check` nueva de esta tarea o `newTasks` que dependan de ella. <<approvalRule>>
 
 No pidas a la persona que edite nada a mano, y no escribas prompts para otras sesiones.
 

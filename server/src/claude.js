@@ -18,6 +18,7 @@ import { SUBAGENT_TOOLS } from './subagentgate.js';
 import { createSealNet, REPORT_SETTLE_MS } from './sealnet.js';
 import { boardPluginPath } from './boardplugin.js';
 import { ghEnvAt } from './gh-account.js';
+import { currentRunControl, registerSession, StoppedByUser } from './stop.js';
 
 // The cost a session had reached at its last result, by session id. The SDK's
 // `total_cost_usd` is cumulative and continues from the transcript on resume,
@@ -808,6 +809,12 @@ export async function runClaude({
   boardPlugins,
   metrics, design,
 }) {
+  // The pipeline run this session belongs to, if any («Detener»). A run the
+  // person stopped opens nothing more — also while the cut itself waits (on
+  // the git lock, say): that is what keeps a retry loop or a repair round from
+  // starting a session after the stop.
+  const stopCtl = currentRunControl(metrics?.task ?? null);
+  if (stopCtl?.cut || stopCtl?.stopped) throw new StoppedByUser();
   const startedMs = Date.now();
   // The phase open when the session starts, not when it ends: a session can
   // outlive its phase's span, and the share per phase is read from this.
@@ -925,6 +932,24 @@ export async function runClaude({
     }, claudeHooks.graceEndMs);
     endTimer.unref?.();
   };
+  // «Detener»: the same ending as the grace cap — interrupt, then kill the
+  // CLI's tree by pid, then close — and the frames that follow are not read:
+  // the CLI's reaction to the interrupt is not an answer.
+  let userStopped = false;
+  const cutByUser = () => {
+    if (userStopped || loopDone) return;
+    userStopped = true;
+    graceFired = true;
+    stopSettle();
+    stopGrace();
+    onEvent?.({ kind: 'warn', warning: 'stopped by the user: the session is interrupted' });
+    endSession();
+  };
+  let unregisterStop = () => {};
+  const stoppedEnd = () => {
+    finish({ ok: false, quota: false, sessionId: ctx.sessionId, resultText: '', toolCounts: ctx.toolCounts, error: 'stopped by the user' }, 'stopped');
+    return new StoppedByUser();
+  };
   const forcedEnd = () => {
     const base = { quota: Boolean(ctx.quota), sessionId: ctx.sessionId, toolCounts: ctx.toolCounts };
     if (sealed && ctx.ok) return finish({ ok: true, ...base, resultText: ctx.resultText });
@@ -977,6 +1002,7 @@ export async function runClaude({
 
   try {
     session = claudeHooks.query({ prompt: turn.prompt, options });
+    unregisterStop = registerSession(stopCtl, cutByUser);
     // Hand the handle back so a long turn can be interrupted from the UI.
     onQuery?.(session);
     // The iterator raced against `abandon`: if the SDK never ends it, the loop
@@ -1035,6 +1061,8 @@ export async function runClaude({
       closeIfDone();
     }
   } catch (e) {
+    // Cut by the person: whatever the SDK says about it, the run stops here.
+    if (userStopped) throw stoppedEnd();
     // Killed by us at the grace cap: the exit error is expected, not news.
     if (forced) return forcedEnd();
     // The CLI can exit non-zero *after* delivering a successful result — the
@@ -1059,8 +1087,10 @@ export async function runClaude({
     stopGrace();
     if (endTimer) clearTimeout(endTimer);
     turn.release();
+    unregisterStop();
   }
 
+  if (userStopped) throw stoppedEnd();
   if (forced) return forcedEnd();
   return finish({ ok: ctx.ok, quota: Boolean(ctx.quota), sessionId: ctx.sessionId, resultText: ctx.resultText, toolCounts: ctx.toolCounts });
 }

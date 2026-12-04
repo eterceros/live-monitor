@@ -30,7 +30,8 @@ function TriRow({ task, settingKey, icon, name, onSet, onOpenSettings }) {
 export default function SettingsGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
   const { mode } = m;
-  const { onSetMode, onSetBrowserQa, onSetDemo, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onOpenSettings } = h;
+  const { onSetMode, onSetBrowserQa, onSetDemo, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onSetPlanChangeApproval, onOpenSettings } = h;
+  const askPlanChanges = task.planChangeApproval === 'ask';
   return (
     <CardSection title={t.card.settings.title}>
       <div className="tcs-rows">
@@ -42,6 +43,15 @@ export default function SettingsGroup({ task, m, h, compact = false, variant = '
           onOpenSettings={onOpenSettings} onSet={(v) => onSetBrowserQa(task.issue, v)} />
         <TriRow task={task} settingKey="approvePlan" icon="note" name="Plan"
           onSet={(v) => onSetApprovePlan(task.issue, v)} />
+        {/* Off (the default): the board approves the valid changes a plan's
+            sessions propose and asks from the third on the same plan task. On: always asks. */}
+        {onSetPlanChangeApproval && (
+          <SettingRow icon="clipboard" name={t.card.settings.planChanges} effective={askPlanChanges}
+            title={askPlanChanges ? t.card.settings.planChangesAsk : t.card.settings.planChangesAuto}>
+            <StateButton on={askPlanChanges} name={t.card.settings.planChanges}
+              onToggle={() => onSetPlanChangeApproval(task.issue, askPlanChanges ? 'auto' : 'ask')} />
+          </SettingRow>
+        )}
         {/* Gaps are what the verification found and the fix did not close; the
             board tries before opening the PR. */}
         <TriRow task={task} settingKey="fixGaps" icon="bandage" name={t.card.settings.gaps}

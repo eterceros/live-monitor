@@ -344,13 +344,27 @@ export class Semaphore {
 /** Serialize async work per key (used for the per-task chat). */
 export class Mutex {
   #chains = new Map();
+  #held = new Map();   // key -> how many holders are inside `fn` right now (0 or 1)
   runExclusive(key, fn) {
     const prev = this.#chains.get(key) ?? Promise.resolve();
-    const next = prev.then(fn, fn);
+    const hold = async (...args) => {
+      this.#held.set(key, (this.#held.get(key) ?? 0) + 1);
+      try {
+        return await fn(...args);
+      } finally {
+        const n = (this.#held.get(key) ?? 1) - 1;
+        if (n > 0) this.#held.set(key, n); else this.#held.delete(key);
+      }
+    };
+    const next = prev.then(hold, hold);
     this.#chains.set(key, next.catch(() => {}));
     return next;
   }
   isBusy(key) {
     return this.#chains.has(key);
+  }
+  /** Whether someone is inside the lock for `key` right now (`isBusy` stays true once a key was ever used). */
+  isHeld(key) {
+    return (this.#held.get(key) ?? 0) > 0;
   }
 }

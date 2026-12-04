@@ -12,7 +12,7 @@ Reglas de esta sesión:
 - {{processRule}} Every server or process you start to measure or test, stop it before your final answer. If it must stay alive for what comes next, say so in the answer with its port and how to stop it. Para la suite e2e usa `{{e2ePortEnv}}=<puerto libre>` con `CI=1`. {{tmpRule}}{{shellRule}}Para descartar salida usa `/dev/null`, nunca `> nul`.
 - **Tu turno es toda tu sesión**: espera a tus comandos de fondo antes de responder por última vez.
 - Código, comentarios de código y todo texto que acabe en un commit, en inglés, aunque el commit lo haga otra sesión.
-- **Si el plan mismo está mal** (la línea `check`, o falta una tarea), propón el cambio con `mcp__plan__propose_change` en vez de rodearlo: la persona decide.
+- **Si el plan mismo está mal** (la línea `check`, o falta una tarea), propón el cambio con `mcp__plan__propose_change` en vez de rodearlo: {{approvalRule}}
 {{parallel}}
 
 Termina con un resumen corto de qué cambiaste, en qué archivos, y qué verificaste. Ese resumen se lo entrega el tablero a las tareas que dependen de esta.

@@ -173,7 +173,7 @@ const VARS = {
     extraContext: '', workPlanSection: '', e2ePortEnv: 'PORT',
   },
   'plan-task': {
-    taskId: 't1', what: 'x', files: '`a.js`', checkLine: '', upstream: '', hint: '', e2ePortEnv: 'PORT',
+    taskId: 't1', what: 'x', files: '`a.js`', checkLine: '', upstream: '', hint: '', e2ePortEnv: 'PORT', approvalRule: 'La persona decide.',
   },
   'qa-run': {
     issueNumber: 1, issueTitle: 'x', branch: 'b', servers: '', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1',

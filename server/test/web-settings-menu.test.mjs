@@ -31,7 +31,7 @@ test('Skills de UX is a state button carrying the BRIEF tooltip', () => {
 });
 
 test('the five project switches are menu-context segmented controls over the tri-state helpers', () => {
-  assert.equal((menu.match(/<SegmentedControl/g) ?? []).length, 3); // once per row of PROJECT_ROWS, once for the hover delay, once for the git refresh
+  assert.equal((menu.match(/<SegmentedControl/g) ?? []).length, 4); // once per row of PROJECT_ROWS, once each for the theme, the hover delay and the git refresh
   assert.match(menu, /<SegmentedControl context="menu" size="sm"/);
   for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo']) {
     assert.match(menu, new RegExp(`projectRow\\('${key}'`));
@@ -61,10 +61,14 @@ test('the second column and the plugins entry', () => {
   assert.match(menu, /onOpenModels\(\)/);
 });
 
-test('there is no theme row (dark only)', () => {
-  assert.doesNotMatch(menu, /Tema/);
-  assert.doesNotMatch(menu, /Oscuro|Claro|Sistema/);
-  assert.doesNotMatch(JSON.stringify(es.topbar.settings), /Tema|Oscuro|Claro|Sistema/);
+test('the theme row offers Oscuro, Claro and Sistema, stored per browser', () => {
+  assert.equal(E('topbar.settings.themeName'), 'Tema');
+  assert.deepEqual(es.topbar.settings.themeOptions, { dark: 'Oscuro', light: 'Claro', system: 'Sistema' });
+  assert.match(menu, /name=\{t\.topbar\.settings\.themeName\}/);
+  assert.match(menu, /THEME_OPTIONS\.map\(\(v\) => \(\{ value: v, label: t\.topbar\.settings\.themeOptions\[v\] \}\)\)/);
+  assert.match(menu, /onChange=\{writeTheme\}/);
+  assert.match(menu, /from '\.\.\/\.\.\/theme\.js'/);
+  assert.doesNotMatch(menu, /Oscuro|Claro|Sistema/, 'no Spanish literal left in the menu');
 });
 
 test('the language row picks the locale through setLocale, and the project rows name themselves through getters', () => {

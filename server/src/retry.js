@@ -6,6 +6,8 @@
  * the one before it, and returns `{ ok, failure? }` or throws.
  */
 
+import { StoppedByUser } from './stop.js';
+
 export const DEFAULT_MAX = 3;
 
 /** Waits used between attempts at infrastructure: short, then patient. */
@@ -37,6 +39,8 @@ export async function withRetries(attempt, {
     try {
       outcome = await attempt(n, previous);
     } catch (e) {
+      // The person stopped the run: no attempt after that, whatever `shouldRetry` says.
+      if (e instanceof StoppedByUser) throw e;
       outcome = { ok: false, failure: { kind: 'error', output: String(e?.message ?? e), error: e } };
     }
     if (outcome?.ok) return { ...outcome, attempts: n };
@@ -46,7 +50,14 @@ export async function withRetries(attempt, {
       return { ok: false, failure: previous, attempts: n };
     }
     onRetry(n, previous);
-    if (backoff) await wait(backoff[Math.min(n - 1, backoff.length - 1)]);
+    if (backoff) {
+      await wait(backoff[Math.min(n - 1, backoff.length - 1)]);
+      // Asked again after the wait: a stop that came during it runs no further attempt.
+      if (!shouldRetry(previous, n)) {
+        if (previous.error) throw previous.error;
+        return { ok: false, failure: previous, attempts: n };
+      }
+    }
   }
   return { ok: false, failure: previous, attempts: max + 1 };
 }

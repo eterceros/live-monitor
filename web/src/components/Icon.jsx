@@ -6,7 +6,7 @@ import {
   File, FileCode, FilePen, FileText, Film, Flame, FlaskConical, Folder, FolderGit2, GitBranch,
   GitPullRequest, Hand, History, Hourglass, Image, Inbox, Info, KeyRound, LayoutGrid, Layers, Lightbulb, Link,
   LoaderCircle, Lock, MapPin, Maximize2, Menu, MessageSquare, Mic, Minimize2, Minus, Moon, Palette,
-  Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, Puzzle, Recycle, Redo2, RefreshCw, Repeat, Rocket,
+  Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, Puzzle, Recycle, Redo2, RefreshCw, Repeat, Reply, Rocket,
   RotateCcw, ScrollText, Search, Server, Settings, SkipForward, Slash, SlidersHorizontal, Sprout, Terminal,
   Timer, Trash2, TreeDeciduous, TriangleAlert, Truck, Undo2, User, Volume2, VolumeX, Wrench, X, Zap,
 } from 'lucide-react';
@@ -99,6 +99,7 @@ import {
  *   🔁                   repeat           Repeat           (retry / iterations)
  *   ↺                    reset            RotateCcw
  *   ↩                    undo             Undo2            (go back to)
+ *   (none)               reply            Reply            (quote a chat message in your answer)
  *   ↪                    forward          Redo2
  *   ⊘ ↷                  ban              Ban              (skipped / omitted)
  *   (terminal)           terminal         Terminal
@@ -165,6 +166,7 @@ const ICONS = {
   'chevron-right': ChevronRight,
   'chevron-down': ChevronDown,
   play: Play,
+  reply: Reply,
   bot: Bot,
   user: User,
   trash: Trash2,

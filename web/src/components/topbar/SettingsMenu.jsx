@@ -7,6 +7,7 @@ import StateButton from '../ui/StateButton.jsx';
 import RequiredPluginsDialog from '../RequiredPluginsDialog.jsx';
 import { usePlugins } from '../../usePlugins.js';
 import { DUO_OPTIONS, TRI_OPTIONS, projectTriState, triToProject } from '../../settingState.js';
+import { THEME_OPTIONS, onThemeChange, readTheme, writeTheme } from '../../theme.js';
 import { HOVER_DELAY_OPTIONS, onHoverDelayChange, readHoverDelay, writeHoverDelay } from '../../cardHover.js';
 import {
   RATE_OPTIONS, onVoicePrefsChange, readVoiceDefault, readVoiceHandsFree, readVoiceListen, readVoiceName, readVoiceRate,
@@ -64,6 +65,13 @@ function useHoverDelay() {
   const [ms, setMs] = useState(readHoverDelay);
   useEffect(() => onHoverDelayChange(() => setMs(readHoverDelay())), []);
   return ms;
+}
+
+/** The theme this browser chose (not resolved: «system» stays «system»), live. */
+function useThemeChoice() {
+  const [choice, setChoice] = useState(readTheme);
+  useEffect(() => onThemeChange(() => setChoice(readTheme())), []);
+  return choice;
 }
 
 /** The voice preferences of this browser, live: this menu and the chats follow the same event. */
@@ -135,6 +143,7 @@ export default function SettingsMenu({
   ) : null);
 
   const hoverMs = useHoverDelay();
+  const theme = useThemeChoice();
   const voice = useVoicePrefs();
   const gitSecs = eff('gitRefreshSeconds') ?? 300;
   const plugins = pluginsSummary(t, state, chips);
@@ -254,6 +263,12 @@ export default function SettingsMenu({
                   <Icon name="chevron-down" />
                 </span>
               </span>
+            </SettingRow>
+
+            <SettingRow layout="inline" icon="moon" name={t.topbar.settings.themeName} title={t.topbar.settings.themeTitle}>
+              <SegmentedControl context="menu" size="sm" label={t.topbar.settings.themeName} className="sm-theme" value={theme}
+                options={THEME_OPTIONS.map((v) => ({ value: v, label: t.topbar.settings.themeOptions[v] }))}
+                onChange={writeTheme} />
             </SettingRow>
 
             <SettingRow layout="inline" icon="maximize"
