@@ -72,9 +72,9 @@ test('plan: propose_change advertises its schema as JSON Schema', async () => {
   assert.equal(item.properties.files.type, 'array');
   assert.equal(item.properties.files.items.type, 'string');
   // `check` is nullable: the model may send null to clear it
-  const check = JSON.stringify(s.properties.check);
-  assert.match(check, /"null"/);
-  assert.match(check, /"string"/);
+  const check = s.properties.check;
+  const types = [check.type, ...(check.anyOf ?? []).map((x) => x.type)].flat().filter(Boolean);
+  assert.deepEqual([...new Set(types)].sort(), ['null', 'string']);
 });
 
 test('plan: a valid call reaches the handler with the arguments as sent', async () => {

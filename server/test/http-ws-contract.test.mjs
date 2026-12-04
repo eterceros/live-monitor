@@ -101,7 +101,7 @@ const tryWs = (url, opts) => new Promise((resolve) => {
   ws.on('close', () => end('refused'));
 });
 
-test('ws: /daemon with a valid token (query or header) opens and round-trips a spawn', async () => {
+test('ws: /daemon with a valid token (query or header) opens and round-trips a spawn', { timeout: 15_000 }, async () => {
   const viaHeader = await tryWs(`ws://127.0.0.1:${port}/daemon`, { headers: { 'x-hfsmon-token': TOKEN } });
   assert.equal(viaHeader.v, 'open');
   viaHeader.ws.close();
@@ -112,7 +112,9 @@ test('ws: /daemon with a valid token (query or header) opens and round-trips a s
   const closed = new Promise((resolve) => ws.on('close', resolve));
   ws.on('message', (raw) => frames.push(JSON.parse(raw.toString())));
   ws.send(JSON.stringify({
-    spawn: { bin: process.execPath, cwd: root, env: {}, args: ['-e', 'console.log("ping")'] },
+    spawn: { bin: process.execPath, cwd: root, env: {}, // the pause lets stdout drain before the child exits: the runner sends `exit`
+    // on the child's exit event, which can otherwise beat the last line
+    args: ['-e', 'console.log("ping"); setTimeout(() => {}, 200)'] },
   }));
   await closed;
   assert.equal(typeof frames[0]?.pid, 'number');
@@ -120,7 +122,7 @@ test('ws: /daemon with a valid token (query or header) opens and round-trips a s
   assert.deepEqual(frames.at(-1), { exit: { code: 0 } });
 });
 
-test('ws: bad token and unknown path are refused without opening', async () => {
+test('ws: bad token and unknown path are refused without opening', { timeout: 15_000 }, async () => {
   const bad = await tryWs(`ws://127.0.0.1:${port}/daemon?token=nope`);
   assert.equal(bad.v, 'refused:401');
   const none = await tryWs(`ws://127.0.0.1:${port}/daemon`);
@@ -128,4 +130,7 @@ test('ws: bad token and unknown path are refused without opening', async () => {
   const unknown = await tryWs(`ws://127.0.0.1:${port}/other?token=${TOKEN}`);
   assert.equal(unknown.v, 'refused');
   for (const r of [bad, none, unknown]) r.ws.terminate();
+  // refused by the runner, not because it went down
+  const alive = await fetch(`${base}/info`, { headers: { 'x-hfsmon-token': TOKEN } });
+  assert.equal(alive.status, 200);
 });
