@@ -229,10 +229,12 @@ class LocalDaemons {
      */
     handle.kill = () => new Promise((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();
-      const timer = setTimeout(() => done(), 10_000);
-      timer.unref?.();
       let poll = null;
-      const done = () => { clearTimeout(timer); clearInterval(poll); resolve(); };
+      let settled = false;
+      let ceiling = () => {};
+      const done = () => { settled = true; clearTimeout(timer); clearInterval(poll); resolve(); };
+      const timer = setTimeout(() => { ceiling(); done(); }, 10_000);
+      timer.unref?.();
       try {
         if (posix && child.pid) {
           // The direct child is often `sh`, which dies at once; the server it
@@ -242,7 +244,11 @@ class LocalDaemons {
           const groupGone = () => {
             try { process.kill(group, 0); return false; } catch (e) { return e?.code === 'ESRCH'; }
           };
+          // A member that ignored SIGTERM for the whole ceiling is killed outright.
+          ceiling = () => { if (!groupGone()) { try { process.kill(group, 'SIGKILL'); } catch { /* gone */ } } };
           const waitGroup = () => {
+            // Settled already (ceiling, or the SIGTERM threw): never start a poll nobody clears.
+            if (settled) return;
             if (groupGone()) return done();
             // Kept referenced: the caller is awaiting this. `done` clears it, and
             // `timer` (the ceiling) calls `done`.
