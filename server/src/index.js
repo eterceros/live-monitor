@@ -70,6 +70,10 @@ import { installCrashGuard } from './crashguard.js';
 import { runnerEvents } from './runner-client.js';
 import { summarize, aggregate } from './metrics.js';
 import { boardSpans } from './boardtimings.js';
+import { silenceKnownWarnings } from './sdkwarnings.js';
+
+// Before any session starts: a warning the board knows to be wrong for it (`sdkwarnings.js`).
+silenceKnownWarnings();
 
 // How long after the boot the per-machine plugin check waits (see where it starts).
 const PLUGIN_CHECK_DELAY_MS = 20_000;
