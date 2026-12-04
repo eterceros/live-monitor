@@ -10,6 +10,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+// Node 23 renamed the flag; Node 22 only knows the experimental spelling.
+const ISOLATION_NONE = Number(process.versions.node.split('.')[0]) >= 23
+  ? '--test-isolation=none'
+  : '--experimental-test-isolation=none';
 
 test('--test-isolation=none with a relative path still runs on the fixture', { timeout: 60_000 }, async () => {
   const env = { ...process.env };
@@ -19,7 +23,7 @@ test('--test-isolation=none with a relative path still runs on the fixture', { t
   const { code, output } = await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ['--test', '--test-isolation=none', 'server/test/config-isolation.test.mjs'],
+      ['--test', ISOLATION_NONE, 'server/test/config-isolation.test.mjs'],
       { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
     );
     let text = '';

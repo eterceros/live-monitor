@@ -128,7 +128,10 @@ before(async () => {
 
   realBoardRoot = files.filesHooks.boardRoot;
   files.filesHooks.homeOf = async (m) => (m.name === 'local' ? L.home : B.home);
-  files.filesHooks.uidOf = async () => null;
+  // The local machine's uid is the real one, as in production (files.js reads
+  // process.getuid()): with null, every local scratch read is "another user's"
+  // on Linux. The runner keeps null; its tests stub their own uid.
+  files.filesHooks.uidOf = async (m) => (m.kind === 'local' ? process.getuid?.() ?? null : null);
   files.filesHooks.boardRoot = (m) => (m.kind === 'local' ? L.repo : null);
   files.filesHooks.tmpRoots = (m) => [m.name === 'local' ? L.tmp : B.tmp];
   files.filesHooks.isAbsolute = (m, p) => (HOST_WIN && m.kind === 'runner' ? path.win32.isAbsolute(p) : m.path.isAbsolute(p));

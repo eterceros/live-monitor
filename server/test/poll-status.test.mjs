@@ -1,10 +1,15 @@
 import './isolate.mjs';
-import { test, before, afterEach } from 'node:test';
+import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 let poller;
 before(async () => { poller = await import('../src/poller.js'); });
 afterEach(() => poller.setPollTestHooks());
+// The product unrefs its timers (the server stays alive through its own
+// handles); a test awaiting one of them would otherwise find the event loop
+// empty and be cancelled, with every test queued behind it.
+const keepAlive = setInterval(() => {}, 60_000);
+after(() => clearInterval(keepAlive));
 
 test('after a cycle the status is running:false with startedAt null, and the last emit says so', async () => {
   poller.setPollTestHooks({ runCycle: async () => ({}) });
