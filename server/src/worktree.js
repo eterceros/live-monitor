@@ -1138,7 +1138,14 @@ export async function dirSize(machine, dir, { timeoutMs = 15_000 } = {}) {
       return Number.isFinite(n) ? n : null;
     }
     // `du` exits non-zero over an unreadable subdirectory but still prints a
-    // total for the rest: that total is still worth showing.
+    // total for the rest: that total is still worth showing. `-b` counts file
+    // lengths like the Windows sum above (`-k` counts disk blocks, which on a
+    // compressed filesystem such as ZFS is far below the bytes); a `du` without
+    // `-b` (BSD) falls back to blocks.
+    const bytes = await machine.exec('du', ['-sb', dir], { timeoutMs });
+    if (bytes.code === -2 || bytes.code === -1) return null;
+    const exact = /^\s*(\d+)/.exec(bytes.stdout);
+    if (exact) return Number(exact[1]);
     const r = await machine.exec('du', ['-sk', dir], { timeoutMs });
     if (r.code === -2 || r.code === -1) return null;
     const m = /^\s*(\d+)/.exec(r.stdout);

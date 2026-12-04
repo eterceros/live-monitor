@@ -229,13 +229,27 @@ class LocalDaemons {
      */
     handle.kill = () => new Promise((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();
-      const timer = setTimeout(resolve, 10_000);
+      const timer = setTimeout(() => done(), 10_000);
       timer.unref?.();
-      const done = () => { clearTimeout(timer); resolve(); };
+      let poll = null;
+      const done = () => { clearTimeout(timer); clearInterval(poll); resolve(); };
       try {
         if (posix && child.pid) {
-          child.once('exit', done);
-          process.kill(-child.pid, 'SIGTERM');
+          // The direct child is often `sh`, which dies at once; the server it
+          // started (the one holding the port) is in the same group and may take
+          // longer. Resolve once the whole group is gone, not just the child.
+          const group = -child.pid;
+          const groupGone = () => {
+            try { process.kill(group, 0); return false; } catch (e) { return e?.code === 'ESRCH'; }
+          };
+          const waitGroup = () => {
+            if (groupGone()) return done();
+            // Kept referenced: the caller is awaiting this. `done` clears it, and
+            // `timer` (the ceiling) calls `done`.
+            poll = setInterval(() => { if (groupGone()) done(); }, 25);
+          };
+          child.once('exit', waitGroup);
+          process.kill(group, 'SIGTERM');
         } else if (!posix && child.pid) {
           // `child.kill()` ends only the direct child: for a shell-wrapped command
           // that is cmd.exe, and the node it started would live on. Same as `daemon.kill`.

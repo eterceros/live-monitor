@@ -314,7 +314,8 @@ test('dirSize: bytes de un directorio pequeño, null si no existe', async (t) =>
   write(root, "de o'brien/c.bin", Buffer.alloc(100));
 
   const size = await dirSize(m, root);
-  assert.ok(typeof size === 'number' && size >= 5000, String(size));
+  // file lengths, not disk blocks: 5100 bytes even on a compressed filesystem
+  assert.ok(typeof size === 'number' && size >= 5100 && size < 64 * 1024, String(size));
   const quoted = await dirSize(m, path.join(root, "de o'brien"));
   assert.ok(typeof quoted === 'number' && quoted >= 100, `una comilla en la ruta: ${quoted}`);
   assert.equal(await dirSize(m, path.join(root, 'no-existe')), null);
