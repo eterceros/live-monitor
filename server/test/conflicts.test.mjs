@@ -325,6 +325,14 @@ test('decide: lo que ya está en este origin/main no se vuelve a intentar, pero 
   assert.equal(decide(idle({ conflictRun: { ...landed.conflictRun, mainSha: 'm0' } }), facts()).act, 'resolve', 'otro origin/main: se mira de nuevo');
 });
 
+test('decide: un conflicto contra el origin/main que ya se mezcló es una medición vieja: espera, sin resolver ni avisar', () => {
+  const merged = idle({ conflictRun: { status: 'resolved', mainSha: 'm1', attempts: 1, said: true } });
+  assert.deepEqual(decide(merged, facts()), { act: 'wait' });
+  assert.equal(decide(idle({ conflictRun: { ...merged.conflictRun, mainSha: 'm0' } }), facts()).act, 'resolve', 'otro origin/main: se resuelve');
+  assert.equal(decide(idle({ conflictRun: { status: 'gone', mainSha: 'm1', attempts: 1, said: true } }), facts()).act, 'resolve',
+    '«ya no estaba» no mezcló nada: un commit nuevo de la rama sí puede chocar con ese origin/main');
+});
+
 test('la suite de la resolución deja la tarjeta en «fixing» y falla: vuelve a su estado, sin fase ni fantasma (EHR #686)', async () => {
   const task = taskOf({ state: 'pr_draft', issueClosed: true });
   fakes();
