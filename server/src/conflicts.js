@@ -92,6 +92,11 @@ export function decide(task, facts) {
   const sameMain = Boolean(run && facts.mainSha && run.mainSha === facts.mainSha);
   const told = sameMain && Boolean(run.said);
   const skip = (reason) => ({ act: 'skip', reason, say: !told });
+  // Already merged into this very `origin/<base>`: the branch now holds it, so
+  // no later commit of the branch can conflict with it. A «conflict» against it
+  // is a measurement taken before the merge (a refresh that started earlier
+  // and landed after): wait for the next one instead of resolving again.
+  if (sameMain && run.status === 'resolved') return { act: 'wait' };
 
   if (!facts.canAuto) return skip('the task is manual: resolve it yourself or start it from its card');
   if (facts.dirty) return skip('there is uncommitted work in the worktree that a merge could overwrite');
