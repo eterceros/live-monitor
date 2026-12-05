@@ -81,6 +81,35 @@ function applyUpdate(messages, { messageId, patch, item, parentId }) {
 // The tone of a flow state (status.js) as the pill names it.
 const PILL_TONE = { busy: 'live', error: 'danger', done: 'ok', ok: 'ok', warn: 'warn', idle: 'idle' };
 
+/**
+ * Superuser mode for one chat. The server turns it off at `until`; the button
+ * goes off at that moment too, without waiting for the next update.
+ */
+function SuperuserButton({ until, t, onToggle }) {
+  const end = until ? Date.parse(until) : NaN;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!Number.isFinite(end) || end <= Date.now()) return undefined;
+    const id = setTimeout(() => setNow(Date.now()), Math.min(end - Date.now() + 250, 2 ** 31 - 1));
+    return () => clearTimeout(id);
+  }, [end]);
+  const on = Number.isFinite(end) && end > Math.max(now, Date.now());
+  return (
+    <button
+      type="button"
+      className={`btn cp-plan-mode cp-superuser ${on ? 'is-on' : ''}`}
+      aria-pressed={on}
+      title={t.chat.panel.superuserTitle}
+      onClick={() => onToggle(!on)}
+    >
+      <Icon name="key" /> <span>{t.chat.panel.superuser}</span>
+      <span className="cp-plan-state">· {on
+        ? fill(t.chat.panel.superuserUntil, { time: new Date(end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })
+        : t.chat.panel.planModeOff}</span>
+    </button>
+  );
+}
+
 export default function ChatPanel({
   task, chatId, onSelectChat, onClose, onSend, onCreateWorktree,
   onReviewTaskPlan = null,   // opens the task's own plan dialog, from the board's plan bubble
@@ -853,6 +882,13 @@ export default function ChatPanel({
           >
             <Icon name="note" /> <span>{t.chat.panel.planMode}</span> <span className="cp-plan-state">· {chat.planMode ? t.chat.panel.planModeOn : t.chat.panel.planModeOff}</span>
           </button>
+        )}
+        {chat && (
+          <SuperuserButton
+            until={chat.superuserUntil}
+            t={t}
+            onToggle={(on) => api.setSuperuser(task, chat.id, on).catch(say)}
+          />
         )}
       </nav>
 

@@ -47,9 +47,10 @@ const SAME_AS_ES = {
     'common.no', // "No" is the same word
     'topbar.settings.hoverSeconds', // «{n} s»: the symbol for seconds is the same everywhere
     'topbar.manage.accountLabel', // «@{login} — {email}»: a login and an address, no words
+    'chat.panel.superuser', // «Admin»: the same short label in every language
   ],
-  fr: ['common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel'],
-  de: ['common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel'],
+  fr: ['common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel', 'chat.panel.superuser'],
+  de: ['common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel', 'chat.panel.superuser'],
 };
 
 let fakeLang;

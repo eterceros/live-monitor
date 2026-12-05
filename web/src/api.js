@@ -204,6 +204,7 @@ export const api = {
   // What a chat is waiting on: a question (answers | skip) or a plan (approve + selected | revise + feedback).
   answer: (owner, chatId, body) => send(`${B(owner)}/chats/${chatId}/answer`, body),
   setPlanMode: (owner, chatId, on) => send(`${B(owner)}/chats/${chatId}/plan-mode`, { on }),
+  setSuperuser: (owner, chatId, on) => send(`${B(owner)}/chats/${chatId}/superuser`, { on }),
   stopPlan: (owner, chatId) => send(`${B(owner)}/chats/${chatId}/plan/stop`),
   continuePlan: (owner, chatId) => send(`${B(owner)}/chats/${chatId}/plan/continue`),
   // What a task (a pipeline session, or the board) is waiting on.

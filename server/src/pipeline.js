@@ -98,6 +98,7 @@ import { identityProblems } from './gh-account.js';
 import { projectContextFor } from './project-context.js';
 import { tuningFor } from './tuning.js';
 import { normalizeEffort, clampEffort, thinkingModesFor, THINKING_BUDGET } from './effort.js';
+import { QUEUE_STALE_MS, adminMcpServers, adminRunTool, adminQuestion, adminShellOf, readAdminDecision, runAdminOn, superuserGrant, superuserOn } from './superuser.js';
 import { GAPS_TAG, gapsContract, readGaps, gapsToFixBrief, chatSummary, shouldIterate, resolvableGaps } from './gaps.js';
 
 // The label a person clicked, in the current wording or in the Spanish one a
@@ -6543,7 +6544,9 @@ function liveOf(task, chat) {
     // a subagent to another provider, not a config the person has to opt into.
     // A missing/unlogged `opencode` on this machine fails just that one tool
     // call (see opencode.js), never the chat itself.
-    mcpServers: opencodeMcpServers({
+    mcpServers: {
+      ...adminServersFor(task, chat, live, machine),
+      ...opencodeMcpServers({
       machine, cwd: task.worktreePath, configDir: opencodeConfigDirOf(machine, task),
       bin: config.opencode?.bin, model: config.opencode?.model, variant: config.opencode?.variant,
       timeoutMs: (config.opencode?.timeoutMinutes ?? 30) * 60_000,
@@ -6557,7 +6560,8 @@ function liveOf(task, chat) {
         const hit = i >= 0 ? live.opencodeCalls.splice(i, 1)[0] : live.opencodeCalls.shift();
         return hit?.id ?? null;
       },
-    }),
+      }),
+    },
     // A branched chat starts from its parent's history but must write its
     // own transcript; resuming plain would append to the parent's.
     forkSession: chat.forkPending === true,
@@ -6581,6 +6585,73 @@ function liveOf(task, chat) {
 // The tools that need a person: a question from the model, a plan to approve,
 // and the board's own question when a plan task runs out of retries.
 
+/**
+ * The `admin` tool of a chat (superuser mode): every command waits for the
+ * person's approval on the board, then runs as administrator on the chat's
+ * machine. The tool is always there; it refuses while the mode is off.
+ */
+function adminServersFor(task, chat, live, machine) {
+  const deps = adminDepsFor(task, chat, live, machine);
+  // The MCP call covers the wait for the card, a late pickup by the helper, and the run.
+  return adminMcpServers({ ...deps, timeoutMs: deps.waitMs + QUEUE_STALE_MS + deps.execMs + 60_000 });
+}
+
+/** The admin tool of a chat, for tests that call its handler directly. */
+export const adminToolOf = (task, chat) => adminRunTool(adminDepsFor(task, chat, liveOf(task, chat), machineOf(task)));
+
+function adminDepsFor(task, chat, live, machine) {
+  const waitMs = askTimeoutMs();
+  const execMs = (config.superuser?.commandTimeoutMinutes ?? 10) * 60_000;
+  return {
+    waitMs, execMs,
+    shell: adminShellOf(machine),
+    isOn: () => superuserOn(chat),
+    approve: ({ command, reason }) => askAdminApproval(task, chat, live, machine, { command, reason, waitMs }),
+    run: (command, { signal } = {}) => adminHooks.run(machine, command, { timeoutMs: execMs, signal, dir: config.superuser?.windowsDir }),
+    onDone: (command, decision, r) => store.addLog(task, 'chat', r
+      ? `«${chat.title}»: admin command ran on ${machine.name} (exit ${r.code}): ${command.slice(0, 160)}`
+      : `«${chat.title}»: admin command rejected: ${command.slice(0, 160)}`),
+  };
+}
+
+/** Seam for tests: how an approved admin command runs. */
+export const adminHooks = { run: (machine, command, opts) => runAdminOn(machine, command, opts) };
+
+/** The board question for one admin command; resolves `{ run, note }`, or `{ busy }`. */
+function askAdminApproval(task, chat, live, machine, { command, reason, waitMs }) {
+  if (chat.pending) return Promise.resolve({ busy: true });
+  const question = adminQuestion({ machineName: machine.name, platform: machine.platform, command, reason });
+  return new Promise((resolve) => {
+    const id = `admin:${askSuffix()}`;
+    const timer = setTimeout(() => {
+      if (!live.pending.has(id)) return;
+      expirePending(task, chat, live, 'nobody answered in time');
+      resolve({ run: false, note: '' });
+    }, waitMs);
+    timer.unref?.();
+    parkPending(task, chat, live, {
+      id, kind: 'question', source: 'board',
+      resolve: (r) => {
+        clearTimeout(timer);
+        resolve(r.behavior === 'allow' ? readAdminDecision(Object.values(r.answers)[0]) : { run: false, note: '' });
+      },
+      message: { role: 'question', status: 'pending', source: 'board', toolUseId: id, questions: question.questions, preview: question.questions[0].preview, ts: new Date().toISOString() },
+    });
+  });
+}
+
+/** Superuser mode on (for a while) or off, for one chat. */
+export function setChatSuperuser(issue, chatId, on) {
+  assertNoUpgradeRunning();
+  const task = chatOwnerOf(issue);
+  const chat = task && chatById(task, chatId);
+  if (!chat) throw new Error('That chat does not exist');
+  chat.superuser = on ? superuserGrant(config.superuser?.minutes) : null;
+  store.addLog(task, 'chat', `«${chat.title}»: superuser mode ${on ? `on until ${chat.superuser.until}` : 'off'}`);
+  store.touch(task);
+  return chat.superuser?.until ?? null;
+}
+
 /** Something waiting on a person, on this chat. Resolves when they answer. */
 function parkPending(task, chat, live, { id, kind, source, message, resolve, signal = null }) {
   const stored = store.pushChat(task, chat, message);
@@ -6596,7 +6667,7 @@ function parkPending(task, chat, live, { id, kind, source, message, resolve, sig
  * (a plan keeps asking while no turn runs); a confirmation for an `Artifact`
  * call does not, because the call it holds is part of the turn that ended.
  */
-const clearsWithTurn = (pending) => pending.source !== 'board' || String(pending.id).startsWith('artifact:');
+const clearsWithTurn = (pending) => pending.source !== 'board' || /^(artifact|admin):/.test(String(pending.id));
 
 /** Nobody can answer any more: the turn ended, Detener, the process went. */
 function expirePending(task, chat, live, why) {
