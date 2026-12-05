@@ -220,7 +220,7 @@ test('GET chat mirrors the task route body; an unknown chat is a 404', async () 
   const got = await call('GET', `${H}/chat?chatId=${main}`);
   assert.equal(got.status, 200);
   assert.equal(got.body.chatId, main);
-  assert.deepEqual(Object.keys(got.body).sort(), ['activity', 'busy', 'chat', 'chatId', 'pending', 'planMode']);
+  assert.deepEqual(Object.keys(got.body).sort(), ['activity', 'busy', 'chat', 'chatId', 'pending', 'planMode', 'superuserUntil']);
   assert.equal((await call('GET', `${H}/chat?chatId=nope`)).status, 404);
 });
 

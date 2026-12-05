@@ -311,6 +311,9 @@
 .cp-plan-mode.is-on { background: var(--tint-warn); color: var(--amber); }
 .cp-plan-mode.is-on svg,
 .cp-plan-mode.is-on .cp-plan-state { color: var(--amber); }
+.cp-superuser.is-on { background: var(--tint-danger); color: var(--red); }
+.cp-superuser.is-on svg,
+.cp-superuser.is-on .cp-plan-state { color: var(--red); }
 
 /* ---- Notices and empty states -------------------------------------------- */
 .cp-parallel {

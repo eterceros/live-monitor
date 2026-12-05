@@ -16,7 +16,7 @@ import {
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
   runBrowserQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr,
   setDemo, demoWanted,
-  answerChatPending, setChatPlanMode, stopChatPlan, continueChatPlan,
+  answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
   fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts, setDesign,
   backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isStoppable, isStopping, stopTask,
@@ -72,6 +72,7 @@ import { runnerEvents } from './runner-client.js';
 import { summarize, aggregate } from './metrics.js';
 import { boardSpans } from './boardtimings.js';
 import { silenceKnownWarnings } from './sdkwarnings.js';
+import { superuserOn } from './superuser.js';
 
 // Before any session starts: a warning the board knows to be wrong for it (`sdkwarnings.js`).
 silenceKnownWarnings();
@@ -220,6 +221,8 @@ const publicChats = (t) => {
     lastTurnAt: c.lastTurnAt ?? null,
     messageCount: c.messages.length,
     planMode: c.planMode === true,
+    // Superuser mode: when it turns itself off, or null while it is off.
+    superuserUntil: superuserOn(c) ? c.superuser.until : null,
     // A turn parked until the project is authorised on its machine; what it
     // will send stays on the server.
     blocked: c.blocked ? {
@@ -981,7 +984,7 @@ app.get('/api/metrics', (_req, res) => res.json({ ...aggregate(store.all()), boa
 app.get('/api/projects/:project/tasks/:issue/chat', withTask((task, req, res) => {
   const chat = chatById(task, req.query.chatId ?? null);
   if (!chat) return res.status(404).json({ error: 'that chat does not exist' });
-  return res.json({ chatId: chat.id, chat: chat.messages, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true });
+  return res.json({ chatId: chat.id, chat: chat.messages, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true, superuserUntil: superuserOn(chat) ? chat.superuser.until : null });
 }));
 
 app.post('/api/projects/:project/tasks/:issue/chats', withTask((task, req, res) => {
@@ -1100,6 +1103,13 @@ app.post('/api/projects/:project/tasks/:issue/chats/:chatId/answer', withTask(as
     res.json(await answerChatPending(keyOf(task), req.params.chatId, req.body ?? {}, { placed }));
   } catch (e) {
     res.status(e.code === 'PENDING_GONE' ? 409 : 400).json({ error: e.message, code: e.code ?? null });
+  }
+}));
+app.post('/api/projects/:project/tasks/:issue/chats/:chatId/superuser', withTask((task, req, res) => {
+  try {
+    res.json({ superuserUntil: setChatSuperuser(keyOf(task), req.params.chatId, Boolean(req.body?.on)) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 }));
 app.post('/api/projects/:project/tasks/:issue/chats/:chatId/plan-mode', withTask((task, req, res) => {
@@ -1771,7 +1781,7 @@ app.get(HB, withHolder((holder, _req, res) => res.json(holderSummary(holder))));
 app.get(`${HB}/chat`, withHolder((holder, req, res) => {
   const chat = chatById(holder, req.query.chatId ?? null);
   if (!chat) return res.status(404).json({ error: 'that chat does not exist' });
-  return res.json({ chatId: chat.id, chat: chat.messages, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true });
+  return res.json({ chatId: chat.id, chat: chat.messages, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true, superuserUntil: superuserOn(chat) ? chat.superuser.until : null });
 }));
 app.post(`${HB}/chats`, withHolder((holder, req, res) => {
   try {
@@ -1876,6 +1886,13 @@ app.post(`${HB}/chats/:chatId/answer`, withHolder(async (holder, req, res) => {
     res.json(await answerChatPending(hkey(holder), req.params.chatId, req.body ?? {}, { placed }));
   } catch (e) {
     res.status(e.code === 'PENDING_GONE' ? 409 : 400).json({ error: e.message, code: e.code ?? null });
+  }
+}));
+app.post(`${HB}/chats/:chatId/superuser`, withHolder((holder, req, res) => {
+  try {
+    res.json({ superuserUntil: setChatSuperuser(hkey(holder), req.params.chatId, Boolean(req.body?.on)) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 }));
 app.post(`${HB}/chats/:chatId/plan-mode`, withHolder((holder, req, res) => {
