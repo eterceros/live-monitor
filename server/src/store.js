@@ -85,6 +85,22 @@ export const MOVE_STEPS = [
 ];
 
 /** The file a project's tasks live in. `tasksFileOf` validates the id. */
+/**
+ * The top-level fields whose JSON differs between two texts of one object, for
+ * the «changed without persist» warning: it names the culprit instead of only
+ * saying there is one.
+ */
+export function movedFields(before, after) {
+  let a; let b;
+  try { a = JSON.parse(before); b = JSON.parse(after); } catch { return ['?']; }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return ['(value)'];
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...keys].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+}
+
+/** A heavy item as the warning names it: a log line or a chat message. */
+const itemKind = (item) => (item && typeof item === 'object' && 'role' in item ? `message(${item.role})` : 'log');
+
 const tasksFile = (projectId) => path.join(DATA_DIR, tasksFileOf(projectId));
 
 /** A non-default project's tasks file: `tasks.<id>.json`. */
@@ -156,9 +172,15 @@ class Store extends EventEmitter {
   #projects = new Map();
   #timer = null;
   /** Text of each task's entry in the main file (its core: everything but log and messages). */
-  #coreSer = new SerCache(coreText);
+  #coreSer = new SerCache(coreText, { onMoved: (_obj, before, after) => this.#noteWhy(movedFields(before, after)) });
   /** Text of each log line and message, so a write re-serializes only what changed. */
-  #itemSer = new SerCache();
+  #itemSer = new SerCache(JSON.stringify, { onMoved: (obj, before, after) => this.#noteWhy(movedFields(before, after).map((f) => `${itemKind(obj)}.${f}`)) });
+  /** What the running sweep found moved in the task it is checking (for the warning). */
+  #why = null;
+
+  #noteWhy(fields) {
+    if (this.#why) for (const f of fields) this.#why.add(f);
+  }
   /** Keys of the tasks whose heavy part (log, messages) is not on disk yet. */
   #heavyDirty = new Set();
   /** Projects whose file on disk is still the old, single-file format. */
@@ -784,11 +806,12 @@ class Store extends EventEmitter {
    * skipped the store's methods). Their cached text is dropped and they are
    * marked dirty, so the next write carries them.
    */
-  #adoptMoved(moved, quiet = false) {
+  #adoptMoved(moved, quiet = false, why = null) {
     for (const key of moved) {
       const task = this.tasks[key];
       if (!task) continue;
-      if (!quiet) console.error(`[store] ${key} cambió sin store.persist(task); se guarda igualmente`);
+      const fields = why?.get(key);
+      if (!quiet) console.error(`[store] ${key} cambió sin store.persist(task); se guarda igualmente${fields?.size ? ` (${[...fields].slice(0, 8).join(', ')})` : ''}`);
       this.#markDirty(task);
     }
     return moved;
@@ -801,19 +824,24 @@ class Store extends EventEmitter {
    */
   async sweep() {
     const moved = new Set();
+    const why = new Map();
     let start = performance.now();
     for (const [key, task] of Object.entries(this.tasks)) {
       // Known dirty: its next write carries whatever else moved in it.
       if (this.#heavyDirty.has(key)) continue;
-      if (this.#coreSer.revalidate([[key, task]]).length || this.#shapeMoved(task)) moved.add(key);
+      this.#why = new Set();
+      if (this.#coreSer.revalidate([[key, task]]).length) moved.add(key);
+      if (this.#shapeMoved(task)) { moved.add(key); this.#why.add('log/messages length'); }
       for (const label of await this.#itemSer.sweep(this.#itemEntries(key, task))) moved.add(label);
+      if (this.#why.size) why.set(key, this.#why);
+      this.#why = null;
       if (performance.now() - start > 8) {
         await new Promise((r) => setImmediate(r));
         start = performance.now();
       }
     }
     const keys = [...moved];
-    this.#adoptMoved(keys);
+    this.#adoptMoved(keys, false, why);
     if (keys.length && !this.#timer) this.#arm(PERSIST_DELAY_MS);
     return keys;
   }

@@ -33,9 +33,17 @@ const SLICE_BUDGET_MS = 8;
 export class SerCache {
   #texts = new WeakMap();
   #serialize;
+  #onMoved;
 
-  constructor(serialize = JSON.stringify) {
+  /**
+   * @param {(obj: object) => string} [serialize]
+   * @param {{ onMoved?: (obj: object, before: string, after: string) => void }} [opts]
+   *   `onMoved` hears every entry a check found changed, with both texts, so the
+   *   caller can say WHAT moved instead of only that something did.
+   */
+  constructor(serialize = JSON.stringify, { onMoved = null } = {}) {
     this.#serialize = serialize;
+    this.#onMoved = onMoved;
   }
 
   /** The compact JSON of `obj`, reused until `invalidate(obj)`. Non-objects are never cached. */
@@ -104,8 +112,10 @@ export class SerCache {
   #checkOne(obj) {
     const cached = this.#texts.get(obj);
     if (cached === undefined) return false;
-    if (this.#serialize(obj) === cached) return false;
+    const fresh = this.#serialize(obj);
+    if (fresh === cached) return false;
     this.#texts.delete(obj);
+    try { this.#onMoved?.(obj, cached, fresh); } catch { /* a report must never break the check */ }
     return true;
   }
 }
