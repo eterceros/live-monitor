@@ -8,13 +8,5 @@ import { createContext } from 'react';
  */
 export const VoiceReplayContext = createContext(null);
 
-/** The newest reply that has something to say aloud: its id and every `<voz>` block of it, or null. */
-export function lastSpokenReply(messages, splitVoice) {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (m?.role !== 'assistant') continue;
-    const { spoken } = splitVoice(m.text);
-    if (spoken.length) return { id: m.id, spoken };
-  }
-  return null;
-}
+// Pure, so it lives with the other voice rules (testable without React).
+export { lastSpokenReply } from './voice.js';

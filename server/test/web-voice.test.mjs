@@ -8,7 +8,10 @@ import { readFileSync } from 'node:fs';
 // other web tests here.
 
 const { splitVoice, speakable, sentences, isStopCommand, detailCommand, detectLang, normalizeSpoken, toUtterances } = await import('../../web/src/voice.js');
-const { pickVoice } = await import('../../web/src/useSpeech.js');
+// pickVoice and lastSpokenReply live in the pure voice.js: useSpeech.js and
+// voiceReplay.js import React, which only web/ installs (a worktree that ran
+// `npm ci` in server/ alone has no React).
+const { pickVoice } = await import('../../web/src/voice.js');
 
 const store = new Map();
 globalThis.localStorage = {
@@ -226,7 +229,7 @@ test('el cableado: el micrófono de las órdenes escucha en el idioma del navega
 });
 
 test('escuchar de nuevo: lastSpokenReply toma la última respuesta con resumen, y el cableado ofrece el botón en el resumen y en el compositor', async () => {
-  const { lastSpokenReply } = await import('../../web/src/voiceReplay.js');
+  const { lastSpokenReply } = await import('../../web/src/voice.js');
   const messages = [
     { id: 'a', role: 'assistant', text: '<voz>Primero.</voz>' },
     { id: 'b', role: 'user', text: 'hola' },

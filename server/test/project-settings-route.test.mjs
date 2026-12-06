@@ -165,7 +165,24 @@ test('the public task carries browserQaProjectOn, following the project and not 
   assert.equal(await browserQaProjectOn('docs'), true, 'back to the board value');
 });
 
+// The board polls once at startup, and that poll asks the real GitHub about
+// the fake `nobody/nothing-at-all`: when `gh issue view #5` finally fails, the
+// classification step writes a guard line on hfs#5 and touches it, which is a
+// `task` broadcast of its own. How long GitHub takes to say no varies (seconds
+// under load, or right after a burst of calls), so it can land inside any
+// window below. Waiting for that poll to end keeps the count about settings.
+async function startupPollDone() {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const poll = (await call('GET', '/api/tasks')).body?.poll;
+    if (poll && !poll.running && poll.last) return;
+    if (Date.now() > deadline) throw new Error(`the startup poll did not end: ${JSON.stringify(poll)}`);
+    await new Promise((r) => { setTimeout(r, 100); });
+  }
+}
+
 test('a project settings change re-broadcasts the tasks with the new browserQaProjectOn; an unrelated change does not', async () => {
+  await startupPollDone();
   const { WebSocket } = await import('ws');
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   const msgs = [];

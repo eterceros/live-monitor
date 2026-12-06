@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Recognition, dictationSupport, dropMic, recognitionLang, takeMic } from './useDictation.js';
-import { detailCommand, isStopCommand, toUtterances } from './voice.js';
+import { detailCommand, isStopCommand, pickVoice, toUtterances } from './voice.js';
 import { onVoicePrefsChange, readVoiceListen, readVoiceName, readVoiceRate } from './voicePrefs.js';
 
 /**
@@ -31,39 +31,6 @@ export function primeSpeech() {
 export function listVoices() {
   if (!speechSupport()) return [];
   return [...window.speechSynthesis.getVoices()].sort((a, b) => `${a.lang} ${a.name}`.localeCompare(`${b.lang} ${b.name}`));
-}
-
-/** A voice's language is its tag's first part: «es-MX» speaks `es`. */
-const speaks = (voice, lang) => Boolean(lang) && voice.lang?.toLowerCase().startsWith(lang);
-
-/**
- * The voice for a text in `lang`: the one the person chose, if it speaks that
- * language (a Spanish voice reading English sounds wrong, so a choice for
- * another language gives way); else the best voice of the language; else
- * nothing, and the browser picks.
- */
-export function pickVoice(voices, name, lang) {
-  const chosen = voices.find((v) => name && v.name === name);
-  if (chosen && (!lang || speaks(chosen, lang))) return chosen;
-  // `reduce` keeps the first of equal voices, so the system's own order breaks ties.
-  return voices.filter((v) => speaks(v, lang)).reduce((best, v) => (!best || voiceQuality(v) > voiceQuality(best) ? v : best), null);
-}
-
-/**
- * How natural a system voice usually sounds, from its name: the neural ones
- * (Edge «Natural», «Neural») first, then the ones the platforms ship as
- * better (Google's on Android, «Premium», «Enhanced» and Siri on Apple), and
- * the compact ones of iOS last. A guess from names, free of cost: a voice the
- * system does not have simply is not there, and the person can still choose one.
- * Apple writes the label in the language of the phone («Mejorada», «Améliorée»,
- * «Erweitert»), so the words of the four languages count.
- */
-export function voiceQuality(voice) {
-  const name = voice?.name ?? '';
-  if (/natural|neural/i.test(name)) return 3;
-  if (/premium|enhanced|mejorad|am[eé]lior|erweitert|verbessert|siri|google/i.test(name)) return 2;
-  if (/compact|kompakt/i.test(name)) return 0;
-  return 1;
 }
 
 const BCP47 = { es: 'es-ES', en: 'en-US', fr: 'fr-FR', de: 'de-DE' };
