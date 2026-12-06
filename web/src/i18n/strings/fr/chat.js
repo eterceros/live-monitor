@@ -229,6 +229,7 @@ export default {
     earlier: { one: '… {n} appel précédent', other: '… {n} appels précédents' },
     loadingDetail: 'chargement du détail…',
     detailUnavailable: 'Impossible de charger le détail.',
+    noDetail: 'Aucun détail n\'a été conservé.',
     report: 'Rapport',
     working: 'travail en cours…',
   },

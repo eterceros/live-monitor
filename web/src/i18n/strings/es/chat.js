@@ -236,6 +236,7 @@ export default {
     earlier: { one: '… {n} llamada anterior', other: '… {n} llamadas anteriores' },
     loadingDetail: 'cargando el detalle…',
     detailUnavailable: 'No se pudo cargar el detalle.',
+    noDetail: 'No quedó detalle guardado.',
     report: 'Informe',
     working: 'trabajando…',
   },

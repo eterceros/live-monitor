@@ -229,6 +229,7 @@ export default {
     earlier: { one: '… {n} earlier call', other: '… {n} earlier calls' },
     loadingDetail: 'loading the detail…',
     detailUnavailable: 'Could not load the detail.',
+    noDetail: 'No detail was kept.',
     report: 'Report',
     working: 'working…',
   },

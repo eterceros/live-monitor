@@ -32,7 +32,7 @@ test('only a project-chat owner asks for cold detail', () => {
 });
 
 test('the fetched detail is laid over a copy, never onto the item prop', () => {
-  assert.match(activity, /const item = cold\?\.state === 'ok' \? \{ \.\.\.raw, \.\.\.cold\.detail \} : raw;/);
+  assert.match(activity, /\{ \.\.\.raw, \.\.\.cold\.detail \}/);
   assert.doesNotMatch(activity, /raw\.(output|command|children|text)\s*=/);
   assert.doesNotMatch(activity, /Object\.assign\(raw/);
 });
@@ -48,4 +48,55 @@ test('loading and failure show translated lines', () => {
     assert.equal(typeof table.chat.activity.loadingDetail, 'string');
     assert.equal(typeof table.chat.activity.detailUnavailable, 'string');
   }
+});
+
+test('the overlay and the loading/error lines only hold while the item is cold', () => {
+  assert.match(activity, /const item = raw\.cold && cold\?\.state === 'ok' \? \{ \.\.\.raw, \.\.\.cold\.detail \} : raw;/);
+  // Warmed (or warmed mid-fetch): the hook hands back nothing.
+  assert.match(activity, /return item\.cold \? cold : null;/);
+});
+
+test('warming forgets the snapshot, so a later cooling fetches afresh', () => {
+  assert.match(activity, /if \(item\.cold\) return;\s*fetched\.current = false;\s*setCold\(null\);\s*\}, \[item\.cold\]\);/);
+});
+
+test('a fetched detail with nothing to draw says so', () => {
+  assert.match(activity, /const emptyCold = cold\?\.state === 'ok' && !\(/);
+  assert.match(activity, /\{emptyCold && <p className="ac-dim">\{t\.chat\.activity\.noDetail\}<\/p>\}/);
+  for (const table of [es, en, fr, de]) assert.equal(typeof table.chat.activity.noDetail, 'string');
+});
+
+// The head's counting, lifted out of the component source and run: a cooled
+// item without children must read the same as it did before cooling.
+const summarize = (() => {
+  const from = activity.indexOf('const READS');
+  const to = activity.indexOf('/** Seconds between two stamps');
+  assert.ok(from > 0 && to > from, 'summarize source not found');
+  return new Function(`${activity.slice(from, to)}\nreturn summarize;`)();
+})();
+
+test('a cooled item counts its stripped subtree through coldCounts', () => {
+  const tree = {
+    items: [{
+      id: 'a', kind: 'agent', status: 'done', hiddenChildren: 2,
+      children: [
+        { id: 'r', kind: 'tool', name: 'Read', status: 'done' },
+        { id: 'b', kind: 'agent', status: 'error', hiddenChildren: 3, children: [
+          { id: 'x', kind: 'bash', status: 'error' },
+        ] },
+      ],
+    }, { id: 't', kind: 'tool', name: 'Grep', status: 'done' }],
+  };
+  const hot = summarize(tree);
+  const { children, ...light } = tree.items[0];
+  // What the server must send: the stripped descendants only, not the item.
+  const cooled = { items: [{ ...light, cold: true, coldCounts: { tools: 6, agents: 1, failed: 2 } }, tree.items[1]] };
+  const s = summarize(cooled);
+  assert.equal(s.tools, hot.tools);
+  assert.deepEqual(s.agents, hot.agents);
+  assert.equal(s.failed, hot.failed);
+  // Warmed back (children present): counters are ignored, no double count.
+  assert.deepEqual(summarize({ items: [{ ...tree.items[0], cold: true, coldCounts: { tools: 6, agents: 1, failed: 2 } }, tree.items[1]] }).tools, hot.tools);
+  // Older cold items without counters still render.
+  assert.equal(summarize({ items: [{ ...light, cold: true }] }).tools, 3);
 });
