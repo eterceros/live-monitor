@@ -72,3 +72,8 @@ test('the route and the menu are wired, with the strings in all four languages',
   }
   assert.match(es.topbar.settings.versionWarn, /^tienes \{text\}/);
 });
+
+test('an uncounted `behind` reads as unknown, never as up to date', () => {
+  const menu = readFileSync(join(web, 'components', 'topbar', 'SettingsMenu.jsx'), 'utf8');
+  assert.match(menu, /behind == null \? S\.versionUnknown/);
+});

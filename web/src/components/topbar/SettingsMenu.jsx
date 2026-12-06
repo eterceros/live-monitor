@@ -117,8 +117,8 @@ function VersionRows({ t, open }) {
   const S = t.topbar.settings;
   const row = (key, label, v, offline = false) => {
     const behind = v.behind;
-    const text = offline ? S.versionOffline : !v.short ? S.versionUnknown : behind
-      ? fill(S.versionWarn, { text: fill(plural(behind, S.versionBehind), { n: behind }) })
+    const text = offline ? S.versionOffline : !v.short || behind == null ? S.versionUnknown : behind
+      ? fill(S.versionWarn, { text: plural(behind, S.versionBehind) })
       : S.versionCurrent;
     const warn = Boolean(behind) || Boolean(v.restartPending);
     return (
@@ -126,7 +126,7 @@ function VersionRows({ t, open }) {
         <span className="sm-ver-name">{label}</span>
         <code className="sm-ver-sha" title={v.subject ?? ''}>{v.short ?? '—'}</code>
         <span className="sm-ver-text">{text}</span>
-        {v.restartPending && <span className="sm-ver-restart">{fill(S.versionRestart, { short: report.board.diskCommit?.slice(0, 7) ?? '' })}</span>}
+        {v.restartPending && <span className="sm-ver-restart">{fill(S.versionRestart, { short: v.diskCommit?.slice(0, 7) ?? '' })}</span>}
       </li>
     );
   };
@@ -368,7 +368,7 @@ export default function SettingsMenu({
               <Icon name="chevron-right" />
             </button>
           </div>
-          <VersionRows t={t} open={Boolean(open)} />
+          <VersionRows t={t} open={pop.open} />
           <p className="sm-hint">
             <Icon name="info" />
             <span>{t.topbar.settings.hint}</span>

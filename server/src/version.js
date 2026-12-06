@@ -6,7 +6,8 @@ import { machines } from './machine.js';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const FETCH_EVERY_MS = 10 * 60_000;
-const INFO_TIMEOUT_MS = 4_000;
+const INFO_TIMEOUT_MS = 8_000;
+const FETCH_WAIT_MS = 4_000;
 
 // The commit the process started with: `HEAD` on disk moves on `git pull`, this
 // does not, so the two differ exactly when a restart is pending.
@@ -41,10 +42,13 @@ async function describe(sha, originMain) {
     const n = await git(['rev-list', '--count', `${sha}..${originMain}`]);
     if (ok(n)) behind = Number(n.stdout.trim()) || 0;
   }
-  return { commit: sha, short, date, subject: rest.join('\t') || null, behind };
+  return { commit: sha, short: short ?? sha.slice(0, 7), date, subject: rest.join('\t') || null, behind };
 }
 
-const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+function withTimeout(p, ms) {
+  let timer;
+  return Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), ms); })]).finally(() => clearTimeout(timer));
+}
 
 /**
  * @returns {Promise<{ board: object, runners: object[], originMain: string|null }>}
@@ -52,7 +56,8 @@ const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeo
  *   true when the checkout on disk has moved past it.
  */
 export async function versionReport() {
-  await refreshOrigin();
+  // The fetch runs on its own; the report waits for it only briefly, then uses the last known ref.
+  await withTimeout(refreshOrigin(), FETCH_WAIT_MS).catch(() => null);
   const git = upgradeHooks.git;
   const main = await git(['rev-parse', '--verify', BOARD_TRUNK]);
   const originMain = ok(main) && SHA_RE.test(main.stdout.trim()) ? main.stdout.trim() : null;
@@ -66,7 +71,9 @@ export async function versionReport() {
   const runners = await Promise.all(Object.values(machines()).filter((m) => m.kind === 'runner').map(async (m) => {
     try {
       const info = await withTimeout(m.info(), INFO_TIMEOUT_MS);
-      return { name: m.name, online: true, ...(await describe(info?.commit, originMain)) };
+      const d = await describe(info?.commit, originMain);
+      const disk = SHA_RE.test(String(info?.diskCommit ?? '')) ? info.diskCommit : null;
+      return { name: m.name, online: true, ...d, diskCommit: disk, restartPending: Boolean(d.commit && disk && d.commit !== disk) };
     } catch {
       return { name: m.name, online: false, commit: null, short: null, date: null, subject: null, behind: null };
     }
