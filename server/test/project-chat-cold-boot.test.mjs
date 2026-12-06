@@ -1,12 +1,11 @@
 import './isolate.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { removeTreeReported } from './teardown.mjs';
+import { removeTreeReported, tempDir } from './teardown.mjs';
 
 /**
  * The boot wiring of the cold store with snapshots on (`index.js`): the
@@ -58,7 +57,7 @@ const OLD = Date.now() - 3 * DAY;
 const snapDir = () => path.join(dir, 'snapshots');
 
 before(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-coldboot-'));
+  dir = tempDir('hfsmon-coldboot-');
   const dataDir = path.join(dir, 'data');
   mkdirSync(dataDir, { recursive: true });
   const repo = path.join(dir, 'hfs');

@@ -2,14 +2,13 @@ import './isolate.mjs';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, mkdtempSync, readdirSync, rmSync, utimesSync, renameSync,
+  readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, rmSync, utimesSync, renameSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from './isolate.mjs';
-import { removeTreeReported } from './teardown.mjs';
+import { removeTreeReported, tempDir } from './teardown.mjs';
 import { readTasksFileMerged } from '../src/splitfmt.js';
 import { coldPath, coldChatDir, coldHolderDir, DETAIL_FIELDS, finishedAt } from '../src/coldstore.js';
 import { durableHooks, generationPath } from '../src/durable.js';
@@ -887,7 +886,7 @@ const OLD = Date.now() - 3 * DAY;
 let seeded;
 
 before(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-cold-'));
+  dir = tempDir('hfsmon-cold-');
   const dataDir = path.join(dir, 'data');
   mkdirSync(dataDir, { recursive: true });
   const repo = path.join(dir, 'hfs');

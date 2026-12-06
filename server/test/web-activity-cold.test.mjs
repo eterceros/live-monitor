@@ -69,7 +69,7 @@ test('a fetched detail with nothing to draw says so', () => {
 // The head's counting, lifted out of the component source and run: a cooled
 // item without children must read the same as it did before cooling.
 const summarize = (() => {
-  const from = activity.indexOf('const READS');
+  const from = activity.indexOf('const isWaiting');
   const to = activity.indexOf('/** Seconds between two stamps');
   assert.ok(from > 0 && to > from, 'summarize source not found');
   return new Function(`${activity.slice(from, to)}\nreturn summarize;`)();
