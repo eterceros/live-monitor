@@ -68,14 +68,15 @@ test('a canvas title comes from the call summary, never from a path or a URL', (
   assert.equal(canvasTitle({}), CANVAS_FALLBACK);
 });
 
-test('only a held Artifact call or a question waits for the person; reads pass', () => {
-  assert.match(activity, /const READS = new Set\(\['list', 'read', 'quickstart', 'get', 'query'\]\)/);
-  const from = activity.indexOf('const READS');
+test('only a running question waits for the person; an Artifact call never does (the gate asks in the chat)', () => {
+  assert.doesNotMatch(activity, /const READS/);
+  const from = activity.indexOf('const isWaiting');
   const to = activity.indexOf('function walk');
-  const { isWaiting } = new Function(`${activity.slice(from, to).replace(/const STATUS_ICON[^]*/, '')}; return { isWaiting };`)();
+  const { isWaiting } = new Function(`${activity.slice(from, to)}; return { isWaiting };`)();
   const run = (name, summary) => isWaiting({ status: 'running', name, summary });
-  assert.equal(run('Artifact', 'publish: x'), true);
-  assert.equal(run('Artifact', 'update'), true);
+  assert.equal(run('Artifact', 'publish: x'), false);
+  assert.equal(run('Artifact', 'update'), false);
+  assert.equal(run('Artifact', 'delete'), false);
   assert.equal(run('ArtifactData', 'list'), false);
   assert.equal(run('ArtifactComments', 'read'), false);
   assert.equal(run('AskUserQuestion', 'pregunta: ¿?'), true);

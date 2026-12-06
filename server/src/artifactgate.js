@@ -5,9 +5,11 @@
 // (a `PreToolUse` hook in pipeline.js) decides `design` — whether this session
 // is a design session — and parks the confirmation; this module only judges.
 //
-// It fails closed, the opposite of the `gh` gate: an action it does not know,
-// or one that is missing (the tool publishes when `action` is omitted), asks a
-// person first. The only thing that passes without asking is a known read.
+// It fails closed, the opposite of the `gh` gate: an action it does not know
+// asks a person first. What passes without asking is a known read, and — when
+// the board's «Confirmar Claude Design» setting is off, its default — a known
+// write or a call with no action (the tool publishes when `action` is omitted).
+// The wiring passes that setting in as `confirm`.
 
 export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
 
@@ -18,6 +20,13 @@ export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
 // asks only in plan mode and is denied outside it). Compared exactly: `LIST` or ` list` is not on the
 // list, so it asks.
 export const READ_ACTIONS = ['list', 'read', 'quickstart', 'get', 'query'];
+
+// Actions that change something and that the «Confirmar Claude Design» setting
+// (`artifactConfirm`, off by default) lets through without asking when it is
+// off. A missing action is a publish (the tool's default) and counts too.
+// `delete` is not here on purpose: it always asks (and outside plan mode it is
+// denied). An action on neither list — a new one from a later SDK — still asks.
+export const WRITE_ACTIONS = ['publish', 'update', 'str_replace', 'batch', 'set', 'pin', 'unpin', 'open', 'reply', 'resolve', 'watch', 'unwatch'];
 
 // The one answer that lets a held call through. Anything else — "Other",
 // another label, free text — is a no.
@@ -37,16 +46,19 @@ function actionOf(input) {
 }
 
 /**
- * @param {{ tool: string, input?: object, design: boolean, subagent?: boolean, planMode?: boolean }} args
+ * @param {{ tool: string, input?: object, design: boolean, subagent?: boolean, planMode?: boolean, confirm?: boolean }} args
  *   `design` is true only when the session was launched as a design session;
  *   it must never be derived from issue or plan text. `planMode` is true only
  *   when the session really runs under the CLI's plan permission mode: that is
  *   the one place where `Artifact` `delete` can be confirmed (measured, ADR-0082);
  *   anywhere else the CLI refuses it whatever the person answers, so it is denied
- *   up front instead of asking a question that cannot matter.
- * @returns {{ decision: 'allow'|'ask'|'deny', reason: string }}
+ *   up front instead of asking a question that cannot matter. `confirm` is the
+ *   `artifactConfirm` setting for the task's project: only an explicit `false`
+ *   lets a known write through without asking (`auto: true` on the verdict), so
+ *   a caller that forgets it keeps asking.
+ * @returns {{ decision: 'allow'|'ask'|'deny', reason: string, auto?: true }}
  */
-export function artifactVerdict({ tool, input, design, subagent = false, planMode = false } = {}) {
+export function artifactVerdict({ tool, input, design, subagent = false, planMode = false, confirm = true } = {}) {
   if (!isArtifactTool(tool)) return { decision: 'allow', reason: 'not an Artifact tool' };
   if (design !== true) {
     return { decision: 'deny', reason: 'Esta sesión no es una sesión de diseño: las herramientas Artifact no están disponibles aquí.' };
@@ -57,10 +69,13 @@ export function artifactVerdict({ tool, input, design, subagent = false, planMod
   }
   const what = action === null ? 'sin acción (publica por omisión)' : action;
   if (subagent) {
-    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos; ${tool} ${what} lo hace el hilo principal, con confirmación.` };
+    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos; ${tool} ${what} lo hace el hilo principal.` };
   }
   if (tool === 'Artifact' && action === 'delete' && planMode !== true) {
     return { decision: 'deny', reason: DELETE_UNAVAILABLE };
+  }
+  if (confirm === false && (action === null || WRITE_ACTIONS.includes(action))) {
+    return { decision: 'allow', auto: true, reason: `${tool} ${what}: «Confirmar Claude Design» está apagado, no se pregunta` };
   }
   return { decision: 'ask', reason: `${tool} ${what} publica, cambia o borra: hace falta que una persona lo confirme.` };
 }

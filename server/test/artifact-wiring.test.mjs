@@ -15,6 +15,10 @@ before(async () => {
   pipeline = await import('../src/pipeline.js');
   ({ store } = await import('../src/store.js'));
   ({ config } = await import('../src/config.js'));
+  // These tests pin the asking gate: «Confirmar Claude Design» on. The board's
+  // default (off) is covered by artifact-confirm-off.test.mjs.
+  const { settings } = await import('../src/settings.js');
+  settings.update({ artifactConfirm: true });
 });
 
 // The product unrefs its timers (the server stays alive through its own

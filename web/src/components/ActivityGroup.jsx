@@ -49,13 +49,13 @@ export function canvasTitle(item) {
 }
 
 /**
- * Tools that stop and wait for the person's answer while they run: a question,
- * or an Artifact call the publish gate holds (server/src/artifactgate.js).
+ * A tool that stops and waits for the person's answer while it runs: only a
+ * question. A running Artifact call may or may not be held by the publish gate
+ * (server/src/artifactgate.js: it asks only with «Confirmar Claude Design» on, or
+ * to delete); when it does ask, the chat shows the board's own pending question,
+ * which is the real waiting signal, so the call itself never counts here.
  */
-const READS = new Set(['list', 'read', 'quickstart', 'get', 'query']); // artifactgate.js READ_ACTIONS: these pass without asking
-// A read's summary is the bare action; a publish's is «publish: <title>» (summarizeToolInput in claude.js).
-const isWaiting = (item) => item.status === 'running' && (item.name === 'AskUserQuestion'
-  || (/^Artifact(Comments|Data)?$/.test(item.name ?? '') && !READS.has(String(item.summary ?? '').split(':')[0].trim())));
+const isWaiting = (item) => item.status === 'running' && item.name === 'AskUserQuestion';
 
 function walk(items, fn) {
   for (const i of items ?? []) { fn(i); walk(i.children, fn); }

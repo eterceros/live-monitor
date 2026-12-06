@@ -101,7 +101,7 @@ export default {
     backToAuto: 'Back to automatic: the full flow takes it up again (triage, fix, tests and PR)',
     markManual: 'Mark as manual: the board starts nothing on its own',
     design: 'Design canvases',
-    designOn: 'This task’s automatic phases can use Artifact (Claude Design canvases); publishing, pushing and pinning still ask for your confirmation; deleting is not available to them',
+    designOn: 'This task’s automatic phases can use Artifact (Claude Design canvases); whether publishing, pushing or pinning asks for your confirmation is up to the «Confirm Claude Design» setting; deleting is not available to them',
     designOff: 'Give this task’s automatic phases the Artifact tool (Claude Design canvases). Chats already have it',
     planChanges: 'Ask about plan changes',
   },
