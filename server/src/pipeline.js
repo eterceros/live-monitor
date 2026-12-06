@@ -2856,6 +2856,7 @@ function startPipeline(task, resumeFrom = 'assigned') {
     })
     .finally(() => {
       ctl.active = false;
+      delete task.stopRequestedAt;
       if (runStops.get(key) === ctl) runStops.delete(key);
       running.delete(key);
       // Nothing plans once the run is over: a planning still open was left
@@ -2884,6 +2885,10 @@ function settleStopped(task) {
   store.setState(task, 'error', { error: `Stopped by you at ${PHASE_LABEL[phase]}. Use Retry.` });
   task.errorCode = 'stopped';
   task.errorInfo = { phase };
+  // A plan cut while it waited for your yes: its bubble says so instead of
+  // «waiting for your decision». «Reintentar» asks again and puts it back to pending.
+  const record = task.workPlan;
+  if (record?.awaitingApproval && record.messageId) patchPlanBubble(task, record.messageId, { status: 'stopped' });
   store.addLog(task, 'stop', `⏹ the run stopped at ${PHASE_LABEL[phase]}; «Retry» resumes from there`);
 }
 
@@ -2910,6 +2915,8 @@ export function stopTask(issue) {
   if (task.moving && !task.moving.error) throw conflict('The task is moving to another machine');
   if (ctl.stopped) return { stopping: true };
   ctl.stopped = true;
+  // On disk too: a board restarted before the run ends still knows it was a stop (see store.js).
+  task.stopRequestedAt = new Date().toISOString();
   const phase = normalizePhase(task.phase) ?? 'assigned';
   store.addLog(task, 'stop', `⏹ stop requested by you at ${PHASE_LABEL[phase]}`);
   store.touch(task);
@@ -4572,8 +4579,17 @@ export const approvalRuleFor = (autoApprove) => (autoApprove
   ? `El tablero aprueba solo los primeros cambios (hasta ${PLAN_CHANGE_ASK_FROM - 1} por tarea, ${PLAN_AUTO_CHANGES_MAX} en todo el plan) y los deja anotados para la persona; a partir de ahí decide la persona. La herramienta te dice si se aplicó.`
   : 'La persona decide; nada cambia sin su sí, y la herramienta te dice si se aplicó.');
 
-/** Whether a task's plan changes are approved by the board (`'auto'`, the default) or always asked (`'ask'`). */
-export const planChangeApprovalOf = (task) => (task?.planChangeApproval === 'ask' ? 'ask' : 'auto');
+/**
+ * Whether a task's plan changes are approved by the board (`'auto'`) or always
+ * asked (`'ask'`). The card's switch decides when it was set; otherwise a task
+ * that asks you to approve its plan («Aprobar plan» on, on the card or by the
+ * project) asks you its changes too — whoever wanted to review the plan
+ * reviews what changes in it — and every other task is `'auto'`.
+ */
+export const planChangeApprovalOf = (task) => {
+  if (task?.planChangeApproval === 'ask' || task?.planChangeApproval === 'auto') return task.planChangeApproval;
+  return task && approvePlanWanted(task) ? 'ask' : 'auto';
+};
 
 /**
  * One `propose_change` call: validate, approve, apply. The proposal is always

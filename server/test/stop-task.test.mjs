@@ -289,3 +289,24 @@ test('con el lock de git del worktree tomado, el corte espera a que se suelte', 
   assert.deepEqual(sdk.order, ['interrupt']);
   assert.equal(task.errorCode, 'stopped');
 });
+
+test('detener con el plan esperando tu aprobación: la burbuja queda «detenida» y la marca en disco se limpia al terminar', T, async () => {
+  hungSdk();
+  const task = freshTask();
+  const chat = task.chats[0];
+  const bubble = store.pushChat(task, chat, { role: 'plan', source: 'board', scope: 'task', version: 1, status: 'pending', ts: new Date().toISOString() });
+  pipeline.pipelineHooks.run = async (t) => {
+    t.phase = 'fixing';
+    t.workPlan = { id: `w${n}`, status: 'ready', version: 1, messageId: bubble.id, awaitingApproval: true };
+    await new Promise((resolve) => { t.__wait = resolve; });   // parked like awaitPlanApproval
+  };
+  pipeline.startPipelineOf(task, 'fixing');
+  await until(() => pipeline.isRunning(keyOf(task)), 'the run');
+  pipeline.stopTask(keyOf(task));
+  assert.ok(task.stopRequestedAt, 'la parada pedida queda en la tarea (y en disco)');
+  task.__wait();
+  await until(() => !pipeline.isRunning(keyOf(task)), 'the end of the run');
+  assert.equal(task.errorCode, 'stopped');
+  assert.equal(chat.messages.find((m) => m.id === bubble.id).status, 'stopped', 'sin «esperando tu decisión»');
+  assert.equal(task.stopRequestedAt, undefined);
+});

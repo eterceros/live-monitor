@@ -48,6 +48,10 @@ writeFileSync(path.join(DIR, 'tasks.json'), JSON.stringify({
   12: base(12, { state: 'triage', waitingOn: 'install' }),
   // The board died half-way through a stop: its saved stop commands are still owed.
   13: base(13, { stack: { status: 'stopping', error: null, services: { app: { label: 'App', port: 18082, healthy: true, stop: { command: 'x', cwd: '.', env: {}, timeoutMs: 1000, machine: 'local' } } } } }),
+  // «Detener» pressed and the board restarted before the run ended.
+  14: base(14, { state: 'fixing', phase: 'fixing', stopRequestedAt: '2026-12-06T10:00:00.000Z' }),
+  // The same while the plan waited for approval (a state boot does not park).
+  15: base(15, { state: 'plan_ready', phase: 'fixing', stopRequestedAt: '2026-12-06T10:00:00.000Z', pending: { id: 'plan-1', kind: 'plan' } }),
 }));
 const { store } = await import('../src/store.js');
 after(() => {
@@ -138,4 +142,21 @@ test('la espera por la instalación no sobrevive a un reinicio', () => {
 test('toda tarea arranca con su marcador de cuota, aunque se escribiera antes de que existiera', () => {
   assert.equal(store.get(1).quotaPark, null);
   assert.equal(store.get(10).quotaPark, null);
+});
+
+test('una parada pedida antes del reinicio termina como parada: error «stopped», sin volver a arrancar', () => {
+  const t = store.get(14);
+  assert.equal(t.state, 'error');
+  assert.equal(t.errorCode, 'stopped');
+  assert.deepEqual(t.errorInfo, { phase: 'fixing' });
+  assert.match(t.error, /^Stopped by you at /);
+  assert.equal(t.stopRequestedAt, undefined, 'la marca no sobrevive al arranque');
+});
+
+test('una parada pedida con el plan esperando aprobación no deja el plan aprobable tras el reinicio', () => {
+  const t = store.get(15);
+  assert.equal(t.state, 'error');
+  assert.equal(t.errorCode, 'stopped');
+  assert.equal(t.pending, null);
+  assert.equal(t.stopRequestedAt, undefined);
 });

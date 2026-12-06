@@ -233,3 +233,16 @@ test('el prompt de reparación dice quién aprueba, según el modo de la tarea',
   assert.doesNotMatch(prompts[0], /nada cambia sin su sí/);
   assert.match(prompts[1], /La persona decide; nada cambia sin su sí/);
 });
+
+test('con «Aprobar plan» activado, los cambios del plan se preguntan por defecto; el interruptor de la tarjeta manda', async () => {
+  const task = freshTask({ approvePlan: 'on' });
+  assert.equal(pipeline.planChangeApprovalOf(task), 'ask', 'quien aprueba el plan aprueba sus cambios');
+  const { record, t } = freshRecord();
+  const host = pipeline.planHostsForTest.fixPlanHost(task, record);
+  const r = await proposeOnce(task, host, t, 1, { answer: 'Aplicar el cambio' });
+  assert.equal(r.parked, true, 'el primer cambio ya se pregunta');
+
+  task.planChangeApproval = 'auto';
+  assert.equal(pipeline.planChangeApprovalOf(task), 'auto', 'elegido en la tarjeta, gana');
+  assert.equal(pipeline.planChangeApprovalOf(freshTask({ approvePlan: 'off' })), 'auto');
+});

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Markdown from './Markdown.jsx';
 import MicButton from './MicButton.jsx';
-import { useDictation, dictationSupport, useStopDictationOnEscape } from '../useDictation.js';
+import { useDictation, dictationSupport, useStopDictationOnEscape, typingKey } from '../useDictation.js';
 import { useAutoGrow } from '../useAutoGrow.js';
 import Icon from './Icon.jsx';
 import { useStrings } from '../i18n/useStrings.js';
@@ -145,6 +145,7 @@ export default function PlanReview({
               className="plan-feedback" ref={feedbackRef} autoFocus rows={3}
               placeholder={dictation.listening ? t.chat.listening : t.chat.plan.feedbackPlaceholder}
               value={feedback} onChange={(e) => setFeedback(e.target.value)}
+              onKeyDown={(e) => { if (dictation.listening && typingKey(e)) dictation.abort(); }}
             />
             <MicButton
               className="mic-inline" listening={dictation.listening} support={micSupport}

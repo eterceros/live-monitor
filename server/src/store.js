@@ -8,6 +8,7 @@ import { migrateChats, resetChatsOnBoot, chatById, chatsOf, MAX_CHAT_MESSAGES } 
 import { settings } from './settings.js';
 import { familyOf } from './models.js';
 import { EFFORT_LEVELS } from './effort.js';
+import { PHASE_LABEL, normalizePhase } from './phases.js';
 import { requireProject } from './machine.js';
 import { metricsHooks } from './metrics.js';
 import { DEFAULT_PROJECT_ID, coerceKey, isProjectId, keyOf, tasksFileOf } from './keys.js';
@@ -245,6 +246,22 @@ class Store extends EventEmitter {
         t.phase ??= t.state;
         t.state = 'error';
         t.error = 'The server restarted during this phase. Use Retry.';
+      }
+      // «Detener» pressed and the board restarted before the run ended: it
+      // ends as the stop it was, not as an interrupted phase. Nothing restarts
+      // a run on boot either way; this keeps the card saying «stopped by you».
+      // Also a state boot does not park (a plan waiting for approval, a run
+      // resumed at the PR): approving it later must not start what you stopped.
+      if (t.stopRequestedAt) {
+        const phase = normalizePhase(t.phase ?? (t.state === 'plan_ready' ? 'fixing' : t.state)) ?? 'assigned';
+        if (t.state !== 'error') t.prevState = t.state;
+        t.state = 'error';
+        t.phase = phase;
+        t.error = `Stopped by you at ${PHASE_LABEL[phase] ?? phase}. Use Retry.`;
+        t.errorCode = 'stopped';
+        t.errorInfo = { phase };
+        t.pending = null;
+        delete t.stopRequestedAt;
       }
       t.demoBusy = false;
       t.qaBusy = false;

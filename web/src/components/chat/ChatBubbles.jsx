@@ -23,7 +23,7 @@ import { isPublishQuestion, publishTarget, PUBLISH_COPY } from '../../publishQue
 const DELIVERY_ICON = { pending: 'hourglass', inline: 'forward', next: 'skip', discarded: 'ban' };
 
 /** The states of a plan in the thread; a task plan adds `planning` and `failed`, since the board plans it before it is ever pending. */
-const PLAN_STATES = ['pending', 'approved', 'revise', 'expired'];
+const PLAN_STATES = ['pending', 'approved', 'revise', 'expired', 'stopped'];
 
 const join = (v) => (Array.isArray(v) ? v.join(', ') : v);
 

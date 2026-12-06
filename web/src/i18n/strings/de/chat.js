@@ -165,6 +165,7 @@ export default {
       expired: 'ohne Entscheidung abgelaufen',
       planning: 'wird geplant…',
       failed: 'konnte nicht geplant werden',
+      stopped: 'gestoppt: «Erneut versuchen» fragt erneut',
     },
     stale: 'wartet nicht mehr',
     board: 'Board',

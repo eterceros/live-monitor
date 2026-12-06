@@ -6,7 +6,7 @@ import {
 } from '../modelRules.js';
 import { sameTask } from '../taskKey.js';
 import { latestPhaseModel, modelEffortLabel, taskMeta } from '../status.js';
-import { useDictation, dictationSupport, useStopDictationOnEscape } from '../useDictation.js';
+import { useDictation, dictationSupport, useStopDictationOnEscape, typingKey } from '../useDictation.js';
 import { useSpeech, speechSupport, primeSpeech } from '../useSpeech.js';
 import { useHandsFree } from '../useHandsFree.js';
 import { VoiceReplayContext, lastSpokenReply } from '../voiceReplay.js';
@@ -1070,8 +1070,7 @@ export default function ChatPanel({
             onKeyDown={(e) => {
               // Typing over a dictation: the microphone steps aside (nothing else is
               // written), or its next result would put its words over what was typed.
-              if (dictation.listening && !e.nativeEvent.isComposing
-                && ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || e.key === 'Backspace' || e.key === 'Delete')) { // i18n-ok: KeyboardEvent.key
+              if (dictation.listening && typingKey(e)) {
                 handsFree.end();
                 dictation.abort();
               }

@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Markdown from './Markdown.jsx';
 import MicButton from './MicButton.jsx';
-import { useDictation, dictationSupport, useStopDictationOnEscape } from '../useDictation.js';
+import { useDictation, dictationSupport, useStopDictationOnEscape, typingKey } from '../useDictation.js';
 import { useAutoGrow } from '../useAutoGrow.js';
 import { useAttachments } from '../useAttachments.js';
 import { VoiceReplayContext } from '../voiceReplay.js';
@@ -245,6 +245,8 @@ function ChoiceDialog({
                     className="option-input" ref={otherRef} autoFocus rows={2}
                     placeholder={dictation.listening ? t.chat.listening : t.chat.question.otherPlaceholder}
                     value={d.other} onChange={(e) => setOther(e.target.value)} onClick={(e) => e.stopPropagation()}
+                    // Typing over a dictation stops the microphone, as in the chat.
+                    onKeyDown={(e) => { if (dictation.listening && typingKey(e)) dictation.abort(); }}
                   />
                   <MicButton
                     className="mic-inline" listening={dictation.listening} support={micSupport}

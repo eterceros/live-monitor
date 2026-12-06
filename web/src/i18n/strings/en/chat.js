@@ -165,6 +165,7 @@ export default {
       expired: 'expired without a decision',
       planning: 'planning…',
       failed: 'could not be planned',
+      stopped: 'stopped: «Retry» asks for it again',
     },
     stale: 'no longer waiting',
     board: 'Board',
