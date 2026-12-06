@@ -202,7 +202,7 @@ export default function ActivityGroup({ activity, owner = null, chatId = null })
  * forgotten, and a later cooling fetches afresh instead of showing it again.
  */
 function useColdDetail(item, open, ctx) {
-  const [cold, setCold] = useState(null); // null | { state: 'loading' | 'error' } | { state: 'ok', detail }
+  const [cold, setCold] = useState(null); // null | { state: 'loading' | 'busy' | 'error' } | { state: 'ok', detail }
   const fetched = useRef(false);
   const owner = ctx?.owner;
   const canAsk = Boolean(item.cold && owner?.kind === 'project' && owner.project && owner.machine && ctx.chatId);
@@ -219,7 +219,9 @@ function useColdDetail(item, open, ctx) {
     setCold({ state: 'loading' });
     api.activityDetail(owner.project, owner.machine, ctx.chatId, item.id)
       .then((r) => { if (!live) return; fetched.current = true; setCold({ state: 'ok', detail: r?.detail ?? {} }); })
-      .catch(() => { if (live) setCold({ state: 'error' }); });
+      // 503: the cold file is there but could not be read right now (a scanner
+      // holding it) — worth another try. Anything else: the detail is gone.
+      .catch((e) => { if (live) setCold({ state: e?.status === 503 ? 'busy' : 'error' }); });
     return () => { live = false; };
   }, [open, item.cold, item.id, canAsk]); // owner and chatId are folded into canAsk
   // Warmed mid-fetch or after it: no overlay, no «loading» left behind.
@@ -362,6 +364,7 @@ function ActivityItem({ item: raw, now, depth = 0, ctx = null }) {
         <div className="ac-detail">
           {cold?.state === 'loading' && <p className="ac-dim">{t.chat.activity.loadingDetail}</p>}
           {cold?.state === 'error' && <p className="ac-dim" role="status">{t.chat.activity.detailUnavailable}</p>}
+          {cold?.state === 'busy' && <p className="ac-dim" role="status">{t.chat.activity.detailBusy}</p>}
           {emptyCold && <p className="ac-dim">{t.chat.activity.noDetail}</p>}
           {item.command && <pre className="ac-cmd">$ {item.command}</pre>}
           {isAgent && item.text && <div className="ac-agent-text">{item.text}</div>}

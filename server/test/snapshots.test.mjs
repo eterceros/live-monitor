@@ -314,3 +314,36 @@ test('the hourly timer runs `before` (the cooling in flight), the flush, the sna
   }
   assert.deepEqual(order.slice(0, 3), ['before', 'flush', 'after-linked']);
 });
+
+test('takeSnapshot: a cold file that cannot be linked (nor copied) leaves the snapshot invalid, never counted as good', async () => {
+  const dir = tempDir('hfsmon-snapcold-');
+  seedCold(dir, 5);
+  const real = { link: snaps.snapshotHooks.link, copy: snaps.snapshotHooks.copy };
+  const held = (from) => { if (String(from).endsWith('m3.json')) throw Object.assign(new Error('held by a scanner'), { code: 'EBUSY' }); };
+  snaps.snapshotHooks.link = async (from, to) => { held(from); return real.link(from, to); };
+  snaps.snapshotHooks.copy = async (from, to) => { held(from); return real.copy(from, to); };
+  let r;
+  let manifest;
+  try {
+    r = snaps.takeSnapshot('boot', { dataDir: dir });
+    await r.linked;
+    manifest = await r.checked;
+  } finally {
+    Object.assign(snaps.snapshotHooks, real);
+  }
+  assert.equal(manifest.valid, false, 'a snapshot missing cold files is not a good one');
+  assert.ok(manifest.problems.some((p) => /taskdata\/projectchats-cold/.test(p.rel) && /link/.test(p.problem)), JSON.stringify(manifest.problems));
+  assert.equal(listSnapshots(SNAP).find((s) => s.dir === r.dir)?.status, 'invalid');
+});
+
+test('the check measures the files in the worker: the main thread stats none of them', async () => {
+  const { checkSnapshotFiles } = await import('../src/snapshotcheck.js');
+  const dir = tempDir('hfsmon-snapcheck-');
+  writeFileSync(path.join(dir, 'a.json'), '{"a":1}');
+  writeFileSync(path.join(dir, 'b.json'), '[]');
+  const r = checkSnapshotFiles([{ rel: 'a.json', file: path.join(dir, 'a.json') }, { rel: 'b.json', file: path.join(dir, 'b.json') }]);
+  assert.deepEqual(r, { problems: [], bytes: 9 });
+  const src = readFileSync(path.join(HERE, '..', 'src', 'snapshots.js'), 'utf8');
+  const check = src.slice(src.indexOf('async function check('), src.indexOf('/** Deletes what retention says'));
+  assert.doesNotMatch(check, /statSync/, 'no per-file stat loop on the main thread');
+});

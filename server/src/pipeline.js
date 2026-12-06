@@ -6492,6 +6492,24 @@ export function chatTurnRunning(owner, chat) {
 setColdGuard(chatTurnRunning);
 
 /**
+ * Test seam: one session event driven as a live session delivers it, and a
+ * chat put in the states `chatTurnRunning` reads (each returns its undo).
+ */
+export const _chatTestSeams = {
+  onChatEvent: (owner, chat, live, ev) => onChatEvent(owner, chat, live, ev),
+  markStarting: (owner, chat, token = { sent: false }) => {
+    const key = liveKey(ownerKeyOf(owner), chat.id);
+    starting.set(key, token);
+    return () => { if (starting.get(key) === token) starting.delete(key); };
+  },
+  setLive: (owner, chat, live) => {
+    const key = liveKey(ownerKeyOf(owner), chat.id);
+    liveChats.set(key, live);
+    return () => { if (liveChats.get(key) === live) liveChats.delete(key); };
+  },
+};
+
+/**
  * The identity of whoever owns a chat, for every map, log and queue on the chat
  * path: a task's `<project>#<issue>`, or a holder's `<project>@<machine>`. The
  * two shapes cannot collide, so `liveKey` is unique across owners.

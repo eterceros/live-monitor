@@ -2,7 +2,7 @@ import './isolate.mjs';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, mkdtempSync, readdirSync, rmSync, utimesSync,
+  readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, mkdtempSync, readdirSync, rmSync, utimesSync, renameSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -228,7 +228,7 @@ test('coldDetailOf: 404 for an unknown chat, item, or a missing / damaged cold f
     assert.match(r.body.error, /cold store/);
   });
   assert.ok(lines.length >= 1, 'the damage is logged');
-  unlinkSync(f);
+  assert.equal(existsSync(f), false, 'the damaged file was moved aside');
   assert.equal(pc.coldDetailOf(h, chat.id, m.items[1].id).status, 404, 'missing file');
   assert.equal(m.items[0].cold, true);
   assert.throws(() => pc.warmColdItem(h, chat, m.items[0].id), /could not be read back/);
@@ -638,6 +638,221 @@ test('empty detail (8): an item with nothing to move stays as it is', async () =
   m.items[0].children = [];
   await pc.coolProjectChats({ now: NOW });
   assert.ok(!m.items.some((i) => i.cold));
+});
+
+/* ------------------------------------------------- second review fixes */
+
+/** A stamp as `quarantine` writes it, for `t` ms. */
+const stampAt = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+/** Starts from an empty cold store for this holder (earlier tests leave folders of chats that no longer exist). */
+const wipeCold = () => rmSync(coldHolderDir(DATA_DIR, KEY), { recursive: true, force: true });
+
+test('prune (review 2): cool → warm → prune → cool again leaves one live file; the set-aside copy goes past the grace', async () => {
+  wipeCold();
+  const { h, chat, m, f } = await cooledOnDisk();
+  const dir = path.dirname(f);
+  const msg = chat.messages.find((x) => x.id === m.id);
+  for (const it of [...msg.items]) assert.equal(pc.warmColdItem(h, chat, it.id), true);
+  pc.flushProjectChats();
+  rewrite(h);                                           // the .bak no longer lists it cold either
+  await pc.coolProjectChats({ now: Date.now() });
+  assert.equal(existsSync(f), false, 'no cold item left: set aside');
+  assert.equal(asideIn(dir, path.basename(f)).length, 1);
+
+  // A day later the warmed items cool again, merged from the set-aside copy.
+  await pc.coolProjectChats({ now: Date.now() + 2 * DAY });
+  assert.ok(msg.items.every((i) => i.cold));
+  assert.ok(existsSync(f));
+  pc.flushProjectChats();
+  await pc.coolProjectChats({ now: Date.now() + 2 * DAY });
+  assert.equal(asideIn(dir, path.basename(f)).length, 1, 'within the grace the copy stays');
+  await pc.coolProjectChats({ now: Date.now() + 9 * DAY });
+  assert.deepEqual(asideIn(dir, path.basename(f)), [], 'the live file is there: the copy goes past the grace');
+  assert.ok(existsSync(f));
+  assert.equal(pc.coldDetailOf(h, chat.id, msg.items[0].id).body.detail.output, 'the agent report');
+});
+
+test('prune (review 3): of several set-aside copies the newest comes back, the one coldFileOf reads; older ones go past the grace', async () => {
+  wipeCold();
+  const { h, chat, m, f, text } = await cooledOnDisk();
+  const dir = path.dirname(f);
+  const agentId = m.items[0].id;
+  const newer = JSON.parse(text);
+  newer.items[agentId].detail.output = 'the newer copy';
+  renameSync(f, `${f}.pruned-20200101T000000Z`);        // older, and sorted first by name
+  writeFileSync(`${f}.pruned-${stampAt(Date.now() - 60_000)}`, JSON.stringify(newer));
+  assert.equal(pc.coldDetailOf(h, chat.id, agentId).body.detail.output, 'the newer copy', 'what is read meanwhile');
+  await errorsDuring(() => pc.coolProjectChats({ now: Date.now() }));
+  assert.ok(existsSync(f), 'restored');
+  assert.equal(JSON.parse(readFileSync(f, 'utf8')).items[agentId].detail.output, 'the newer copy', 'the newest copy came back');
+  assert.deepEqual(asideIn(dir, path.basename(f)), [], 'the older one, past its grace, went');
+});
+
+test('index (review 4): a damaged cold file is read once, moved aside as .corrupt-, and not re-read for every unknown id', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  await pc.coolProjectChats({ now: NOW });
+  const f = fileOf(chat, m);
+  writeFileSync(f, '{"damaged');
+  const first = await errorsDuring(() => assert.equal(pc.warmColdItem(h, chat, 'toolu_nowhere_a'), false));
+  assert.ok(first.length >= 1, 'the damage is logged');
+  assert.equal(existsSync(f), false, 'it no longer holds the live name (snapshots list it no more)');
+  assert.equal(readdirSync(path.dirname(f)).filter((n) => n.startsWith(path.basename(f)) && n.includes('.corrupt-')).length, 1);
+  const again = await errorsDuring(() => {
+    for (let i = 0; i < 5; i++) assert.equal(pc.warmColdItem(h, chat, `toolu_nowhere_b${i}`), false);
+  });
+  assert.deepEqual(again, [], 'nothing read again');
+});
+
+test('index (review 4): a cold file that cannot be read now is never moved; it is retried after a while, not on every unknown id', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m, childAgentId } = pushTurn(h, chat);
+  await pc.coolProjectChats({ now: NOW });
+  const f = fileOf(chat, m);
+  const text = readFileSync(f, 'utf8');
+  unlinkSync(f);
+  mkdirSync(f);                                         // reading it fails with EISDIR, like a held file
+  writeFileSync(path.join(f, 'keep'), 'x');
+  const realNow = pc.coldHooks.now;
+  const t0 = Date.now();
+  pc.coldHooks.now = () => t0;
+  try {
+    const first = await errorsDuring(() => assert.equal(pc.warmColdItem(h, chat, 'toolu_nowhere_c'), false));
+    assert.ok(first.length >= 1);
+    assert.ok(existsSync(path.join(f, 'keep')), 'left where it was');
+    const again = await errorsDuring(() => {
+      for (let i = 0; i < 5; i++) assert.equal(pc.warmColdItem(h, chat, `toolu_nowhere_d${i}`), false);
+    });
+    assert.deepEqual(again, [], 'not re-read on every ask');
+    rmSync(f, { recursive: true });
+    writeFileSync(f, text);
+    pc.coldHooks.now = () => t0 + 60 * 60_000;
+    assert.equal(pc.warmColdItem(h, chat, childAgentId), true, 'retried later, and indexed then');
+  } finally {
+    pc.coldHooks.now = realNow;
+  }
+});
+
+test('index (review 4): an event on a chat builds its index in the background, yielding between files', async () => {
+  const h = reload();
+  const chat = h.chats[0];
+  const turns = Array.from({ length: 6 }, () => pushTurn(h, chat));
+  await pc.coolProjectChats({ now: NOW });
+  pc.flushProjectChats();
+  const back = reload();
+  const c = back.chats[0];
+  let ticks = 0;
+  let stop = false;
+  const spin = () => { if (!stop) { ticks += 1; setImmediate(spin); } };
+  setImmediate(spin);
+  try {
+    assert.equal(pc.warmForEvent(back, c, null, { kind: 'turn_start' }), false);
+    const building = pc._coldIndexBuildForTests?.(back, c);
+    assert.ok(building, 'started by the event');
+    await building;
+  } finally {
+    stop = true;
+  }
+  assert.ok(ticks >= turns.length, `the loop turned between files (${ticks})`);
+  for (const t of turns) writeFileSync(fileOf(c, t.m), '{"damaged');
+  const lines = await errorsDuring(() => assert.equal(pc.warmColdItem(back, c, 'toolu_nowhere_e'), false));
+  assert.deepEqual(lines, [], 'built: an unknown id reads no file');
+  for (const t of turns) rmSync(fileOf(c, t.m), { force: true });
+});
+
+test('prune (review 5): the .bak copies are not read when every cold file is one memory points at', async () => {
+  wipeCold();
+  const { f } = await cooledOnDisk();
+  const bak = generationPath(HEAVY, 0);
+  const stray = path.join(path.dirname(f), 'stray.json');
+  writeFileSync(bak, '{"damaged');
+  try {
+    const lines = await errorsDuring(() => pc.coolProjectChats({ now: Date.now() }));
+    assert.ok(!lines.some((l) => /poda en frío/.test(l)), lines.join('\n'));
+    writeFileSync(stray, '{"v":1,"items":{}}');
+    const lines2 = await errorsDuring(() => pc.coolProjectChats({ now: Date.now() }));
+    assert.ok(lines2.some((l) => /poda en frío/.test(l)), 'with something to prune it is read');
+    assert.ok(existsSync(stray), 'and, unreadable, nothing is pruned');
+  } finally {
+    rmSync(bak, { force: true });
+    rmSync(stray, { force: true });
+  }
+});
+
+test('prune (review 5): the cooling yields to the event loop before each holder\'s prune', async () => {
+  wipeCold();
+  const { f } = await cooledOnDisk();
+  const bak = generationPath(HEAVY, 0);
+  const stray = path.join(path.dirname(f), 'stray.json');
+  writeFileSync(bak, '{"damaged');
+  writeFileSync(stray, '{"v":1,"items":{}}');
+  const order = [];
+  const orig = console.error;
+  console.error = (...a) => { if (/poda en frío/.test(a.join(' '))) order.push('bak'); };
+  try {
+    setImmediate(() => order.push('immediate'));
+    await pc.coolProjectChats({ now: Date.now() });
+  } finally {
+    console.error = orig;
+    rmSync(bak, { force: true });
+    rmSync(stray, { force: true });
+  }
+  assert.deepEqual(order, ['immediate', 'bak']);
+});
+
+test('guard (review 7): a chat whose turn is still starting, or whose live session has a tree or a turn, is not cooled', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const old = pushTurn(h, chat);
+  const seams = pipeline._chatTestSeams;
+  chat.busy = false;
+  // Starting (the worktree is being prepared), chat.busy aside.
+  let undo = seams.markStarting(h, chat);
+  try {
+    assert.equal(pipeline.chatTurnRunning(h, chat), true);
+    assert.equal((await pc.coolProjectChats({ now: NOW })).cooled, 0);
+  } finally { undo(); }
+  // A live session with a tree.
+  undo = seams.setLive(h, chat, { activity: { items: [] }, session: { busy: false } });
+  try {
+    assert.equal(pipeline.chatTurnRunning(h, chat), true);
+    assert.equal((await pc.coolProjectChats({ now: NOW })).cooled, 0);
+  } finally { undo(); }
+  // A live session in a turn, no tree yet.
+  undo = seams.setLive(h, chat, { activity: null, session: { busy: true } });
+  try {
+    assert.equal(pipeline.chatTurnRunning(h, chat), true);
+    assert.equal((await pc.coolProjectChats({ now: NOW })).cooled, 0);
+  } finally { undo(); }
+  assert.ok(!old.m.items.some((i) => i.cold));
+
+  // Without the guard pipeline.js registers, a starting turn's chat would cool: the guard is what holds it.
+  undo = seams.markStarting(h, chat);
+  pc.setColdGuard(null);
+  try {
+    assert.ok((await pc.coolProjectChats({ now: NOW })).cooled > 0);
+  } finally {
+    pc.setColdGuard(pipeline.chatTurnRunning);
+    undo();
+  }
+  assert.equal(old.m.items[0].cold, true);
+});
+
+test('events (review 7): the session event path warms a cold item before applying the event to it', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  m.items[0].children[1].taskId = 'bg-task-late';
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(m.items[0].cold, true);
+  pipeline._chatTestSeams.onChatEvent(h, chat, { activity: null, tails: new Map() }, {
+    kind: 'task_done', taskId: 'bg-task-late', status: 'completed', summary: 'late report',
+  });
+  assert.equal(m.items[0].cold, undefined, 'warmed');
+  assert.equal(m.items[0].children[1].output, 'late report', 'and the event landed on it');
 });
 
 /* --------------------------------------------------- the real board */

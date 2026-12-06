@@ -229,6 +229,7 @@ export default {
     earlier: { one: '… {n} früherer Aufruf', other: '… {n} frühere Aufrufe' },
     loadingDetail: 'Details werden geladen…',
     detailUnavailable: 'Die Details konnten nicht geladen werden.',
+    detailBusy: 'Die Details können gerade nicht gelesen werden. Zum erneuten Versuch schließen und wieder öffnen.',
     noDetail: 'Es wurden keine Details aufbewahrt.',
     report: 'Bericht',
     working: 'arbeitet…',

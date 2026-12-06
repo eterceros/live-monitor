@@ -100,3 +100,36 @@ test('a cooled item counts its stripped subtree through coldCounts', () => {
   // Older cold items without counters still render.
   assert.equal(summarize({ items: [{ ...light, cold: true }] }).tools, 3);
 });
+
+test('a 503 (the cold file is there but cannot be read now) says «try again», and the next open asks again', () => {
+  assert.match(activity, /\.catch\(\(e\) => \{ if \(live\) setCold\(\{ state: e\?\.status === 503 \? 'busy' : 'error' \}\); \}\)/);
+  assert.match(activity, /cold\?\.state === 'busy' && <p className="ac-dim" role="status">\{t\.chat\.activity\.detailBusy\}<\/p>/);
+  // Only a 200 marks it fetched: a 503 (or a 404) leaves the next open free to ask.
+  assert.match(activity, /\.then\(\(r\) => \{ if \(!live\) return; fetched\.current = true;/);
+  assert.doesNotMatch(activity, /\.catch\([^)]*fetched\.current = true/);
+  for (const table of [es, en, fr, de]) assert.equal(typeof table.chat.activity.detailBusy, 'string');
+  assert.notEqual(en.chat.activity.detailBusy, en.chat.activity.detailUnavailable);
+});
+
+// The server's counts (`coldCountsOf`) fed to the web's head (`summarize`),
+// both run for real: a turn reads the same before and after cooling.
+test('server coldCountsOf + web summarize: the folded line is the same hot and cold', async () => {
+  const { coldCountsOf, DETAIL_FIELDS } = await import('../src/coldstore.js');
+  const agent = {
+    id: 'a', kind: 'agent', status: 'done', hiddenChildren: 4, output: 'r', text: 'n',
+    children: [
+      { id: 'r1', kind: 'tool', status: 'done' },
+      { id: 'b', kind: 'agent', status: 'done', hiddenChildren: 2, children: [{ id: 'x', kind: 'bash', status: 'error' }, { id: 'y', kind: 'tool', status: 'done' }] },
+      { id: 'e', kind: 'tool', status: 'error' },
+    ],
+  };
+  const tree = { items: [agent, { id: 'g', kind: 'tool', status: 'done', output: 'o' }] };
+  const hot = summarize(tree);
+  const cool = (i) => {
+    const c = { ...i, cold: true, coldCounts: coldCountsOf(i) };
+    for (const f of DETAIL_FIELDS) delete c[f];
+    return c;
+  };
+  const cold = summarize({ items: tree.items.map(cool) });
+  assert.deepEqual({ tools: cold.tools, agents: cold.agents, failed: cold.failed }, { tools: hot.tools, agents: hot.agents, failed: hot.failed });
+});
