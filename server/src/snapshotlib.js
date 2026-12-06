@@ -19,20 +19,30 @@ export const MANIFEST = 'manifest.json';
 export const DATA_SUBDIR = 'data';
 
 /** Pieces of a name that mark a copy, a quarantine or a temp file: never snapshotted. */
-const EXCLUDED_MARKS = ['.bak', '.bad-', '.bad', '.corrupt-', '.unadopted-', '.tmp', '.from-', '.legacy'];
+const EXCLUDED_MARKS = ['.bak', '.bad-', '.bad', '.corrupt-', '.unadopted-', '.tmp', '.from-', '.legacy', '.pruned-'];
 const excluded = (name) => EXCLUDED_MARKS.some((m) => name.includes(m));
+
+/**
+ * The project chats' cold store (`coldstore.js` COLD_SCOPE under taskdata/):
+ * thousands of small write-once files. The synchronous start-up snapshot leaves
+ * them out (`cold: false`) and links them after the port opens (`snapshots.js`).
+ */
+export const COLD_REL = 'taskdata/projectchats-cold';
 
 /**
  * The live data files: `*.json` at the top of `dataDir` and `taskdata/**\/*.json`,
  * minus backups, quarantined and temp files (and anything under a folder named
  * like one), minus `upgrade/`. Relative paths with forward slashes, sorted.
+ * `cold: false` leaves out the cold store (`COLD_REL`); `cold: 'only'` lists it alone.
  */
-export function liveFiles(dataDir) {
+export function liveFiles(dataDir, { cold = true } = {}) {
   const out = [];
   let top = [];
   try { top = readdirSync(dataDir, { withFileTypes: true }); } catch { return out; }
-  for (const e of top) {
-    if (e.isFile() && e.name.endsWith('.json') && !excluded(e.name)) out.push(e.name);
+  if (cold !== 'only') {
+    for (const e of top) {
+      if (e.isFile() && e.name.endsWith('.json') && !excluded(e.name)) out.push(e.name);
+    }
   }
   const walk = (rel) => {
     let entries = [];
@@ -40,11 +50,11 @@ export function liveFiles(dataDir) {
     for (const e of entries) {
       if (excluded(e.name)) continue;
       const child = `${rel}/${e.name}`;
-      if (e.isDirectory()) walk(child);
-      else if (e.isFile() && e.name.endsWith('.json')) out.push(child);
+      if (e.isDirectory()) { if (cold !== false || child !== COLD_REL) walk(child); } else if (e.isFile() && e.name.endsWith('.json')) out.push(child);
     }
   };
-  if (existsSync(path.join(dataDir, 'taskdata'))) walk('taskdata');
+  if (cold === 'only') walk(COLD_REL);
+  else if (existsSync(path.join(dataDir, 'taskdata'))) walk('taskdata');
   return out.sort();
 }
 

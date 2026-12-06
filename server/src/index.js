@@ -26,6 +26,7 @@ import {
 } from './pipeline.js';
 import {
   holderKey, getHolder, getHolderByKey, allHolders, holderMachines, migrateProjectChatsOnBoot, startProjectChatCooling, coldDetailOf,
+  coolProjectChats, projectChatCoolingIdle,
 } from './projectchats.js';
 import { registerIssueDraftRoutes } from './issuedraft.js';
 import { HOLDER_TAB } from './chattabs.js';
@@ -67,7 +68,7 @@ import { userPluginsRouter, userPluginHooks, pluginEvents, startPluginChecks, no
 import { warmBoardPlugins } from './boardplugin.js';
 import { quotaState, quotaEvents, resumeQuotaOnBoot } from './quota.js';
 import { dataHealth, dataHealthEvents } from './datahealth.js';
-import { startSnapshotTimer } from './snapshots.js';
+import { startSnapshotTimer, snapshotTimerActive } from './snapshots.js';
 import { usageState, usageEvents, usageRouter, usageHooks, startUsageProbe } from './usage.js';
 import { installCrashGuard } from './crashguard.js';
 import { runnerEvents } from './runner-client.js';
@@ -2136,8 +2137,11 @@ const promptCount = validatePrompts();
 // where a few seconds of work block nobody, and not on the first message of a chat.
 migrateProjectChatsOnBoot();
 // After that boot write: activity finished over a day ago moves its detail to the
-// cold store, through `persistHolder` (so the sweep stays quiet), then every hour.
-startProjectChatCooling();
+// cold store, through `persistHolder` (so the sweep stays quiet). At boot once the
+// start-up snapshot has linked the cold files; then right after each hourly
+// snapshot (below), never during one. With no snapshots, on its own hourly timer.
+const coolingAfterSnapshots = snapshotTimerActive();
+startProjectChatCooling(coolingAfterSnapshots ? { every: 0 } : {});
 
 bootHost = listenHost();
 server.listen(config.port, bootHost, () => {
@@ -2146,7 +2150,9 @@ server.listen(config.port, bootHost, () => {
   listening = true;
   // A snapshot of the data folder every hour, after a flush that wrote everything
   // (`snapshots.js`); the start-up one was taken before anything was written.
-  startSnapshotTimer(() => store.flush());
+  startSnapshotTimer(() => store.flush(), coolingAfterSnapshots
+    ? { before: projectChatCoolingIdle, after: () => coolProjectChats() }
+    : {});
   console.log(`hfs-monitor escuchando en http://localhost:${config.port}`);
   console.log(`acceso: ${describeAccess()}`);
   console.log(`proyecto: ${config.project.repoPath} (${config.github.repo})`);

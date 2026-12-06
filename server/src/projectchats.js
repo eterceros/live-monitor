@@ -1,5 +1,7 @@
-import './bootsnapshot.js';   // first: the start-up snapshot comes before any write
-import { readFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { bootSnapshot } from './bootsnapshot.js';   // first: the start-up snapshot comes before any write
+import {
+  readFileSync, mkdirSync, existsSync, statSync, readdirSync, rmSync, unlinkSync, renameSync,
+} from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
 import { store, movedFields, itemKind } from './store.js';
@@ -16,9 +18,9 @@ import {
   asideUnadopted, newerDataFiles, safeName,
 } from './splitfmt.js';
 import {
-  COLD_VERSION, DETAIL_FIELDS, coldHolderDir, coldChatDir, coldPath, pickDetail, coolable, readCold, writeCold,
+  COLD_VERSION, DETAIL_FIELDS, coldHolderDir, coldChatDir, coldPath, pickDetail, coolable, coldCountsOf, readCold, writeCold,
 } from './coldstore.js';
-import { readJsonDurable, quarantine as moveAside } from './durable.js';
+import { readJsonDurable, quarantine as moveAside, generationPath } from './durable.js';
 import { reportDataProblem, reportRead } from './datahealth.js';
 
 // Pure helpers live in `keys.js` (the runner imports them and must not pull in
@@ -55,6 +57,11 @@ const SWEEP_INTERVAL_MS = Number(process.env.HFSMON_SWEEP_INTERVAL_MS ?? 60_000)
 const COLD_AFTER_MS = Number(process.env.HFSMON_COLD_AFTER_MS ?? 24 * 60 * 60 * 1000);
 /** How often the cooling runs (and once at boot). 0 or less: only at boot. */
 const COLD_INTERVAL_MS = Number(process.env.HFSMON_COLD_INTERVAL_MS ?? 60 * 60 * 1000);
+/**
+ * How long a cold file nobody points at stays aside (`<name>.pruned-<stamp>`)
+ * before it is deleted; the same for `.tmp` and `.corrupt-` leftovers.
+ */
+const COLD_PRUNE_GRACE_MS = Number(process.env.HFSMON_COLD_PRUNE_GRACE_MS ?? 7 * 24 * 60 * 60 * 1000);
 /** Previous versions kept of the main file and of each data file (hard links: `durable.js`). */
 const GENERATIONS = 1;
 
@@ -105,6 +112,20 @@ const coolingDirs = new Set();
 /** The cooling in flight, so two never overlap. */
 let cooling = null;
 let coolTimer = null;
+/**
+ * Holders this process loaded whole from a main file read as itself and a data
+ * file read as itself: the only ones whose memory can say which cold files are
+ * unreferenced. A holder recovered from a `.bak`, loaded with an unreadable,
+ * missing or foreign data file, from the old one-file format, or created fresh
+ * (its main file entry lost) is never pruned in this process.
+ */
+const cleanLoaded = new Set();
+/** Cold chat folder → `{complete, ids}`: which cold top item holds a nested id (or `task:<taskId>`). */
+const nestedIdx = new Map();
+/** `.bak` file → `{mtimeMs, size, refs}`: what a holder's previous version still points at. */
+const bakRefsCache = new Map();
+/** Says whether a chat has a turn running now (`setColdGuard`); such a chat is never cooled. */
+let coldGuard = (_holder, chat) => Boolean(chat?.busy);
 
 export const holderKey = (project, machine) => `${project}@${machine}`;
 
@@ -149,12 +170,15 @@ export function loadProjectChats() {
   if (read.status !== 'ok') return;
   const raw = read.value;
   // Read from its previous version: the damaged file is aside, the name is written again soon.
-  if (read.source !== f) { dirty = true; if (!timer) arm(); }
+  const mainClean = read.source === f;
+  if (!mainClean) { dirty = true; if (!timer) arm(); }
   for (const [key, holder] of Object.entries(raw?.holders ?? {})) {
     if (!holder || typeof holder !== 'object' || holder.kind !== 'project') continue;
     const parsed = parseHolderKey(key);
     if (!parsed) continue;
-    if (holder[SPLIT_MARK]) loadHeavy(f, key, holder); else legacy = true;
+    let clean = false;
+    if (holder[SPLIT_MARK]) clean = loadHeavy(f, key, holder); else legacy = true;
+    if (clean && mainClean) cleanLoaded.add(key);
     holder.project = parsed.project;
     holder.machine = parsed.machine;
     holder.issue = null;
@@ -183,10 +207,13 @@ export function loadProjectChats() {
  * Puts a split holder's log and messages back from its data file. One that is
  * missing or unreadable is reported (an unreadable one is moved aside so the next
  * write cannot overwrite it); the holder starts with no history, and the
- * `.pre-split.bak` left at migration still has it.
+ * `.pre-split.bak` left at migration still has it. True when the data file was
+ * read as itself with nothing recovered, lost or united (`cleanLoaded`).
  */
 function loadHeavy(f, key, holder) {
+  let clean = true;
   const r = readHeavy(DATA_DIR, SCOPE, key);
+  if (r.ok && r.recovered) clean = false;
   if (r.ok && r.recovered) {
     const kept = moveAside(r.file, 'corrupt');
     // Its name is empty now: the recovered history is written back under it soon.
@@ -210,10 +237,12 @@ function loadHeavy(f, key, holder) {
       });
     }
     delete holder[SPLIT_MARK];
-    return;
+    return false;
   }
+  if (r.legacyName) clean = false;
   if (r.legacyName) console.error(`[projectchats] ${f}: el chat ${key} se leyó de ${r.file}, con el nombre antiguo; se reescribe con el nombre nuevo`);
   const lost = mergeHeavy(holder, r.heavy);
+  if (lost.log || lost.chats.length || lost.merged || lost.orphans.length) clean = false;
   if (lost.log || lost.chats.length) {
     console.error(`[projectchats] ${f}: el chat ${key} perdió en ${r.file}: ${lost.log ? 'el log ' : ''}${lost.chats.length ? `mensajes de ${lost.chats.join(', ')}` : ''}`);
   }
@@ -230,6 +259,7 @@ function loadHeavy(f, key, holder) {
     holder.log ??= [];
     holder.log.push({ ts: new Date().toISOString(), phase: 'chat', line });
   }
+  return clean;
 }
 
 /**
@@ -283,6 +313,9 @@ export function _resetProjectChatsForTests() {
   refreshing.clear();
   coldDrops.clear();
   coolingDirs.clear();
+  cleanLoaded.clear();
+  nestedIdx.clear();
+  bakRefsCache.clear();
 }
 
 function allowed(project, machine) {
@@ -656,17 +689,89 @@ export function persistHolder(holder, hint = null, changed = null) {
 // Cold activity: the detail of what finished long ago lives outside the hot file.
 
 /** True when the hot file on disk holds exactly what memory holds for this holder. */
-const holderClean = (key) => !heavyDirty.has(key) && !inflightKeys.has(key) && !legacy;
+const holderClean = (key) => !heavyDirty.has(key) && !inflightKeys.has(key) && !legacy && !noSplit;
 
-/** Removes the cold folders whose emptying is on disk now (asked before flush `no` started). */
+/** Whether memory may decide which of this holder's cold files nobody points at (`cleanLoaded`). */
+const prunable = (key) => cleanLoaded.has(key) && holderClean(key);
+
+/**
+ * Tells the cooling which chats have a turn running (`pipeline.js` registers
+ * its own: busy, starting, or with a live activity tree). Such a chat is not
+ * cooled at all this round, whatever its old turns say.
+ */
+export function setColdGuard(fn) {
+  coldGuard = typeof fn === 'function' ? fn : (_holder, chat) => Boolean(chat?.busy);
+}
+
+function chatRunning(holder, chat) {
+  try {
+    return Boolean(coldGuard(holder, chat));
+  } catch (e) {
+    console.error(`[projectchats] enfriado: no se pudo saber si el chat ${chat?.id} está en marcha (${e.message}); no se enfría`);
+    return true;
+  }
+}
+
+/** The time in a `quarantine` stamp (`20261205T120000Z`), in ms; NaN when it is not one. */
+function stampMs(stamp) {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(stamp ?? '');
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : NaN;
+}
+
+/** `<base>.pruned-<stamp>[-n]` / `<base>.corrupt-<stamp>[-n]`: `{base, tag, at}` or null. */
+function asideName(name) {
+  const m = /^(.*)\.(pruned|corrupt)-(\d{8}T\d{6}Z)(?:-\d+)?$/.exec(name);
+  return m ? { base: m[1], tag: m[2], at: stampMs(m[3]) } : null;
+}
+
+/** Moves a cold file or folder aside as `<name>.pruned-<stamp>`; it is deleted after the grace period. */
+function setAside(p) {
+  const kept = moveAside(p, 'pruned');
+  if (!kept) throw new Error(`could not move ${path.basename(p)} aside`);
+  return kept;
+}
+
+/**
+ * Where a message's cold detail is: its own file, or (when that is missing) the
+ * newest copy a prune set aside — of the file, or inside its chat's set-aside
+ * folder. A prune only sets aside what memory no longer points at; this is how a
+ * copy pointed at again within the grace period is still read.
+ */
+function coldFileOf(key, chatId, messageId) {
+  const f = coldPath(DATA_DIR, key, chatId, messageId);
+  if (existsSync(f)) return f;
+  const name = path.basename(f);
+  const cdir = path.dirname(f);
+  const hdir = path.dirname(cdir);
+  const found = [];
+  try {
+    for (const n of readdirSync(cdir)) {
+      const a = asideName(n);
+      if (a?.tag === 'pruned' && a.base === name) found.push({ p: path.join(cdir, n), at: a.at });
+    }
+  } catch { /* no folder */ }
+  try {
+    for (const n of readdirSync(hdir)) {
+      const a = asideName(n);
+      if (a?.tag !== 'pruned' || a.base !== path.basename(cdir)) continue;
+      const p = path.join(hdir, n, name);
+      if (existsSync(p)) found.push({ p, at: a.at });
+    }
+  } catch { /* no folder */ }
+  found.sort((x, y) => (y.at || 0) - (x.at || 0));
+  return found[0]?.p ?? f;
+}
+
+/** Removes the cold folders whose emptying is on disk now (asked before flush `no` started): set aside, deleted after the grace period. */
 function runColdDrops(no) {
   for (const [dir, after] of coldDrops) {
     if (after >= no || coolingDirs.has(dir)) continue;
     try {
-      rmSync(dir, { recursive: true, force: true });
+      if (existsSync(dir)) setAside(dir);
       coldDrops.delete(dir);
+      nestedIdx.delete(dir);
     } catch (e) {
-      console.error(`[projectchats] no se pudo borrar ${dir}: ${e.message}`);
+      console.error(`[projectchats] no se pudo apartar ${dir}: ${e.message}`);
     }
   }
 }
@@ -678,7 +783,9 @@ function runColdDrops(no) {
  */
 export function forgetColdChat(holder, chatId) {
   if (!holder || typeof chatId !== 'string') return;
-  coldDrops.set(coldChatDir(DATA_DIR, holderKey(holder.project, holder.machine), chatId), flushNo);
+  const dir = coldChatDir(DATA_DIR, holderKey(holder.project, holder.machine), chatId);
+  coldDrops.set(dir, flushNo);
+  nestedIdx.delete(dir);
 }
 
 /** The top-level item `itemId` of a chat, and its activity message. */
@@ -691,13 +798,18 @@ function topItemOf(chat, itemId) {
   return null;
 }
 
-/** The cold entry of one item: `{detail}` or null (no file, damaged file, no entry). */
-function coldEntry(key, chatId, messageId, itemId) {
-  const f = coldPath(DATA_DIR, key, chatId, messageId);
+/** One message's cold file: `readCold`'s answer (`ok`, `missing`, `busy`, `failed`), logged when it is not readable. */
+function readColdOf(key, chatId, messageId) {
+  const f = coldFileOf(key, chatId, messageId);
   const r = readCold(f);
-  if (r.status === 'failed') {
+  if (r.status === 'failed' || r.status === 'busy') {
     console.error(`[projectchats] ${f}: no se pudo leer (${(r.problems ?? []).map((p) => p.problem).join('; ')})`);
   }
+  return r;
+}
+
+/** The cold entry of an item in a read cold file, or null. */
+function entryIn(r, itemId) {
   if (r.status !== 'ok') return null;
   const entry = r.doc.items[itemId];
   return entry && entry.detail && typeof entry.detail === 'object' && !Array.isArray(entry.detail) ? entry : null;
@@ -707,7 +819,8 @@ function coldEntry(key, chatId, messageId, itemId) {
  * What `GET …/chats/:chatId/activity/:itemId/detail` answers: `{status, body}`.
  * A cold item's stripped fields come from its cold file; an item that is not
  * (or no longer) cold answers its own fields, so a page that saw it cold a
- * moment ago still gets them.
+ * moment ago still gets them. 503 when the file is there but cannot be read
+ * right now (a scanner holding it).
  */
 export function coldDetailOf(holder, chatId, itemId) {
   const chat = chatById(holder, chatId);
@@ -715,9 +828,100 @@ export function coldDetailOf(holder, chatId, itemId) {
   const found = topItemOf(chat, itemId);
   if (!found) return { status: 404, body: { error: 'that item is not in this chat' } };
   if (!found.item.cold) return { status: 200, body: { detail: pickDetail(found.item) } };
-  const entry = coldEntry(holderKey(holder.project, holder.machine), chat.id, found.message.id, itemId);
+  const r = readColdOf(holderKey(holder.project, holder.machine), chat.id, found.message.id);
+  if (r.status === 'busy') return { status: 503, body: { error: 'the cold store of that item cannot be read right now; try again' } };
+  const entry = entryIn(r, itemId);
   if (!entry) return { status: 404, body: { error: 'the detail of that item is not in its cold store' } };
   return { status: 200, body: { detail: entry.detail } };
+}
+
+/** Records which nested ids (and task ids) a cold top item holds. */
+function indexInto(idx, messageId, topId, children) {
+  const walk = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const i of list) {
+      if (!i || typeof i !== 'object') continue;
+      if (typeof i.id === 'string') idx.ids.set(i.id, { messageId, topId });
+      if (typeof i.taskId === 'string') idx.ids.set(`task:${i.taskId}`, { messageId, topId });
+      walk(i.children);
+    }
+  };
+  walk(children);
+}
+
+const idxOf = (dir) => {
+  let idx = nestedIdx.get(dir);
+  if (!idx) { idx = { complete: false, ids: new Map() }; nestedIdx.set(dir, idx); }
+  return idx;
+};
+
+/**
+ * The cold top item (of `coldTops`) whose stripped children hold `id`. The
+ * chat's cold files are read once per process to build the index (one read per
+ * message, not per item); after that an unknown id costs a map lookup. The
+ * cooling adds what it strips.
+ */
+function nestedOwner(key, chat, coldTops, id) {
+  const idx = idxOf(coldChatDir(DATA_DIR, key, chat.id));
+  let hit = idx.ids.get(id);
+  if (!hit && !idx.complete) {
+    let whole = true;
+    const byMessage = new Map();
+    for (const c of coldTops) {
+      // Only an item that had children can hide one; older cold items carry no counts.
+      if (c.item.coldCounts ? !(c.item.coldCounts.tools > 0) : c.item.kind !== 'agent') continue;
+      if (!byMessage.has(c.message)) byMessage.set(c.message, []);
+      byMessage.get(c.message).push(c.item);
+    }
+    for (const [message, tops] of byMessage) {
+      const r = readColdOf(key, chat.id, message.id);
+      if (r.status === 'busy' || r.status === 'failed') whole = false;
+      for (const top of tops) {
+        const e = entryIn(r, top.id);
+        if (e) indexInto(idx, message.id, top.id, e.detail.children);
+      }
+    }
+    idx.complete = whole;
+    hit = idx.ids.get(id);
+  }
+  if (!hit) return null;
+  return coldTops.find((c) => c.message.id === hit.messageId && c.item.id === hit.topId) ?? null;
+}
+
+/** Puts a cold top item's detail back. Throws when it cannot be read: nothing is half-restored. */
+function warmTop(holder, chat, key, { message, item }) {
+  const r = readColdOf(key, chat.id, message.id);
+  const entry = entryIn(r, item.id);
+  if (!entry) throw new Error('The detail of that item could not be read back from its cold store');
+  for (const f of DETAIL_FIELDS) if (entry.detail[f] !== undefined) item[f] = entry.detail[f];
+  delete item.cold;
+  delete item.coldCounts;
+  // Not cooled again for another `COLD_AFTER_MS` (`coolable`): whoever opened it
+  // is likely to again, and a backfill reading its transcript keeps its children.
+  item.warmedAt = new Date().toISOString();
+  store.updateChat(holder, chat, message, { item, parentId: null });
+  return true;
+}
+
+/**
+ * The chat's cold top items, unless `match` finds what it looks for hot first
+ * (then `{hot: true}`). A cold top item that matches itself is `{target}`.
+ */
+function scanTops(chat, match) {
+  const coldTops = [];
+  for (const m of chat.messages ?? []) {
+    if (m?.role !== 'activity' || !Array.isArray(m.items)) continue;
+    for (const top of m.items) {
+      if (!top || typeof top !== 'object') continue;
+      if (top.cold) {
+        if (match(top)) return { target: { message: m, item: top }, coldTops };
+        coldTops.push({ message: m, item: top });
+      } else if (match(top) || (Array.isArray(top.children) && findItem(top.children, match))) {
+        return { hot: true, coldTops };
+      }
+    }
+  }
+  return { coldTops };
 }
 
 /**
@@ -725,77 +929,100 @@ export function coldDetailOf(holder, chatId, itemId) {
  * which work on an agent's `children`. `itemId` may be the cold item itself or
  * an agent nested in its stripped children. Nothing to do when it is hot or
  * unknown. Throws when it is cold and its detail cannot be read: the item stays
- * cold and nothing is half-restored. The cold entry stays on disk (removed by
- * the next prune, once the hot file says it is no longer cold).
+ * cold and nothing is half-restored. The cold entry stays on disk (set aside by
+ * a later prune, once the hot file says it is no longer cold).
  */
 export function warmColdItem(holder, chat, itemId) {
   if (!chat || typeof itemId !== 'string') return false;
   const key = holderKey(holder.project, holder.machine);
-  let target = null;
-  const coldTops = [];
-  for (const m of chat.messages ?? []) {
-    if (m?.role !== 'activity' || !Array.isArray(m.items)) continue;
-    for (const top of m.items) {
-      if (!top || typeof top !== 'object') continue;
-      if (top.id === itemId) { if (!top.cold) return false; target = { message: m, item: top }; break; }
-      if (top.cold) coldTops.push({ message: m, item: top });
-      else if (Array.isArray(top.children) && findItem(top.children, (i) => i.id === itemId)) return false;
-    }
-    if (target) break;
-  }
-  let entry = null;
-  if (target) {
-    entry = coldEntry(key, chat.id, target.message.id, itemId);
-  } else {
-    // Nested: only an agent has children, so only a cold agent can hide it.
-    for (const c of coldTops) {
-      if (c.item.kind !== 'agent') continue;
-      const e = coldEntry(key, chat.id, c.message.id, c.item.id);
-      if (Array.isArray(e?.detail.children) && findItem(e.detail.children, (i) => i.id === itemId)) {
-        target = c;
-        entry = e;
-        break;
-      }
-    }
-    if (!target) return false;
-  }
-  if (!entry) throw new Error('The detail of that item could not be read back from its cold store');
-  const { message, item } = target;
-  for (const f of DETAIL_FIELDS) if (entry.detail[f] !== undefined) item[f] = entry.detail[f];
-  delete item.cold;
-  store.updateChat(holder, chat, message, { item, parentId: null });
-  return true;
+  const { target, hot, coldTops } = scanTops(chat, (i) => i.id === itemId);
+  if (hot) return false;
+  const found = target ?? (coldTops.length ? nestedOwner(key, chat, coldTops, itemId) : null);
+  if (!found) return false;
+  return warmTop(holder, chat, key, found);
 }
+
+/**
+ * A session event about to land on this chat: if it targets a cold item (by
+ * id, parent, tool use or task id) or something inside one, that item is warmed
+ * first, so the event never writes into a stripped item. Nothing to do when the
+ * live tree (`liveTree`) or any hot item already holds the target. A `tool`
+ * event's own id is new, so only its parent is looked for.
+ */
+export function warmForEvent(holder, chat, liveTree, ev) {
+  if (!holder || !chat || !ev) return false;
+  const ids = [ev.kind === 'tool' ? null : ev.id, ev.parentId, ev.toolUseId].filter((s) => typeof s === 'string' && s);
+  const taskId = typeof ev.taskId === 'string' && ev.taskId ? ev.taskId : null;
+  if (!ids.length && !taskId) return false;
+  const match = (i) => ids.includes(i.id) || (taskId !== null && i.taskId === taskId);
+  if (liveTree && Array.isArray(liveTree.items) && findItem(liveTree.items, match)) return false;
+  const key = holderKey(holder.project, holder.machine);
+  const { target, hot, coldTops } = scanTops(chat, match);
+  if (hot) return false;
+  if (target) return warmTop(holder, chat, key, target);
+  if (!coldTops.length) return false;
+  for (const id of [...ids, ...(taskId ? [`task:${taskId}`] : [])]) {
+    const owner = nestedOwner(key, chat, coldTops, id);
+    if (owner) return warmTop(holder, chat, key, owner);
+  }
+  return false;
+}
+
+const entryText = (id, cooledAt, detailText) => `${JSON.stringify(id)}:{"cooledAt":${JSON.stringify(cooledAt)},"detail":${detailText}}`;
 
 /**
  * Writes one message's cold file, then strips the items it now holds. The
  * order is the safety: the detail is on disk (fsync'd, renamed) before the hot
  * item loses it, and the hot item is saved through `persistHolder` after. A cut
  * anywhere leaves the detail in at least one of the two files.
+ *
+ * Each item's detail is serialized here, synchronously, before the write
+ * starts, and that very text is what the file carries; an item is stripped only
+ * if its detail still serializes to the same text once the write landed (a
+ * backfill may have replaced a nested agent's children meanwhile).
  */
 async function coolMessage(key, holder, chat, message, items, now) {
   const dir = coldChatDir(DATA_DIR, key, chat.id);
   const f = coldPath(DATA_DIR, key, chat.id, message.id);
-  const entries = {};
-  const prev = readCold(f, { aside: true });
-  if (prev.status === 'ok') Object.assign(entries, prev.doc.items);
-  else if (prev.status === 'failed') {
+  // Its own file, or a copy a prune set aside: the entries already cold in it are kept.
+  const src = coldFileOf(key, chat.id, message.id);
+  const prev = readCold(src, { aside: src === f });
+  if (prev.status === 'busy') {
+    console.error(`[projectchats] ${src}: no se pudo leer ahora (${prev.problems.map((p) => p.problem).join('; ')}); este turno se enfría en la próxima pasada`);
+    return 0;
+  }
+  if (prev.status === 'failed') {
+    if (src === f && !prev.keptAt) {
+      reportDataProblem({
+        file: f,
+        problem: `The cold activity file of the project chat ${key} is damaged (${prev.problems.map((p) => p.problem).join('; ')}) and could not be moved aside`,
+        action: 'Nothing is written over it; the turn stays hot until the file can be moved.',
+      });
+      return 0;
+    }
     reportDataProblem({
-      file: f,
-      problem: `The cold activity file of the project chat ${key} could not be read`,
+      file: src,
+      problem: `The cold activity file of the project chat ${key} could not be read (${prev.problems.map((p) => p.problem).join('; ')})`,
       action: `It is written again with what cools now.${prev.keptAt ? ` The damaged file was kept as ${path.basename(prev.keptAt)}.` : ''} Items that were cold in it show no detail.`,
     });
   }
   const cooledAt = new Date(now).toISOString();
-  const snap = new Map();
+  const texts = new Map();
+  const counts = new Map();
   for (const item of items) {
-    const detail = pickDetail(item);
-    snap.set(item, detail);
-    entries[item.id] = { cooledAt, detail };
+    texts.set(item, JSON.stringify(pickDetail(item)));
+    counts.set(item, coldCountsOf(item));
   }
+  const ids = new Set(items.map((i) => i.id));
+  const parts = [];
+  if (prev.status === 'ok') {
+    for (const [id, entry] of Object.entries(prev.doc.items)) if (!ids.has(id)) parts.push(`${JSON.stringify(id)}:${JSON.stringify(entry)}`);
+  }
+  for (const item of items) parts.push(entryText(item.id, cooledAt, texts.get(item)));
+  const text = `{"v":${COLD_VERSION},"key":${JSON.stringify(key)},"chatId":${JSON.stringify(chat.id)},"messageId":${JSON.stringify(message.id)},"items":{${parts.join(',')}}}`;
   coolingDirs.add(dir);
   try {
-    await writeCold(f, { v: COLD_VERSION, key, chatId: chat.id, messageId: message.id, items: entries });
+    await writeCold(f, text);
   } catch (e) {
     console.error(`[projectchats] ${f}: no se pudo escribir el detalle frío (${e.message}); se queda en el archivo caliente`);
     return 0;
@@ -804,12 +1031,15 @@ async function coolMessage(key, holder, chat, message, items, now) {
   }
   // Gone while it was written (emptied, deleted, trimmed, reset): nothing to strip.
   if (holders.get(key) !== holder || !holder.chats.includes(chat) || !chat.messages.includes(message) || coldDrops.has(dir)) return 0;
+  const idx = nestedIdx.get(dir);
   let n = 0;
-  for (const [item, detail] of snap) {
+  for (const item of items) {
     if (item.cold || !message.items.includes(item)) continue;
     // Changed while it was written (a backfill): it stays hot, the next run takes it.
-    if (!DETAIL_FIELDS.every((fld) => item[fld] === detail[fld])) continue;
+    if (JSON.stringify(pickDetail(item)) !== texts.get(item)) continue;
+    if (idx) indexInto(idx, message.id, item.id, item.children);
     for (const fld of DETAIL_FIELDS) delete item[fld];
+    item.coldCounts = counts.get(item);
     item.cold = true;
     n += 1;
   }
@@ -817,30 +1047,126 @@ async function coolMessage(key, holder, chat, message, items, now) {
   return n;
 }
 
+const newRefs = () => ({ chats: new Set(), files: new Set() });
+
+/** Adds what one chat's messages point at: its cold folder, and the file of every message with a cold item. */
+function addChatRefs(refs, chatId, messages) {
+  if (typeof chatId !== 'string') return;
+  const c = safeName(chatId);
+  refs.chats.add(c);
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (m?.role === 'activity' && typeof m.id === 'string' && Array.isArray(m.items) && m.items.some((i) => i?.cold)) {
+      refs.files.add(`${c}/${safeName(m.id)}.json`);
+    }
+  }
+}
+
 /**
- * Cold files nobody points at any more: a deleted chat's folder, a message the
- * history cap dropped, a turn whose items were all warmed again. Only for a
- * holder whose hot file on disk matches memory, or a cut could leave a cold
- * item on disk whose detail was just removed.
+ * What a holder's previous versions (`.bak` of its data file and of the main
+ * file) still point at, as cold folder / `<folder>/<file>` names: a restore of
+ * that `.bak` must find its cold files. Cached by size and time. Null when a
+ * `.bak` is there but cannot be read (then nothing is pruned).
  */
-function pruneCold(key, holder) {
+function bakRefs(key) {
+  const refs = newRefs();
+  const sources = [
+    [generationPath(heavyFile(key), 0), (doc, into) => { for (const [id, msgs] of Object.entries(doc?.messages ?? {})) addChatRefs(into, id, msgs); }],
+    [generationPath(file(), 0), (doc, into) => { for (const c of doc?.holders?.[key]?.chats ?? []) addChatRefs(into, c?.id, c?.messages); }],
+  ];
+  for (const [bak, take] of sources) {
+    let st;
+    try { st = statSync(bak); } catch (e) { if (e.code === 'ENOENT') continue; return null; }
+    let cached = bakRefsCache.get(bak);
+    if (!cached || cached.mtimeMs !== st.mtimeMs || cached.size !== st.size) {
+      const one = newRefs();
+      try {
+        take(JSON.parse(readFileSync(bak, 'utf8')), one);
+      } catch (e) {
+        console.error(`[projectchats] ${bak}: no se pudo leer para la poda en frío (${e.message}); no se poda`);
+        return null;
+      }
+      cached = { mtimeMs: st.mtimeMs, size: st.size, refs: one };
+      bakRefsCache.set(bak, cached);
+    }
+    for (const c of cached.refs.chats) refs.chats.add(c);
+    for (const x of cached.refs.files) refs.files.add(x);
+  }
+  return refs;
+}
+
+/**
+ * `{mem, all}`: what memory points at for this holder, and that plus what its
+ * `.bak` copies do. Null: do not prune.
+ */
+function coldRefs(key, holder) {
+  const bak = bakRefs(key);
+  if (!bak) return null;
+  const mem = newRefs();
+  for (const chat of holder.chats ?? []) addChatRefs(mem, chat?.id, chat?.messages);
+  const all = { chats: new Set([...mem.chats, ...bak.chats]), files: new Set([...mem.files, ...bak.files]) };
+  return { mem, all };
+}
+
+const pastGrace = (at, now) => Number.isFinite(at) && now - at >= COLD_PRUNE_GRACE_MS;
+const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return NaN; } };
+
+/**
+ * Cold files nobody points at any more — a deleted chat's folder, a message the
+ * history cap dropped, a turn whose items were all warmed again — are set aside
+ * (`<name>.pruned-<stamp>`), never deleted on the spot; what was set aside more
+ * than `COLD_PRUNE_GRACE_MS` ago and is still not pointed at is deleted then,
+ * with `.tmp` and `.corrupt-` leftovers of that age. A set-aside file that the
+ * hot data points at again (a hot copy restored) is put back.
+ *
+ * Only for a holder loaded whole in this process (`cleanLoaded`) whose hot
+ * file on disk matches memory; and never what its `.bak` still points at.
+ */
+function pruneCold(key, holder, now = Date.now()) {
   const hdir = coldHolderDir(DATA_DIR, key);
   let names;
   try { names = readdirSync(hdir); } catch { return 0; }
-  const chats = new Map((holder.chats ?? []).filter((c) => typeof c?.id === 'string').map((c) => [safeName(c.id), c]));
+  const refs = coldRefs(key, holder);
+  if (!refs) return 0;
+  const { mem, all } = refs;
   let n = 0;
+  /** A set-aside file whose live name is `<chatName>/<base>`: back if memory points at it, deleted past the grace. */
+  const restoreOrPurge = (p, chatName, base, at) => {
+    const rel = `${chatName}/${base}`;
+    const live = path.join(hdir, chatName, base);
+    if (mem.files.has(rel) && !existsSync(live)) {
+      mkdirSync(path.dirname(live), { recursive: true });
+      renameSync(p, live);
+      console.error(`[projectchats] ${live}: se había apartado y vuelve a usarse; restaurado`);
+      return;
+    }
+    if (!all.files.has(rel) && pastGrace(at, now)) { unlinkSync(p); n += 1; }
+  };
   for (const name of names) {
     const cdir = path.join(hdir, name);
-    if (coldDrops.has(cdir) || coolingDirs.has(cdir)) continue;
-    const chat = chats.get(name);
     try {
-      if (!chat) { rmSync(cdir, { recursive: true, force: true }); n += 1; continue; }
-      const live = new Set((chat.messages ?? [])
-        .filter((m) => m?.role === 'activity' && typeof m.id === 'string' && m.items?.some((i) => i?.cold))
-        .map((m) => `${safeName(m.id)}.json`));
+      const aside = asideName(name);
+      if (aside) {
+        // A chat folder set aside (deleted, emptied, or unreferenced).
+        let inner;
+        try { inner = readdirSync(cdir); } catch { continue; }
+        for (const file of inner) if (file.endsWith('.json')) restoreOrPurge(path.join(cdir, file), aside.base, file, NaN);
+        if (pastGrace(aside.at, now) && !readdirSync(cdir).some((file) => all.files.has(`${aside.base}/${file}`))) {
+          rmSync(cdir, { recursive: true, force: true });
+          n += 1;
+        }
+        continue;
+      }
+      if (coldDrops.has(cdir) || coolingDirs.has(cdir)) continue;
+      if (!statSync(cdir).isDirectory()) continue;
+      if (!all.chats.has(name)) { setAside(cdir); nestedIdx.delete(cdir); n += 1; continue; }
       for (const file of readdirSync(cdir)) {
-        if (!file.endsWith('.json') || live.has(file)) continue;
-        unlinkSync(path.join(cdir, file));
+        const p = path.join(cdir, file);
+        const a = asideName(file);
+        if (a?.tag === 'pruned') { restoreOrPurge(p, name, a.base, a.at); continue; }
+        if (a?.tag === 'corrupt') { if (pastGrace(a.at, now)) { unlinkSync(p); n += 1; } continue; }
+        if (file.endsWith('.tmp')) { if (pastGrace(mtimeOf(p), now)) { unlinkSync(p); n += 1; } continue; }
+        if (!file.endsWith('.json') || all.files.has(`${name}/${file}`)) continue;
+        setAside(p);
         n += 1;
       }
     } catch (e) {
@@ -857,19 +1183,24 @@ async function coolAll({ now = Date.now() } = {}) {
   for (const [key, holder] of [...holders]) {
     for (const chat of [...(Array.isArray(holder.chats) ? holder.chats : [])]) {
       if (!chat || typeof chat.id !== 'string' || !Array.isArray(chat.messages)) continue;
-      if (coldDrops.has(coldChatDir(DATA_DIR, key, chat.id))) continue;
+      const dir = coldChatDir(DATA_DIR, key, chat.id);
       for (const m of [...chat.messages]) {
-        // The live turn's tree is never cooled, whatever its items say.
-        if (m?.role !== 'activity' || m === chat.activity || typeof m.id !== 'string' || !Array.isArray(m.items)) continue;
+        if (m?.role !== 'activity' || typeof m.id !== 'string' || !Array.isArray(m.items)) continue;
+        // Asked again before every message: a chat emptied, deleted or started
+        // while an earlier message was written is left alone from then on.
+        // A running chat is not cooled at all: its live tree and any late event
+        // aimed at an older turn must find their items whole.
+        if (holders.get(key) !== holder || !holder.chats.includes(chat) || coldDrops.has(dir) || chatRunning(holder, chat)) break;
+        if (!chat.messages.includes(m)) continue;
         const items = m.items.filter((i) => coolable(i, m, cutoff));
         if (!items.length) continue;
         out.cooled += await coolMessage(key, holder, chat, m, items, now);
         out.files += 1;
       }
     }
-    if (holders.get(key) === holder && holderClean(key)) out.pruned += pruneCold(key, holder);
+    if (holders.get(key) === holder && prunable(key)) out.pruned += pruneCold(key, holder, now);
   }
-  if (out.cooled) console.log(`[projectchats] actividad fría: ${out.cooled} elemento(s) a ${out.files} archivo(s)${out.pruned ? `, ${out.pruned} podado(s)` : ''}`);
+  if (out.cooled || out.pruned) console.log(`[projectchats] actividad fría: ${out.cooled} elemento(s) a ${out.files} archivo(s)${out.pruned ? `, ${out.pruned} apartado(s) o borrado(s)` : ''}`);
   return out;
 }
 
@@ -884,12 +1215,25 @@ export function coolProjectChats(opts) {
   return cooling;
 }
 
-/** At boot (after the load and the migration) and then every `COLD_INTERVAL_MS`. */
-export function startProjectChatCooling() {
+/** Resolves once no cooling is in flight (the hourly snapshot waits for it). */
+export function projectChatCoolingIdle() {
+  return cooling ? cooling.then(() => {}, () => {}) : Promise.resolve();
+}
+
+/**
+ * Once at boot, after the start-up snapshot has linked the cold files (it
+ * links them after the port opens, `snapshots.js`), and then every `every` ms.
+ * `every: 0` leaves the hourly runs to the caller — `index.js` runs them right
+ * after each hourly snapshot, so a snapshot never sees a hot file stripped by a
+ * cooling whose cold file it did not link.
+ */
+export function startProjectChatCooling({ every = COLD_INTERVAL_MS } = {}) {
   const run = () => { coolProjectChats().catch((e) => console.error(`[projectchats] enfriado: ${e.message}`)); };
-  setImmediate(run);
-  if (COLD_INTERVAL_MS > 0 && !coolTimer) {
-    coolTimer = setInterval(run, COLD_INTERVAL_MS);
+  setImmediate(() => {
+    Promise.resolve(bootSnapshot?.linked).catch(() => {}).then(run);
+  });
+  if (every > 0 && !coolTimer) {
+    coolTimer = setInterval(run, every);
     coolTimer.unref?.();
   }
 }

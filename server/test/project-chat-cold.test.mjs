@@ -1,7 +1,9 @@
 import './isolate.mjs';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, mkdtempSync } from 'node:fs';
+import {
+  readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, mkdtempSync, readdirSync, rmSync, utimesSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -9,14 +11,17 @@ import { spawn } from 'node:child_process';
 import { DATA_DIR } from './isolate.mjs';
 import { removeTreeReported } from './teardown.mjs';
 import { readTasksFileMerged } from '../src/splitfmt.js';
-import { coldPath, coldChatDir, DETAIL_FIELDS, finishedAt } from '../src/coldstore.js';
-import { durableHooks } from '../src/durable.js';
+import { coldPath, coldChatDir, coldHolderDir, DETAIL_FIELDS, finishedAt } from '../src/coldstore.js';
+import { durableHooks, generationPath } from '../src/durable.js';
+import { applyEvent } from '../src/activity.js';
 
 process.env.HFSMON_PERSIST_DELAY_MS ??= '60000';
 process.env.HFSMON_SWEEP_INTERVAL_MS ??= '0';
 
 const { store } = await import('../src/store.js');
 const pc = await import('../src/projectchats.js');
+// The real guard: `pipeline.js` registers which chats have a turn running.
+const pipeline = await import('../src/pipeline.js');
 
 /**
  * Cold activity (`coldstore.js`): the detail of a project chat's activity that
@@ -126,25 +131,39 @@ test('cooling moves the detail to the cold file and marks the hot item cold', as
   assert.equal(again.cooled, 0, 'a second run finds nothing to move');
 });
 
-test('nothing cools under 24 h, while anything in it runs, or in the live turn', async () => {
+test('nothing cools under 24 h, or while anything in it runs', async () => {
   const h = pc.getHolder('hfs', 'local');
   const chat = h.chats[0];
   const fresh = pushTurn(h, chat, { endedAt: NOW - DAY + 60_000 });
   const running = pushTurn(h, chat, { agentStatus: 'running' });
   const childRunning = pushTurn(h, chat, { childStatus: 'running' });
-  const live = pushTurn(h, chat);
-  chat.activity = live.m;
+  await pc.coolProjectChats({ now: NOW });
+  assert.ok(!fresh.m.items.some((i) => i.cold), 'under a day stays hot');
+  assert.ok(!running.m.items[0].cold, 'a running agent stays hot');
+  assert.equal(running.m.items[1].cold, true, 'its finished sibling cools');
+  assert.ok(!childRunning.m.items[0].cold, 'a running child keeps its agent hot');
+  assert.equal(fresh.m.items[0].output, 'the agent report');
+});
+
+test('a chat with a turn running is not cooled at all (the guard pipeline.js registers), whatever chat.activity says', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const old = pushTurn(h, chat);
+  // In production `chat.activity` is a label; the live tree lives in pipeline's live session.
+  chat.activity = 'pensando…';
+  chat.busy = true;
+  assert.equal(pipeline.chatTurnRunning(h, chat), true);
   try {
-    await pc.coolProjectChats({ now: NOW });
-    assert.ok(!fresh.m.items.some((i) => i.cold), 'under a day stays hot');
-    assert.ok(!running.m.items[0].cold, 'a running agent stays hot');
-    assert.equal(running.m.items[1].cold, true, 'its finished sibling cools');
-    assert.ok(!childRunning.m.items[0].cold, 'a running child keeps its agent hot');
-    assert.ok(!live.m.items.some((i) => i.cold), 'the live turn is never cooled');
-    assert.equal(fresh.m.items[0].output, 'the agent report');
+    const r = await pc.coolProjectChats({ now: NOW });
+    assert.equal(r.cooled, 0);
+    assert.ok(!old.m.items.some((i) => i.cold), 'nothing of a running chat cools');
   } finally {
+    chat.busy = false;
     chat.activity = null;
   }
+  assert.equal(pipeline.chatTurnRunning(h, chat), false);
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(old.m.items[0].cold, true, 'once the turn ended it cools');
 });
 
 test('crash safety: the cold file is on disk before the hot item is stripped; a failed write strips nothing', async () => {
@@ -246,10 +265,12 @@ test('backfill path: warming a cold agent (or one nested in it) restores its det
   assert.equal(disk.items[0].children.length, 2);
   assert.deepEqual(await pc.sweepProjectChats(), [], 'the warm went through persistHolder');
 
-  // Re-cooled later, the entry is rewritten with what the item holds then.
+  // Re-cooled a day after the warm, the entry is rewritten with what the item holds then.
   agent.children.push({ id: 'toolu_late', kind: 'tool', name: 'Read', summary: 'late', status: 'done', startedAt: iso(NOW - 3 * DAY), endedAt: iso(NOW - 3 * DAY) });
   pc.persistHolder(h);
   await pc.coolProjectChats({ now: NOW });
+  assert.equal(agent.cold, undefined, 'not within a day of its warm');
+  await pc.coolProjectChats({ now: Date.parse(agent.warmedAt) + DAY + 1000 });
   assert.equal(agent.cold, true);
   assert.equal(pc.coldDetailOf(h, chat.id, agent.id).body.detail.children.length, 3);
 });
@@ -292,20 +313,331 @@ test('clear and delete: the cold folder goes only after the hot file stopped lis
   assert.equal(existsSync(dir), false);
 });
 
-test('prune: a message the history dropped loses its cold file, only once the hot file says so', async () => {
-  const h = pc.getHolder('hfs', 'local');
+/** Saves, forgets memory and loads again from disk, as a restart does (a clean load). */
+function reload() {
+  pc.flushProjectChats();
+  pc._resetProjectChatsForTests();
+  pc.migrateProjectChatsOnBoot();
+  return pc.getHolder('hfs', 'local');
+}
+
+/** Files in `dir` (starting with `base`, if given) whose name has `.pruned-` (set aside by a prune). */
+const asideIn = (dir, base = '') => { try { return readdirSync(dir).filter((n) => n.startsWith(base) && n.includes('.pruned-')); } catch { return []; } };
+
+/** A heavy write that rotates `.bak` to what is on disk now (so `.bak` stops pointing at something). */
+function rewrite(h) {
+  h.log.push({ ts: new Date().toISOString(), phase: 'chat', line: `touch ${(seq += 1)}` });
+  pc.persistHolder(h);
+  pc.flushProjectChats();
+}
+
+test('prune: a message the history dropped is set aside (not deleted) once neither the hot file nor its .bak lists it', async () => {
+  let h = reload();
   const chat = h.chats[0];
   const { m } = pushTurn(h, chat);
   await pc.coolProjectChats({ now: NOW });
-  const f = fileOf(chat, m);
-  chat.messages.splice(chat.messages.indexOf(m), 1);
+  pc.flushProjectChats();
+  h = reload();
+  const c2 = h.chats[0];
+  const f = fileOf(c2, m);
+  c2.messages.splice(c2.messages.findIndex((x) => x.id === m.id), 1);
   pc.persistHolder(h);
   await pc.coolProjectChats({ now: NOW });
   assert.ok(existsSync(f), 'kept while the hot file on disk may still list it');
   pc.flushProjectChats();
+  await pc.coolProjectChats({ now: NOW });
+  assert.ok(existsSync(f), 'kept while the .bak still lists it');
+  rewrite(h);
   const r = await pc.coolProjectChats({ now: NOW });
   assert.ok(r.pruned >= 1);
   assert.equal(existsSync(f), false);
+  assert.equal(asideIn(path.dirname(f), path.basename(f)).length, 1, 'set aside, not deleted');
+});
+
+/* ------------------------------------------- data-safety review fixes */
+
+/** A holder with one cooled turn, saved, loaded again cleanly; returns what the cold file holds. */
+async function cooledOnDisk() {
+  let h = reload();
+  const { m } = pushTurn(h, h.chats[0]);
+  await pc.coolProjectChats({ now: NOW });
+  pc.flushProjectChats();
+  h = reload();
+  const chat = h.chats[0];
+  const f = fileOf(chat, m);
+  assert.ok(existsSync(f));
+  return { h, chat, m, f, text: readFileSync(f, 'utf8') };
+}
+
+const HEAVY = path.join(DATA_DIR, 'taskdata', 'projectchats', `${KEY}.json`);
+
+test('prune (1): a holder whose data file was unreadable with no .bak starts empty, but its cold files survive the cooling', async () => {
+  const { f, text } = await cooledOnDisk();
+  pc.flushProjectChats();
+  pc._resetProjectChatsForTests();
+  writeFileSync(HEAVY, '{"v":1,"log":[');               // damaged
+  rmSync(generationPath(HEAVY, 0), { force: true });     // and nothing to recover it from
+  await errorsDuring(async () => {
+    pc.migrateProjectChatsOnBoot();                       // the boot write marks it clean on disk
+    const h = pc.getHolder('hfs', 'local');
+    assert.equal(h.chats[0].messages.length, 0, 'it starts with no history');
+    await pc.coolProjectChats({ now: NOW });
+    await pc.coolProjectChats({ now: Date.now() + 30 * DAY });
+  });
+  assert.equal(readFileSync(f, 'utf8'), text, 'the cold file is untouched');
+});
+
+test('prune (1): a lost main file (holder created fresh, new chat ids) does not take the old chat folders', async () => {
+  const { chat, f, text } = await cooledOnDisk();
+  const asideBefore = asideIn(coldHolderDir(DATA_DIR, KEY));
+  pc.flushProjectChats();
+  pc._resetProjectChatsForTests();
+  rmSync(HOT, { force: true });
+  rmSync(generationPath(HOT, 0), { force: true });
+  await errorsDuring(async () => {
+    pc.migrateProjectChatsOnBoot();
+    const h = pc.getHolder('hfs', 'local');
+    assert.notEqual(h.chats[0].id, chat.id, 'a fresh holder');
+    pc.flushProjectChats();
+    await pc.coolProjectChats({ now: NOW });
+    await pc.coolProjectChats({ now: Date.now() + 30 * DAY });
+  });
+  assert.equal(readFileSync(f, 'utf8'), text);
+  assert.deepEqual(asideIn(coldHolderDir(DATA_DIR, KEY)), asideBefore, 'no chat folder set aside');
+});
+
+test('prune (1): a holder recovered from its .bak is not pruned in that process', async () => {
+  const { h, chat, m, f, text } = await cooledOnDisk();
+  // The .bak (previous version) does not list the turn; the current one does, and gets damaged.
+  const at = chat.messages.findIndex((x) => x.id === m.id);
+  const kept = chat.messages.splice(at, 1)[0];
+  pc.persistHolder(h);
+  pc.flushProjectChats();
+  chat.messages.splice(at, 0, kept);
+  pc.persistHolder(h);
+  pc.flushProjectChats();
+  pc._resetProjectChatsForTests();
+  writeFileSync(HEAVY, Buffer.alloc(200, 0));
+  await errorsDuring(async () => {
+    pc.migrateProjectChatsOnBoot();
+    const back = pc.getHolder('hfs', 'local');
+    assert.ok(!back.chats[0].messages.some((x) => x.id === m.id), 'the older copy came back');
+    await pc.coolProjectChats({ now: NOW });
+  });
+  assert.equal(readFileSync(f, 'utf8'), text);
+});
+
+test('prune (1): what was set aside is deleted only after the grace period; one pointed at again comes back; old .tmp/.corrupt leftovers go', async () => {
+  const { h, chat, m, f } = await cooledOnDisk();
+  const dir = path.dirname(f);
+  const at = chat.messages.findIndex((x) => x.id === m.id);
+  const msg = chat.messages.splice(at, 1)[0];
+  pc.persistHolder(h);
+  pc.flushProjectChats();
+  rewrite(h);
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(existsSync(f), false);
+  assert.equal(asideIn(dir, path.basename(f)).length, 1);
+  // The detail is still readable while aside, and pointed at again it comes back under its name.
+  chat.messages.splice(at, 0, msg);
+  pc.persistHolder(h);
+  pc.flushProjectChats();
+  assert.equal(pc.coldDetailOf(h, chat.id, msg.items[0].id).body.detail.output, 'the agent report', 'read from the set-aside copy');
+  await errorsDuring(() => pc.coolProjectChats({ now: NOW }));
+  assert.ok(existsSync(f), 'restored');
+  assert.deepEqual(asideIn(dir, path.basename(f)), []);
+
+  // Dropped again: aside; within the grace it stays, past it it goes.
+  chat.messages.splice(chat.messages.indexOf(msg), 1);
+  pc.persistHolder(h);
+  pc.flushProjectChats();
+  rewrite(h);
+  // Leftovers: an old and a fresh temp file, an old and a fresh damaged copy.
+  const oldTmp = path.join(dir, 'x.json.tmp');
+  const newTmp = path.join(dir, 'y.json.tmp');
+  writeFileSync(oldTmp, '{');
+  writeFileSync(newTmp, '{');
+  const old = (Date.now() - 8 * DAY) / 1000;
+  utimesSync(oldTmp, old, old);
+  const oldCorrupt = path.join(dir, 'z.json.corrupt-20200101T000000Z');
+  const newCorrupt = path.join(dir, `z.json.corrupt-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`);
+  writeFileSync(oldCorrupt, '{');
+  writeFileSync(newCorrupt, '{');
+  await pc.coolProjectChats({ now: Date.now() });
+  assert.equal(asideIn(dir, path.basename(f)).length, 1);
+  await pc.coolProjectChats({ now: Date.now() + 6 * DAY });
+  assert.equal(asideIn(dir, path.basename(f)).length, 1, 'kept within the grace period');
+  assert.equal(existsSync(oldTmp), false, 'an old temp file goes');
+  assert.equal(existsSync(oldCorrupt), false, 'an old damaged copy goes');
+  assert.ok(existsSync(newTmp) && existsSync(newCorrupt), 'fresh ones stay');
+  await pc.coolProjectChats({ now: Date.now() + 8 * DAY });
+  assert.deepEqual(asideIn(dir, path.basename(f)), [], 'deleted past it');
+  assert.equal(existsSync(newTmp) || existsSync(newCorrupt), false, 'and the rest of the leftovers with it');
+});
+
+test('warm (2): an item warmed back is not cooled again for a day, so a backfill keeps its children', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m, original, childAgentId } = pushTurn(h, chat);
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(pc.warmColdItem(h, chat, childAgentId), true);
+  const agent = m.items[0];
+  assert.ok(Number.isFinite(Date.parse(agent.warmedAt)), 'stamped');
+  // A cooling right now (as during a backfill's transcript read) leaves it alone.
+  await pc.coolProjectChats({ now: Date.now() });
+  assert.equal(agent.cold, undefined);
+  assert.deepEqual(agent.children, original.items[0].children);
+  assert.equal(pc.coldDetailOf(h, chat.id, agent.id).body.detail.children.length, 2, 'the route answers the hot children');
+});
+
+test('identity (3): a nested change while the cold file is written keeps the item hot; nothing is lost', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  const agent = m.items[0];
+  const nested = agent.children[1];
+  const realOpen = durableHooks.ops.open;
+  durableHooks.ops.open = async (p, ...a) => {
+    // What mergeAgentCalls does to a nested agent: its children replaced, the top-level array untouched.
+    if (String(p).includes('projectchats-cold')) nested.children = [{ id: 'toolu_new', kind: 'tool', name: 'Read', summary: 'new', status: 'done', endedAt: iso(NOW - 3 * DAY) }];
+    return realOpen(p, ...a);
+  };
+  try {
+    await pc.coolProjectChats({ now: NOW });
+  } finally {
+    durableHooks.ops.open = realOpen;
+  }
+  const detail = agent.cold ? pc.coldDetailOf(h, chat.id, agent.id).body.detail : agent;
+  assert.deepEqual(detail.children[1].children.map((c) => c.id), ['toolu_new'], 'the change is in whichever copy is the one read');
+  assert.equal(agent.cold, undefined, 'stays hot: what was written is not what it holds');
+  assert.equal(m.items[1].cold, true, 'its untouched sibling cools');
+});
+
+test('events (4): applyEvent tolerates a cold agent parent; an event aimed into a cold item warms it first', async () => {
+  // A cold agent has no children: a call under it lands at the top, nothing throws.
+  const tree = { role: 'activity', id: 'mx', items: [{ id: 'ag', kind: 'agent', status: 'done', cold: true }], dropped: 0 };
+  const r = applyEvent(tree, { kind: 'tool', id: 'c1', name: 'Read', parentId: 'ag', input: 'a', args: {} });
+  assert.equal(r.parentId, null);
+  assert.equal(tree.items[0].children, undefined, 'the cold item is not given children');
+  assert.equal(applyEvent(tree, { kind: 'text', text: 'x', parentId: 'ag' }), null, 'no narrative into a cold item');
+
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  m.items[0].children[1].taskId = 'bg-task-1';   // the nested agent, launched in the background
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(m.items[0].cold, true);
+  // A late task_done for the nested call (only its task id names it).
+  const ev = { kind: 'task_done', taskId: 'bg-task-1', status: 'completed', summary: 'late report' };
+  assert.equal(pc.warmForEvent(h, chat, null, ev), true);
+  assert.equal(m.items[0].cold, undefined);
+  const changed = applyEvent(m, ev);
+  assert.equal(changed.item.output, 'late report', 'the event lands on the hot nested item');
+  assert.equal(pc.warmForEvent(h, chat, null, ev), false, 'hot now: nothing to warm');
+});
+
+test('read errors (6): an unreadable cold file is never moved aside or rewritten; the turn waits', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  const f = fileOf(chat, m);
+  mkdirSync(f, { recursive: true });                   // reading it fails with EISDIR, like a held file
+  writeFileSync(path.join(f, 'keep'), 'x');
+  const lines = await errorsDuring(() => pc.coolProjectChats({ now: NOW }));
+  assert.ok(existsSync(path.join(f, 'keep')), 'left exactly where it was');
+  assert.deepEqual(readdirSync(path.dirname(f)).filter((n) => n.includes('.corrupt-')), []);
+  assert.ok(!m.items.some((i) => i.cold), 'the turn stays hot this round');
+  assert.ok(lines.length >= 1, lines.join('\n'));
+  rmSync(f, { recursive: true });
+});
+
+test('read errors (6): a cold file of the wrong shape is moved aside (and reported), never overwritten', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  const f = fileOf(chat, m);
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(f, '{"v":1,"something":"else"}');
+  await errorsDuring(() => pc.coolProjectChats({ now: NOW }));
+  const kept = readdirSync(path.dirname(f)).filter((n) => n.startsWith(path.basename(f)) && n.includes('.corrupt-'));
+  assert.equal(kept.length, 1, 'kept aside');
+  assert.equal(readFileSync(path.join(path.dirname(f), kept[0]), 'utf8'), '{"v":1,"something":"else"}');
+});
+
+test('clear mid-cooling (6): no cold file is written for the rest of a chat emptied while an earlier turn was written', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const first = pushTurn(h, chat);
+  const second = pushTurn(h, chat);
+  pc.flushProjectChats();
+  const realOpen = durableHooks.ops.open;
+  let cleared = false;
+  durableHooks.ops.open = async (p, ...a) => {
+    if (!cleared && String(p).includes('projectchats-cold')) {
+      cleared = true;
+      store.resetChat(h, chat);
+      pc.forgetColdChat(h, chat.id);
+    }
+    return realOpen(p, ...a);
+  };
+  try {
+    await pc.coolProjectChats({ now: NOW });
+  } finally {
+    durableHooks.ops.open = realOpen;
+  }
+  assert.ok(cleared);
+  assert.equal(existsSync(fileOf(chat, second.m)), false, 'nothing written for the next turn');
+  assert.ok(!first.m.items.some((i) => i.cold));
+  pc.flushProjectChats();
+});
+
+test('warm (6): an unknown id reads the chat\'s cold files once, not on every ask', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(pc.warmColdItem(h, chat, 'toolu_nowhere'), false);
+  const f = fileOf(chat, m);
+  const text = readFileSync(f, 'utf8');
+  writeFileSync(f, '{"damaged');                        // a read now would be logged
+  try {
+    const lines = await errorsDuring(() => {
+      for (let i = 0; i < 5; i++) assert.equal(pc.warmColdItem(h, chat, `toolu_nowhere${i}`), false);
+    });
+    assert.deepEqual(lines, [], 'no file was read');
+  } finally {
+    writeFileSync(f, text);
+  }
+});
+
+test('coldCounts (7): what the stripped children counted, never the item itself; gone when warmed', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m, childAgentId } = pushTurn(h, chat);
+  const agent = m.items[0];
+  agent.hiddenChildren = 7;                               // its own: stays on it, not counted
+  agent.children[1].hiddenChildren = 3;                   // a descendant agent's: counted
+  agent.children[1].children = [{ id: uid('toolu_e'), kind: 'tool', name: 'Bash', status: 'error', startedAt: iso(NOW - 3 * DAY), endedAt: iso(NOW - 2 * DAY - 25_000), output: 'boom' }];
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(agent.cold, true);
+  assert.deepEqual(agent.coldCounts, { tools: 3 + 3, agents: 1, failed: 1, lastEndedAt: iso(NOW - 2 * DAY - 20_000) });
+  assert.equal(agent.hiddenChildren, 7);
+  assert.deepEqual(m.items[1].coldCounts, { tools: 0, agents: 0, failed: 0, lastEndedAt: null });
+  pc.warmColdItem(h, chat, childAgentId);
+  assert.equal(agent.coldCounts, undefined);
+});
+
+test('empty detail (8): an item with nothing to move stays as it is', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  m.items[1].output = '';
+  m.items[1].command = '';
+  m.items[0].output = '';
+  m.items[0].text = '';
+  m.items[0].children = [];
+  await pc.coolProjectChats({ now: NOW });
+  assert.ok(!m.items.some((i) => i.cold));
 });
 
 /* --------------------------------------------------- the real board */

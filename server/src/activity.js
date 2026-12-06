@@ -200,7 +200,10 @@ export function applyEvent(activity, ev, now = Date.now()) {
   switch (ev.kind) {
     case 'tool': {
       const parent = byId(items, ev.parentId);
-      const underAgent = parent?.kind === 'agent';
+      // An agent with no `children` list (a cold one, whose detail lives in the
+      // cold store, or an odd saved shape) takes nothing under it: the call
+      // sits at the top rather than throwing or writing into a stripped item.
+      const underAgent = parent?.kind === 'agent' && Array.isArray(parent.children);
       if (!underAgent && countItems(items) >= MAX_ITEMS) { activity.dropped += 1; return null; }
       const kind = kindOf(ev.name);
       const item = {
@@ -223,7 +226,7 @@ export function applyEvent(activity, ev, now = Date.now()) {
       }
       // A subagent's call hangs under it; anything else — including a call
       // whose parent we never saw — sits at the top so it is never lost.
-      const list = parent?.children ?? items;
+      const list = underAgent ? parent.children : items;
       list.push(item);
       if (underAgent && parent.children.length > MAX_AGENT_CHILDREN) {
         const out = parent.children.length - MAX_AGENT_CHILDREN;
@@ -232,12 +235,15 @@ export function applyEvent(activity, ev, now = Date.now()) {
         // The whole agent goes over the wire, so the panel drops the oldest too.
         return { item: parent, parentId: parentOf(items, parent) };
       }
-      return { item, parentId: parent?.id ?? null };
+      return { item, parentId: underAgent ? parent.id : null };
     }
 
     case 'tool_end': {
       const item = byId(items, ev.id);
-      if (!item) return null;
+      // A cold item (`coldstore.js`) is finished and its detail lives elsewhere:
+      // writing an output into it would be lost or shadow the cold one. The
+      // board warms it before the event when it can (`warmForEvent`).
+      if (!item || item.cold) return null;
       // The CLI refused the call — `claude.js` flags it, and says so in the log
       // besides. Nothing ran, so none of the shapes below apply: a denied
       // launch has no background life and no report to wait for, and left
@@ -294,7 +300,7 @@ export function applyEvent(activity, ev, now = Date.now()) {
       // Only a subagent's narrative lands here; the main thread's text is a
       // chat message of its own.
       const item = byId(items, ev.parentId);
-      if (!item || item.kind !== 'agent') return null;
+      if (!item || item.kind !== 'agent' || item.cold) return null;
       item.text = tail(`${item.text ?? ''}${item.text ? '\n' : ''}${ev.text}`, MAX_AGENT_TEXT);
       return { item, parentId: parentOf(items, item) };
     }
@@ -330,7 +336,7 @@ export function applyEvent(activity, ev, now = Date.now()) {
 
     case 'task_done': {
       const item = byTask(items, ev.taskId) ?? byId(items, ev.toolUseId);
-      if (!item) return null;
+      if (!item || item.cold) return null;
       if (item.kind === 'agent') {
         // The subagent's final report, which is the thing worth reading.
         item.output = tail(ev.summary ?? '');
@@ -356,7 +362,7 @@ export function applyEvent(activity, ev, now = Date.now()) {
  */
 export function setOutput(activity, id, output, now = Date.now()) {
   const item = byId(activity.items, id);
-  if (!item) return null;
+  if (!item || item.cold) return null;
   const text = tail(output);
   if (text !== item.output) {
     item.output = text;

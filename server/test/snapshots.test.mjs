@@ -255,3 +255,62 @@ test('a board on another data folder takes no snapshot unless told where', async
     process.env.HFSMON_SNAPSHOT_DIR = saved;
   }
 });
+
+/** A data folder with a project chats' cold store of `n` files (plus a set-aside one). */
+function seedCold(dir, n) {
+  seedData(dir);
+  const cold = path.join(dir, 'taskdata', 'projectchats-cold', 'hfs@local', 'main');
+  mkdirSync(cold, { recursive: true });
+  for (let i = 0; i < n; i++) writeFileSync(path.join(cold, `m${i}.json`), `{"v":1,"items":{"t${i}":{"detail":{"output":"x"}}}}`);
+  writeFileSync(path.join(cold, 'old.json.pruned-20261201T000000Z'), '{}');
+  return cold;
+}
+
+test('liveFiles: the cold store can be left out (cold: false) or listed alone (cold: \'only\'); set-aside files never', () => {
+  const dir = tempDir('hfsmon-snapcold-');
+  seedCold(dir, 3);
+  const hot = ['projectchats.json', 'settings.json', 'taskdata/tasks/1.json', 'tasks.json'];
+  const cold = [0, 1, 2].map((i) => `taskdata/projectchats-cold/hfs@local/main/m${i}.json`);
+  assert.deepEqual(liveFiles(dir), [...hot, ...cold].sort());
+  assert.deepEqual(liveFiles(dir, { cold: false }), hot);
+  assert.deepEqual(liveFiles(dir, { cold: 'only' }), cold);
+});
+
+test('takeSnapshot: the synchronous part leaves the cold store out; it is linked right after, into the same snapshot, before the check', async () => {
+  const dir = tempDir('hfsmon-snapcold-');
+  seedCold(dir, 40);
+  const r = snaps.takeSnapshot('boot', { dataDir: dir });
+  assert.equal(r.files, 4, 'only the hot files hold the port');
+  await r.linked;
+  const manifest = await r.checked;
+  assert.equal(manifest.valid, true);
+  assert.equal(manifest.files, 44, 'the cold files are in the snapshot and checked');
+  const one = path.join(r.dir, 'data', 'taskdata', 'projectchats-cold', 'hfs@local', 'main', 'm7.json');
+  assert.equal(statSync(one).nlink, 2, 'a hard link');
+  assert.equal(existsSync(path.join(r.dir, 'data', 'taskdata', 'projectchats-cold', 'hfs@local', 'main', 'old.json.pruned-20261201T000000Z')), false);
+});
+
+test('the hourly timer runs `before` (the cooling in flight), the flush, the snapshot, then `after` (the next cooling): never one during the other', async () => {
+  config.backup = { everyMinutes: 0.001 };    // 60 ms
+  const order = [];
+  const known = new Set(listSnapshots(SNAP).map((s) => s.name));
+  let timer;
+  try {
+    await new Promise((resolve) => {
+      timer = snaps.startSnapshotTimer(() => { order.push('flush'); return []; }, {
+        before: async () => { order.push('before'); await new Promise((r) => setTimeout(r, 30)); },
+        after: async () => {
+          // By now the hourly snapshot's links are all taken.
+          const [newest] = listSnapshots(SNAP).filter((s) => s.reason === 'hourly' && !known.has(s.name));
+          order.push(newest && existsSync(path.join(newest.dir, 'data', 'settings.json')) ? 'after-linked' : 'after-early');
+          resolve();
+        },
+      });
+      assert.ok(timer);
+    });
+  } finally {
+    clearInterval(timer);
+    delete config.backup;
+  }
+  assert.deepEqual(order.slice(0, 3), ['before', 'flush', 'after-linked']);
+});

@@ -131,13 +131,38 @@ function started(dir, files, reason, t0, copies) {
   return { dir, files: files.length, ms, checked };
 }
 
+/** Links `rels` into the snapshot a batch at a time, without holding the loop. */
+async function linkAllAsync(dataDir, dir, rels, made) {
+  // Folders first (few), then the links a batch at a time: one file per turn
+  // of the thread pool would take seconds for a large board.
+  for (const rel of rels) {
+    const parent = path.dirname(path.join(dir, DATA_SUBDIR, rel));
+    if (!made.has(parent)) { await fsp.mkdir(parent, { recursive: true }); made.add(parent); }
+  }
+  const hows = [];
+  for (let i = 0; i < rels.length; i += LINK_BATCH) {
+    hows.push(...await Promise.all(rels.slice(i, i + LINK_BATCH).map((rel) => placeAsync(dataDir, dir, rel, made))));
+  }
+  return { files: rels.filter((_, i) => hows[i] !== 'gone'), copies: hows.filter((h) => h === 'copy').length };
+}
+
 /**
  * Takes the snapshot now, synchronously — the start-up one, which must be done
  * before the next line of the importing module writes anything (about 1 ms per
  * file: ~0.3 s for the ~230 files of a large board, before the port opens) — and
  * starts its check in a worker. Never throws: a snapshot that fails is reported.
  *
- * @returns {{dir: string, files: number, ms: number, checked: Promise<object|null>} | null}
+ * The project chats' cold store (`snapshotlib.COLD_REL`) is left out of the
+ * synchronous part: thousands of small files at ~1 ms each would hold the port
+ * for seconds, and growing. They are linked right after, without holding the
+ * loop, into the same snapshot, before its check starts (`linked` resolves
+ * then). That is safe because nothing at start-up destroys a cold file: they
+ * are write-once, a rewrite is a rename (the link keeps the old inode), a
+ * prune only renames, and the boot cooling waits for `linked`
+ * (`projectchats.startProjectChatCooling`), so the snapshot's hot files are
+ * never newer than its cold files.
+ *
+ * @returns {{dir: string, files: number, ms: number, checked: Promise<object|null>, linked: Promise<void>} | null}
  */
 export function takeSnapshot(reason = 'manual', { dataDir = DATA_DIR } = {}) {
   const root = snapshotRoot();
@@ -149,13 +174,25 @@ export function takeSnapshot(reason = 'manual', { dataDir = DATA_DIR } = {}) {
     const files = [];
     const made = new Set();
     let copies = 0;
-    for (const rel of liveFiles(dataDir)) {
+    for (const rel of liveFiles(dataDir, { cold: false })) {
       const how = place(dataDir, dir, rel, made);
       if (how === 'gone') continue;
       if (how === 'copy') copies += 1;
       files.push(rel);
     }
-    return started(dir, files, reason, t0, copies);
+    const ms = Math.round(performance.now() - t0);
+    const snapDir = dir;
+    checking.add(snapDir);
+    const linked = (async () => {
+      const cold = await linkAllAsync(dataDir, snapDir, liveFiles(dataDir, { cold: 'only' }), made);
+      files.push(...cold.files);
+      copies += cold.copies;
+    })();
+    const checked = linked
+      .catch((e) => snapshotFailed(snapDir, e))
+      .then(() => check(snapDir, files, { reason, ms, copies }))
+      .finally(() => checking.delete(snapDir));
+    return { dir, files: files.length, ms, checked, linked: linked.catch(() => {}) };
   } catch (e) {
     snapshotFailed(dir ?? root, e);
     return null;
@@ -173,20 +210,7 @@ export async function takeSnapshotAsync(reason = 'hourly', { dataDir = DATA_DIR 
   let dir = null;
   try {
     dir = newFolder(root, reason);
-    const all = liveFiles(dataDir);
-    const made = new Set();
-    // Folders first (few), then the links a batch at a time: one file per turn
-    // of the thread pool would take seconds for a large board.
-    for (const rel of all) {
-      const parent = path.dirname(path.join(dir, DATA_SUBDIR, rel));
-      if (!made.has(parent)) { await fsp.mkdir(parent, { recursive: true }); made.add(parent); }
-    }
-    const hows = [];
-    for (let i = 0; i < all.length; i += LINK_BATCH) {
-      hows.push(...await Promise.all(all.slice(i, i + LINK_BATCH).map((rel) => placeAsync(dataDir, dir, rel, made))));
-    }
-    const files = all.filter((_, i) => hows[i] !== 'gone');
-    const copies = hows.filter((h) => h === 'copy').length;
+    const { files, copies } = await linkAllAsync(dataDir, dir, liveFiles(dataDir), new Set());
     return started(dir, files, reason, t0, copies);
   } catch (e) {
     snapshotFailed(dir ?? root, e);
@@ -303,18 +327,37 @@ export async function offsite(dir) {
   }
 }
 
-/** The snapshot every `backup.everyMinutes` after a flush that wrote everything. */
-export function startSnapshotTimer(flush) {
+/** Whether `startSnapshotTimer` would run (a snapshot folder and a period). */
+export const snapshotTimerActive = () => Boolean(snapshotRoot()) && snapshotEveryMinutes() > 0;
+
+/**
+ * The snapshot every `backup.everyMinutes` after a flush that wrote everything.
+ * `before` (awaited first) and `after` (once the snapshot's links are taken)
+ * let work that changes several files at once stay out of the linking: the
+ * project chats' cooling runs as `after` and is waited for as `before`, so a
+ * snapshot never links a hot file stripped by a cooling whose cold file it
+ * listed too early to see.
+ */
+export function startSnapshotTimer(flush, { before = null, after = null } = {}) {
   const minutes = snapshotEveryMinutes();
   if (!snapshotRoot() || !(minutes > 0)) return null;
-  const timer = setInterval(() => {
-    let failures;
-    try { failures = flush(); } catch (e) { failures = [{ error: e.message }]; }
-    if (failures?.length) {
-      console.error(`[snapshots] instantánea horaria omitida: el guardado falló (${failures.map((f) => f.error).join('; ')})`);
-      return;
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      try { await before?.(); } catch (e) { console.error(`[snapshots] antes de la instantánea: ${e.message}`); }
+      let failures;
+      try { failures = flush(); } catch (e) { failures = [{ error: e.message }]; }
+      if (failures?.length) {
+        console.error(`[snapshots] instantánea horaria omitida: el guardado falló (${failures.map((f) => f.error).join('; ')})`);
+      } else {
+        await takeSnapshotAsync('hourly');
+      }
+      try { await after?.(); } catch (e) { console.error(`[snapshots] después de la instantánea: ${e.message}`); }
+    } finally {
+      busy = false;
     }
-    takeSnapshotAsync('hourly');
   }, minutes * 60_000);
   timer.unref?.();
   return timer;
