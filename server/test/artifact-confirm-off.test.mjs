@@ -191,7 +191,14 @@ test('the connector\'s tools go through the same verdict', () => {
 
 test('the hook matcher is anchored and matches exactly the gated names', () => {
   const re = new RegExp(gate.ARTIFACT_MATCHER);
-  for (const t of ['Artifact', 'ArtifactComments', 'ArtifactData', mcp('publish_files'), mcp('delete_artifact')]) assert.ok(re.test(t), t);
+  for (const t of ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck', mcp('publish_files'), mcp('delete_artifact'), mcp('foo-bar')]) assert.ok(re.test(t), t);
+  // A plain name list would be compared name by name, not as this pattern (CLI rule).
+  assert.equal(/^[a-zA-Z0-9_|, -]+$/.test(gate.ARTIFACT_MATCHER), false, 'read by the CLI as a regex');
+  // Every name the matcher sends to the hook is one the gate judges.
+  for (const t of ['ArtifactCheck', mcp('foo-bar')]) assert.equal(gate.isArtifactTool(t), true, t);
+  assert.equal(gate.artifactVerdict({ tool: mcp('foo-bar'), input: {}, design: true, confirm: false }).decision, 'ask', 'an unknown name asks');
+  assert.equal(gate.artifactVerdict({ tool: 'ArtifactCheck', input: { action: 'verify' }, design: true }).decision, 'allow');
+  assert.equal(gate.artifactVerdict({ tool: 'ArtifactCheck', input: { action: 'verify' }, design: false }).decision, 'deny');
   for (const t of ['Bash', 'readArtifact', 'ArtifactX', 'mcp__other__publish_files', `x${mcp('read_file')}`]) assert.equal(re.test(t), false, t);
 });
 

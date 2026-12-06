@@ -8,8 +8,8 @@ import { normalizeQuestions } from '../src/questions.js';
 const v = (over) => artifactVerdict({ tool: 'Artifact', design: true, input: {}, ...over }).decision;
 
 test('the tool list and the read list are what the board gates', () => {
-  assert.deepEqual(ARTIFACT_TOOLS, ['Artifact', 'ArtifactComments', 'ArtifactData']);
-  assert.deepEqual(READ_ACTIONS, ['list', 'read', 'quickstart', 'get', 'query']);
+  assert.deepEqual(ARTIFACT_TOOLS, ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck']);
+  assert.deepEqual(READ_ACTIONS, ['list', 'read', 'quickstart', 'get', 'query', 'verify', 'preview']);
 });
 
 test('a design session passes the read actions without asking', () => {

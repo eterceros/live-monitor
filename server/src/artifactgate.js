@@ -11,7 +11,9 @@
 // write or a call with no action (the tool publishes when `action` is omitted).
 // The wiring passes that setting in as `confirm`.
 
-export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
+// `ArtifactCheck` (verify / preview a page) only reads, but it is a design tool
+// all the same: outside a design session it is denied like the others.
+export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck'];
 
 // Actions that only read, as the three tools really name them (measured, ADR-0082):
 // `Artifact` list/read/quickstart, `ArtifactData` get/list/query. `publish` (also with
@@ -19,7 +21,7 @@ export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
 // `batch`, `reply`, `resolve` and `watch` are not here, so they ask (`Artifact` `delete`
 // asks only in plan mode and is denied outside it). Compared exactly: `LIST` or ` list` is not on the
 // list, so it asks.
-export const READ_ACTIONS = ['list', 'read', 'quickstart', 'get', 'query'];
+export const READ_ACTIONS = ['list', 'read', 'quickstart', 'get', 'query', 'verify', 'preview'];
 
 // Actions that change something and that the «Confirmar Claude Design» setting
 // (`artifactConfirm`, off by default) lets through without asking when it is
@@ -40,26 +42,31 @@ const DELETE_UNAVAILABLE = 'Borrar un lienzo no está disponible en esta sesión
 
 // The same canvases through the Claude Design connector (an MCP server, so its
 // tools are `mcp__claude-artifacts__<name>`): one tool per action instead of an
-// `action` field. Without this the connector published, edited and deleted
-// past the gate, whatever «Confirmar Claude Design» said. Each name is mapped
+// `action` field. The hook used to match only the built-in names, so the
+// connector's calls were not judged by their own name and reads could ask;
+// now each one is matched by name, so the same rules hold. Each name is mapped
 // to the built-in action it does; a name on neither list — a new one — asks.
-export const CONNECTOR_TOOL = /^mcp__claude[-_]artifacts__([A-Za-z0-9_]+)$/;
+// The CLI allows `-` in MCP tool names: a name the pattern missed would skip the
+// gate altogether, so the class takes it.
+export const CONNECTOR_TOOL = /^mcp__claude[-_]artifacts__([A-Za-z0-9_-]+)$/;
 export const CONNECTOR_READS = [
   'guide', 'get_artifact', 'list_artifacts', 'read_artifact', 'read_shared_artifact', 'list_files', 'read_file',
   'list_assets', 'read_asset', 'list_types', 'describe_type', 'describe_capabilities', 'read_declaration',
   'read_comments', 'read_all_comments', 'db_get', 'db_list', 'db_query', 'db_profiles', 'db_rules_get', 'db_usage', 'db_whoami',
+  'emulator_caller_answers', 'emulator_files', 'emulator_type_files',
 ];
 export const CONNECTOR_WRITES = [
   'publish_files', 'publish_version', 'edit_version', 'create_from_type', 'copy_asset', 'copy_file', 'upload_asset',
   'declare_capabilities', 'db_write', 'db_str_replace', 'pin_artifact', 'unpin_artifact', 'reply_comment',
   'reply_shared_comment', 'resolve_comment', 'watch', 'unwatch',
+  'authorize_upload', 'db_write_files',
 ];
 // `delete_artifact` and `delete_asset` are on neither list on purpose: they
 // always ask. Unlike the built-in `Artifact` `delete`, nothing measured says
 // the CLI refuses them outside plan mode, so they are asked, not denied.
 
 // The hook's matcher: every name `isArtifactTool` accepts, and nothing else.
-export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|mcp__claude[-_]artifacts__[A-Za-z0-9_]+)$';
+export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|ArtifactCheck|mcp__claude[-_]artifacts__[A-Za-z0-9_-]+)$';
 
 const connectorName = (tool) => CONNECTOR_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
 
