@@ -2,7 +2,7 @@ import './bootsnapshot.js';   // first: the start-up snapshot comes before any w
 import { readFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
-import { store } from './store.js';
+import { store, movedFields, itemKind } from './store.js';
 import { migrateChats, resetChatsOnBoot } from './chats.js';
 import { machines, machineFor, machineViewFor, ensureHome } from './machine.js';
 import { ensureCheckout } from './checkout.js';
@@ -64,10 +64,18 @@ let inflight = false;
 const inflightKeys = new Set();
 let seqStarted = 0;
 let seqLanded = 0;
+/** What the running sweep found moved in the holder it is checking: `{ core, heavy }` field names, for the warning. */
+let why = null;
+const coreCache = () => new SerCache(coreText, { onMoved: (_obj, before, after) => {
+  if (why) for (const f of movedFields(before, after)) why.core.add(f);
+} });
+const itemCache = () => new SerCache(JSON.stringify, { onMoved: (obj, before, after) => {
+  if (why) for (const f of movedFields(before, after)) why.heavy.add(`${itemKind(obj)}.${f}`);
+} });
 /** Text of each holder's entry in the main file (everything but log and messages). */
-let coreSer = new SerCache(coreText);
+let coreSer = coreCache();
 /** Text of each log line and message, so a write re-serializes only what changed. */
-let itemSer = new SerCache();
+let itemSer = itemCache();
 /** Keys of the holders whose data file is not on disk yet. */
 const heavyDirty = new Set();
 /** The file on disk is still the old, single-file format (until the first write migrates it). */
@@ -208,15 +216,26 @@ function loadHeavy(f, key, holder) {
 }
 
 /**
- * Converts the file to the split format now if it is still in the old one (the
- * task store does the same at boot): a backup, every holder's data file, then the
- * main file. Without this the conversion would wait for the first write of a
- * project chat and block the board for those seconds in the middle of a session.
- * Nothing to do for a missing, empty or already split file.
+ * The start-up write of every holder, as the task store does at boot.
+ *
+ * A file still in the old format is converted now: a backup, every holder's data
+ * file, then the main file. Without this the conversion would wait for the first
+ * write of a project chat and block the board for those seconds mid-session.
+ *
+ * An already split file is written too, holder by holder, but only where the
+ * text differs from what is on disk (`unchangedOnDisk`: an identical file is not
+ * rewritten, so no `.bak` rotates). That does two things:
+ * - it saves what loading changed without `persistHolder` (`resetChatsOnBoot`
+ *   stops running activity, `loadHeavy` may add a recovery line);
+ * - it serializes every holder's log and messages once, so the sweep has a
+ *   baseline to compare with. Without it a holder loaded and not used since had
+ *   no recorded array lengths, and the first sweep flagged nearly every holder
+ *   as «changed without persistHolder».
  */
 export function migrateProjectChatsOnBoot() {
   loadProjectChats();
-  if (!legacy || !holders.size) return;
+  if (!holders.size) return;
+  for (const key of holders.keys()) heavyDirty.add(key);
   dirty = true;
   flushProjectChats();
 }
@@ -233,8 +252,8 @@ export function _resetProjectChatsForTests() {
   timer = null;
   settled.clear();
   dirty = false;
-  coreSer = new SerCache(coreText);
-  itemSer = new SerCache();
+  coreSer = coreCache();
+  itemSer = itemCache();
   heavyDirty.clear();
   inflight = false;
   inflightKeys.clear();
@@ -265,7 +284,11 @@ export function getHolder(project, machine) {
     persistHolder(holder);
   }
   // Live, not frozen: the registry may have changed the base since last time.
-  holder.baseBranch = baseBranchOf(project);
+  const base = baseBranchOf(project);
+  if (holder.baseBranch !== base) {
+    holder.baseBranch = base;
+    persistHolder(holder);
+  }
   return holder;
 }
 
@@ -520,11 +543,19 @@ export async function _flushProjectChatsAsyncForTests() {
 /** Slice-by-slice check for holders changed without `persistHolder`; resolves to their keys. */
 export async function sweepProjectChats() {
   const moved = new Set();
+  const reasons = new Map();
   let start = performance.now();
   for (const [key, holder] of holders) {
     if (heavyDirty.has(key)) continue;   // known dirty: its next write carries whatever else moved
-    if (coreSer.revalidate([[key, holder]]).length || shapeMoved(holder)) moved.add(key);
-    for (const label of await itemSer.sweep(itemEntries(key, holder))) moved.add(label);
+    why = { core: new Set(), heavy: new Set() };
+    try {
+      if (coreSer.revalidate([[key, holder]]).length) moved.add(key);
+      if (shapeMoved(holder)) { moved.add(key); why.heavy.add('log/messages length'); }
+      for (const label of await itemSer.sweep(itemEntries(key, holder))) moved.add(label);
+      reasons.set(key, describeWhy(why));
+    } finally {
+      why = null;
+    }
     if (performance.now() - start > 8) {
       await new Promise((r) => setImmediate(r));
       start = performance.now();
@@ -532,11 +563,20 @@ export async function sweepProjectChats() {
   }
   const keys = [...moved];
   if (keys.length) {
-    console.error(`[projectchats] ${keys.join(', ')} cambió sin persistHolder; se guarda igualmente`);
+    console.error(`[projectchats] ${keys.map((k) => `${k}${reasons.get(k) ?? ''}`).join(', ')} cambió sin persistHolder; se guarda igualmente`);
     adoptMoved(keys);
     if (!timer) arm();
   }
   return keys;
+}
+
+/** ` (core: a, b; heavy: log.line)`: which part of the holder moved and, as far as it can tell, which fields. */
+function describeWhy({ core, heavy }) {
+  const cap = (set) => [...set].slice(0, 8).join(', ');
+  const parts = [];
+  if (core.size) parts.push(`core: ${cap(core)}`);
+  if (heavy.size) parts.push(`heavy: ${cap(heavy)}`);
+  return parts.length ? ` (${parts.join('; ')})` : '';
 }
 
 function armSweep() {

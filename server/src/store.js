@@ -99,7 +99,7 @@ export function movedFields(before, after) {
 }
 
 /** A heavy item as the warning names it: a log line or a chat message. */
-const itemKind = (item) => (item && typeof item === 'object' && 'role' in item ? `message(${item.role})` : 'log');
+export const itemKind = (item) => (item && typeof item === 'object' && 'role' in item ? `message(${item.role})` : 'log');
 
 const tasksFile = (projectId) => path.join(DATA_DIR, tasksFileOf(projectId));
 
