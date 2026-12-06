@@ -154,7 +154,7 @@ export default {
       },
       artifactConfirm: {
         name: 'Confirmer Claude Design',
-        title: 'Avant de publier, mettre à jour ou épingler un canevas Claude Design, le tableau te demande confirmation. Désactivé : il publie sans demander (supprimer demande toujours). Chaque projet peut le changer',
+        title: 'Avant de publier, mettre à jour ou épingler un canevas Claude Design, ou de modifier ses commentaires ou ses données, le tableau te demande confirmation. Désactivé : il le fait sans demander. Supprimer un canevas ne se fait jamais sans demander, et seulement depuis un chat en mode plan. Chaque projet peut le changer',
       },
       demo: {
         title: 'La phase Demo génère les étapes pour essayer le changement à la fin du run. Désactivée ici, les tâches de ce projet en « auto » ne la génèrent pas ; chaque carte peut le modifier',

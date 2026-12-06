@@ -7305,9 +7305,10 @@ function artifactGateEntry(task, phase, ctx) {
         });
         if (verdict.auto) {
           // No question, but the plan-mode `canUseTool` still wants a yes on
-          // record for this very call: the setting is that yes.
+          // record for this very call: the setting is that yes. Only there:
+          // nothing else reads the set.
           const id = input.tool_use_id ?? toolUseId;
-          if (id && attended(phase)) ctx?.live?.artifactOk?.add(id);
+          if (id && phase === 'chat' && ctx?.chat?.planMode === true) ctx?.live?.artifactOk?.add(id);
           store.addLog(task, phase, `✓ ${tool}: ${verdict.reason}`);
           return {};
         }

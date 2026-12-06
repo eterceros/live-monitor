@@ -81,14 +81,14 @@ test('the verdict: only an explicit confirm:false lets a known write through', (
   assert.equal(gate.WRITE_ACTIONS.includes('delete'), false);
 });
 
-test('in a chat a publish runs with no question, is logged and counts as the yes plan mode wants', async () => {
+test('in a chat a publish runs with no question and is logged', async () => {
   const task = freshTask();
   const { chat, live } = chatOf(task, 'c-off');
   const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
   assert.equal(decisionOf(await call(hooks, { action: 'publish', file_path: 'x.html' }, { tool_use_id: 'tu-off' })), 'allow');
   assert.equal(chat.pending, null);
   assert.equal(live.pending.size, 0);
-  assert.ok(live.artifactOk.has('tu-off'));
+  assert.equal(live.artifactOk.has('tu-off'), false, 'recorded only in plan mode, its one reader');
   assert.ok(task.log.some((l) => /Confirmar Claude Design/.test(l.line ?? l.text ?? String(l))), 'the auto-yes leaves a trace');
 });
 
@@ -130,4 +130,35 @@ test('a project that turns the setting on asks again, read at each call', async 
     settings.updateProject('hfs', { artifactConfirm: null });
   }
   assert.equal(decisionOf(await call(hooks, { action: 'publish' })), 'allow', 'back to the board value');
+});
+
+test('a project can drop the question while the board keeps it', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-proj-off');
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  settings.update({ artifactConfirm: true });
+  settings.updateProject('hfs', { artifactConfirm: false });
+  try {
+    assert.equal(decisionOf(await call(hooks, { action: 'publish' })), 'allow');
+    assert.equal(chat.pending, null);
+  } finally {
+    settings.updateProject('hfs', { artifactConfirm: null });
+    settings.update({ artifactConfirm: false });
+  }
+});
+
+test('a setting lookup that throws fails closed: the publish asks', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-throw');
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  const real = settings.artifactConfirmFor;
+  settings.artifactConfirmFor = () => { throw new Error('boom'); };
+  try {
+    const held = call(hooks, { action: 'publish' });
+    await until(() => chat.pending, 'the question');
+    live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
+    assert.equal(decisionOf(await held), 'deny');
+  } finally {
+    settings.artifactConfirmFor = real;
+  }
 });

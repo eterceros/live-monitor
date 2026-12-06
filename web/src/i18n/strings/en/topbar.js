@@ -154,7 +154,7 @@ export default {
       },
       artifactConfirm: {
         name: 'Confirm Claude Design',
-        title: 'Before publishing, updating or pinning a Claude Design canvas, the board asks for your confirmation. Off: it publishes without asking (deleting still asks). Each project can change it',
+        title: 'Before publishing, updating or pinning a Claude Design canvas, or changing its comments or data, the board asks for your confirmation. Off: it does so without asking. Deleting a canvas never happens without asking, and only from a chat in plan mode. Each project can change it',
       },
       demo: {
         title: 'The Demo phase generates the steps to try the change when the run ends. Turned off here, tasks of this project set to “auto” do not generate it; each card can change it',

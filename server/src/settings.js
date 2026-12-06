@@ -266,8 +266,8 @@ class Settings extends EventEmitter {
       // Whether a finished run writes the demo steps; a task on `auto` follows it.
       demo: true,
       // Whether a Claude Design publish (an `Artifact` call that changes
-      // something) waits for a person's «Yes, publish». Off: it runs; deleting
-      // a canvas still asks (artifactgate.js).
+      // something) waits for a person's «Yes, publish». Off: it runs. Deleting a
+      // canvas still asks, and only works in chat plan mode (artifactgate.js).
       artifactConfirm: false,
       // The tabs over the chat panel: one per task, shared by every browser.
       chatTabs: [],
