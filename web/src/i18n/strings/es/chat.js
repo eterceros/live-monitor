@@ -91,7 +91,7 @@ export default {
     projectChat: 'Chat de proyecto',
     machineTitle: 'Máquina de esta tarea',
     designChip: 'lienzos',
-    designTitle: 'Lienzos de diseño activado: las fases automáticas de esta tarea pueden usar Artifact (lienzos de Claude Design); publicar, subir y fijar siguen pidiendo tu confirmación; borrar no está disponible en ellas',
+    designTitle: 'Lienzos de diseño activado: las fases automáticas de esta tarea pueden usar Artifact (lienzos de Claude Design); si publicar, subir o fijar pide tu confirmación lo decide el ajuste «Confirmar Claude Design»; borrar no está disponible en ellas',
     modelButtonTitle: 'Modelo, esfuerzo y razonamiento de este chat',
     messageCount: { one: '{n} mensaje', other: '{n} mensajes' },
     reopen: 'Reabrir',

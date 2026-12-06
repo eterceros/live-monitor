@@ -5,11 +5,15 @@
 // (a `PreToolUse` hook in pipeline.js) decides `design` — whether this session
 // is a design session — and parks the confirmation; this module only judges.
 //
-// It fails closed, the opposite of the `gh` gate: an action it does not know,
-// or one that is missing (the tool publishes when `action` is omitted), asks a
-// person first. The only thing that passes without asking is a known read.
+// It fails closed, the opposite of the `gh` gate: an action it does not know
+// asks a person first. What passes without asking is a known read, and — when
+// the board's «Confirmar Claude Design» setting is off, its default — a known
+// write or a call with no action (the tool publishes when `action` is omitted).
+// The wiring passes that setting in as `confirm`.
 
-export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
+// `ArtifactCheck` (verify / preview a page) only reads, but it is a design tool
+// all the same: outside a design session it is denied like the others.
+export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck'];
 
 // Actions that only read, as the three tools really name them (measured, ADR-0082):
 // `Artifact` list/read/quickstart, `ArtifactData` get/list/query. `publish` (also with
@@ -17,7 +21,14 @@ export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
 // `batch`, `reply`, `resolve` and `watch` are not here, so they ask (`Artifact` `delete`
 // asks only in plan mode and is denied outside it). Compared exactly: `LIST` or ` list` is not on the
 // list, so it asks.
-export const READ_ACTIONS = ['list', 'read', 'quickstart', 'get', 'query'];
+export const READ_ACTIONS = ['list', 'read', 'quickstart', 'get', 'query', 'verify', 'preview'];
+
+// Actions that change something and that the «Confirmar Claude Design» setting
+// (`artifactConfirm`, off by default) lets through without asking when it is
+// off. A missing action is a publish (the tool's default) and counts too.
+// `delete` is not here on purpose: it always asks (and outside plan mode it is
+// denied). An action on neither list — a new one from a later SDK — still asks.
+export const WRITE_ACTIONS = ['publish', 'update', 'str_replace', 'batch', 'set', 'pin', 'unpin', 'open', 'reply', 'resolve', 'watch', 'unwatch'];
 
 // The one answer that lets a held call through. Anything else — "Other",
 // another label, free text — is a no.
@@ -29,7 +40,37 @@ export const REFUSE_LABEL = 'No';
 
 const DELETE_UNAVAILABLE = 'Borrar un lienzo no está disponible en esta sesión: el CLI solo lo permite con el chat en modo plan. Bórralo desde claude.ai (menú del lienzo) o con `/artifacts` en la terminal de Claude Code (tecla d). No lo reintentes aquí.';
 
-export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool);
+// The same canvases through the Claude Design connector (an MCP server, so its
+// tools are `mcp__claude-artifacts__<name>`): one tool per action instead of an
+// `action` field. The hook used to match only the built-in names, so the
+// connector's calls were not judged by their own name and reads could ask;
+// now each one is matched by name, so the same rules hold. Each name is mapped
+// to the built-in action it does; a name on neither list — a new one — asks.
+// The CLI allows `-` in MCP tool names: a name the pattern missed would skip the
+// gate altogether, so the class takes it.
+export const CONNECTOR_TOOL = /^mcp__claude[-_]artifacts__([A-Za-z0-9_-]+)$/;
+export const CONNECTOR_READS = [
+  'guide', 'get_artifact', 'list_artifacts', 'read_artifact', 'read_shared_artifact', 'list_files', 'read_file',
+  'list_assets', 'read_asset', 'list_types', 'describe_type', 'describe_capabilities', 'read_declaration',
+  'read_comments', 'read_all_comments', 'db_get', 'db_list', 'db_query', 'db_profiles', 'db_rules_get', 'db_usage', 'db_whoami',
+  'emulator_caller_answers', 'emulator_files', 'emulator_type_files',
+];
+export const CONNECTOR_WRITES = [
+  'publish_files', 'publish_version', 'edit_version', 'create_from_type', 'copy_asset', 'copy_file', 'upload_asset',
+  'declare_capabilities', 'db_write', 'db_str_replace', 'pin_artifact', 'unpin_artifact', 'reply_comment',
+  'reply_shared_comment', 'resolve_comment', 'watch', 'unwatch',
+  'authorize_upload', 'db_write_files',
+];
+// `delete_artifact` and `delete_asset` are on neither list on purpose: they
+// always ask. Unlike the built-in `Artifact` `delete`, nothing measured says
+// the CLI refuses them outside plan mode, so they are asked, not denied.
+
+// The hook's matcher: every name `isArtifactTool` accepts, and nothing else.
+export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|ArtifactCheck|mcp__claude[-_]artifacts__[A-Za-z0-9_-]+)$';
+
+const connectorName = (tool) => CONNECTOR_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
+
+export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null;
 
 function actionOf(input) {
   const a = input?.action;
@@ -37,30 +78,49 @@ function actionOf(input) {
 }
 
 /**
- * @param {{ tool: string, input?: object, design: boolean, subagent?: boolean, planMode?: boolean }} args
+ * The action a call does, in the built-in tools' words: their `action` field,
+ * or for a connector tool `read`/`publish` by its name, or its own name when it
+ * is on neither list (so it asks).
+ */
+function callAction(tool, input) {
+  const name = connectorName(tool);
+  if (name === null) return actionOf(input);
+  if (CONNECTOR_READS.includes(name)) return 'read';
+  if (CONNECTOR_WRITES.includes(name)) return 'publish';
+  return name;
+}
+
+/**
+ * @param {{ tool: string, input?: object, design: boolean, subagent?: boolean, planMode?: boolean, confirm?: boolean }} args
  *   `design` is true only when the session was launched as a design session;
  *   it must never be derived from issue or plan text. `planMode` is true only
  *   when the session really runs under the CLI's plan permission mode: that is
  *   the one place where `Artifact` `delete` can be confirmed (measured, ADR-0082);
  *   anywhere else the CLI refuses it whatever the person answers, so it is denied
- *   up front instead of asking a question that cannot matter.
- * @returns {{ decision: 'allow'|'ask'|'deny', reason: string }}
+ *   up front instead of asking a question that cannot matter. `confirm` is the
+ *   `artifactConfirm` setting for the task's project: only an explicit `false`
+ *   lets a known write through without asking (`auto: true` on the verdict), so
+ *   a caller that forgets it keeps asking.
+ * @returns {{ decision: 'allow'|'ask'|'deny', reason: string, auto?: true }}
  */
-export function artifactVerdict({ tool, input, design, subagent = false, planMode = false } = {}) {
+export function artifactVerdict({ tool, input, design, subagent = false, planMode = false, confirm = true } = {}) {
   if (!isArtifactTool(tool)) return { decision: 'allow', reason: 'not an Artifact tool' };
   if (design !== true) {
     return { decision: 'deny', reason: 'Esta sesión no es una sesión de diseño: las herramientas Artifact no están disponibles aquí.' };
   }
-  const action = actionOf(input);
+  const action = callAction(tool, input);
   if (action !== null && READ_ACTIONS.includes(action)) {
     return { decision: 'allow', reason: `${tool} ${action} solo lee` };
   }
   const what = action === null ? 'sin acción (publica por omisión)' : action;
   if (subagent) {
-    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos; ${tool} ${what} lo hace el hilo principal, con confirmación.` };
+    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos; ${tool} ${what} lo hace el hilo principal.` };
   }
   if (tool === 'Artifact' && action === 'delete' && planMode !== true) {
     return { decision: 'deny', reason: DELETE_UNAVAILABLE };
+  }
+  if (confirm === false && (action === null || WRITE_ACTIONS.includes(action))) {
+    return { decision: 'allow', auto: true, reason: `${tool} ${what}: «Confirmar Claude Design» está apagado, no se pregunta` };
   }
   return { decision: 'ask', reason: `${tool} ${what} publica, cambia o borra: hace falta que una persona lo confirme.` };
 }
@@ -75,11 +135,13 @@ const clip = (v, n = 120) => {
  * (header of 12 characters or fewer).
  */
 export function artifactQuestion(tool, input) {
-  const action = actionOf(input) ?? 'publish';
+  // A connector tool names its action itself: «Claude Design publish_files».
+  const name = connectorName(tool);
+  const what = name !== null ? `Claude Design ${name}` : `${tool} ${actionOf(input) ?? 'publish'}`;
   // The title, else the artifact's link, else just the file's name: a scratchpad path is noise.
   const file = String(input?.file_path ?? '').split(/[\\/]/).filter(Boolean).pop();
-  const target = clip(input?.title ?? input?.url ?? file ?? input?.asset_id ?? input?.label ?? '');
-  const text = `Allow Claude to run ${tool} ${action}${target ? ` («${target}»)` : ''}?`;
+  const target = clip(input?.title ?? input?.artifact_title ?? input?.url ?? file ?? input?.asset_id ?? input?.slug ?? input?.label ?? '');
+  const text = `Allow Claude to run ${what}${target ? ` («${target}»)` : ''}?`;
   return {
     questions: [{
       question: text,

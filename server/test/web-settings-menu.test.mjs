@@ -1,4 +1,4 @@
-// The Settings button and its menu: the five per-project switches are segmented
+// The Settings button and its menu: the per-project switches are segmented
 // controls, the two-valued one is a state button, and the board's own settings
 // live in the second column. Source-text checks, like web-card-layout.test.mjs.
 import test from 'node:test';
@@ -30,10 +30,10 @@ test('Skills de UX is a state button carrying the BRIEF tooltip', () => {
   assert.match(menu, /saveDesign\(!designOn\)/);
 });
 
-test('the five project switches are menu-context segmented controls over the tri-state helpers', () => {
+test('the project switches are menu-context segmented controls over the tri-state helpers', () => {
   assert.equal((menu.match(/<SegmentedControl/g) ?? []).length, 4); // once per row of PROJECT_ROWS, once each for the theme, the hover delay and the git refresh
   assert.match(menu, /<SegmentedControl context="menu" size="sm"/);
-  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo']) {
+  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo', 'artifactConfirm']) {
     assert.match(menu, new RegExp(`projectRow\\('${key}'`));
   }
   assert.match(menu, /triToProject\(/);
@@ -79,7 +79,7 @@ test('the language row picks the locale through setLocale, and the project rows 
   assert.match(menu, /get title\(\)/);
   assert.match(menu, /projectRow\('browserQa', 'compass', 'Browser QA'\), \/\/ i18n-ok/);
   assert.match(menu, /projectRow\('demo', 'film', 'Demo'\), \/\/ i18n-ok/);
-  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo']) {
+  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo', 'artifactConfirm']) {
     assert.ok(es.topbar.settings.rows[key].title, 'catalog has a title for ' + key);
   }
 });

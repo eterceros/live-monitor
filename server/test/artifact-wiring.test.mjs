@@ -2,6 +2,7 @@
 // `ghGateHooks` (a `canUseTool` rule never runs under bypass), the
 // confirmation parked on the chat or the task, and plan mode.
 import { test, before, after } from 'node:test';
+import { ARTIFACT_MATCHER } from '../src/artifactgate.js';
 import assert from 'node:assert/strict';
 import { tempDir } from './teardown.mjs';
 
@@ -15,6 +16,10 @@ before(async () => {
   pipeline = await import('../src/pipeline.js');
   ({ store } = await import('../src/store.js'));
   ({ config } = await import('../src/config.js'));
+  // These tests pin the asking gate: «Confirmar Claude Design» on. The board's
+  // default (off) is covered by artifact-confirm-off.test.mjs.
+  const { settings } = await import('../src/settings.js');
+  settings.update({ artifactConfirm: true });
 });
 
 // The product unrefs its timers (the server stays alive through its own
@@ -50,7 +55,7 @@ const call = (hooks, tool_input, extra = {}) => hooks.PreToolUse[ENTRY].hooks[0]
 test('the hook is an entry of ghGateHooks, behind Bash, with an explicit timeout', () => {
   const hooks = pipeline.ghGateHooks(freshTask(), 'fix');
   assert.equal(hooks.PreToolUse[0].matcher, 'Bash');
-  assert.equal(hooks.PreToolUse[ENTRY].matcher, 'Artifact|ArtifactComments|ArtifactData');
+  assert.equal(hooks.PreToolUse[ENTRY].matcher, ARTIFACT_MATCHER);
   assert.ok(hooks.PreToolUse[ENTRY].timeout > (config.ask?.timeoutMinutes ?? 20) * 60, 'longer than the board\'s own timer');
 });
 

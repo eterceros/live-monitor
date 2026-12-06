@@ -84,7 +84,7 @@ export default {
     projectChat: 'Projekt-Chat',
     machineTitle: 'Rechner dieser Aufgabe',
     designChip: 'Canvas',
-    designTitle: 'Design-Canvas aktiv: Die automatischen Phasen dieser Aufgabe dürfen Artifact verwenden (Canvas von Claude Design); Veröffentlichen, Hochladen und Anheften brauchen weiterhin deine Bestätigung; Löschen ist dort nicht verfügbar',
+    designTitle: 'Design-Canvas aktiv: Die automatischen Phasen dieser Aufgabe dürfen Artifact verwenden (Canvas von Claude Design); ob Veröffentlichen, Hochladen oder Anheften deine Bestätigung braucht, entscheidet die Einstellung „Claude Design bestätigen“; Löschen ist dort nicht verfügbar',
     modelButtonTitle: 'Modell, Aufwand und Denkmodus dieses Chats',
     messageCount: { one: '{n} Nachricht', other: '{n} Nachrichten' },
     reopen: 'Wieder öffnen',

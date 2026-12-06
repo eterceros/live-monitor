@@ -106,7 +106,7 @@ export default {
     backToAuto: 'Volver a automática: la retoma el flujo completo (triage, fix, tests y PR)',
     markManual: 'Marcar como manual: el tablero no arranca nada por su cuenta',
     design: 'Lienzos de diseño',
-    designOn: 'Las fases automáticas de esta tarea pueden usar Artifact (lienzos de Claude Design); publicar, subir y fijar siguen pidiendo tu confirmación; borrar no está disponible en ellas',
+    designOn: 'Las fases automáticas de esta tarea pueden usar Artifact (lienzos de Claude Design); si publicar, subir o fijar pide tu confirmación lo decide el ajuste «Confirmar Claude Design»; borrar no está disponible en ellas',
     designOff: 'Dar a las fases automáticas de esta tarea la herramienta Artifact (lienzos de Claude Design). Los chats ya la tienen',
     planChanges: 'Preguntar cambios del plan',
   },

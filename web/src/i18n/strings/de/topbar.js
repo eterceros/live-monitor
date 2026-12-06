@@ -152,6 +152,10 @@ export default {
         name: 'Konflikte selbst lösen',
         title: 'Ein PR, der auf Review wartet und mit seiner Basis in Konflikt gerät, wird vom Board zusammengeführt, dort getestet, wo er sich geändert hat, und gepusht. Nie während einer Phase. Jede Karte kann es ändern',
       },
+      artifactConfirm: {
+        name: 'Claude Design bestätigen',
+        title: 'Bevor ein Claude-Design-Canvas veröffentlicht, aktualisiert oder angeheftet wird oder seine Kommentare oder Daten geändert werden, bittet dich das Board um Bestätigung. Aus: Es geschieht ohne Nachfrage. Ein Canvas wird nie ohne Nachfrage gelöscht, und nur aus einem Chat im Planmodus. Jedes Projekt kann es ändern',
+      },
       demo: {
         title: 'Die Demo-Phase erzeugt am Ende des Runs die Schritte, um die Änderung auszuprobieren. Hier ausgeschaltet, erzeugen Aufgaben dieses Projekts auf „auto“ sie nicht; jede Karte kann das ändern',
       },

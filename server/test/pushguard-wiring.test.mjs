@@ -6,6 +6,7 @@
 // is not meant to push on its own; so the hook travels programmatically, in the
 // set the chat builds, and these tests pin that.
 import { test, before } from 'node:test';
+import { ARTIFACT_MATCHER } from '../src/artifactgate.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { tempDir } from './teardown.mjs';
@@ -66,7 +67,7 @@ test('the chat set carries one Stop matcher next to its three PreToolUse ones', 
   assert.equal(hooks.PreToolUse.length, 3);
   assert.equal(hooks.PreToolUse[0].matcher, undefined);
   assert.equal(hooks.PreToolUse[1].matcher, 'Bash');
-  assert.equal(hooks.PreToolUse[2].matcher, 'Artifact|ArtifactComments|ArtifactData');
+  assert.equal(hooks.PreToolUse[2].matcher, ARTIFACT_MATCHER);
 });
 
 test('a chat session hands its Stop set to the SDK options', async () => {

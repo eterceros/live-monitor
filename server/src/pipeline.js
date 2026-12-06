@@ -47,7 +47,7 @@ import { prBodyProblems, prBodyComplaint, ensureClosesLine } from './prbody.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
 import { installProblem, INSTALL_GATED_PHASES } from './installgate.js';
-import { artifactVerdict, artifactQuestion, isArtifactTool, CONFIRM_LABEL } from './artifactgate.js';
+import { artifactVerdict, artifactQuestion, isArtifactTool, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
 import { COLLECT_RULE } from './parallel.js';
 import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from './ghgate.js';
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
@@ -7307,6 +7307,15 @@ function confirmArtifact(task, phase, ctx, { tool, input, toolUseId, signal }) {
 }
 
 /**
+ * The «Confirmar Claude Design» setting for this task's project, read at each
+ * call so a change in the menu applies to sessions already running. A lookup
+ * that throws counts as «ask»: the gate fails closed.
+ */
+function artifactConfirmOf(task) {
+  try { return settings.artifactConfirmFor(task?.project); } catch { return true; }
+}
+
+/**
  * The `Artifact` gate as a `PreToolUse` hook: a `canUseTool` rule would never
  * run under bypass. It fails CLOSED — the opposite of the `gh` gate, because a
  * bug here would publish or delete something in a person's account.
@@ -7314,7 +7323,10 @@ function confirmArtifact(task, phase, ctx, { tool, input, toolUseId, signal }) {
 function artifactGateEntry(task, phase, ctx) {
   const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
   return {
-    matcher: 'Artifact|ArtifactComments|ArtifactData',
+    // The built-in tools and the Claude Design connector's (artifactgate.js
+    // CONNECTOR_TOOL). Not a plain name list, so the CLI reads it as a regex,
+    // unanchored: hence the anchors.
+    matcher: ARTIFACT_MATCHER,
     // Seconds, a minute longer than the board's own timer, which denies first.
     timeout: Math.ceil(askTimeoutMs() / 1000) + 60,
     hooks: [async (input, toolUseId, options) => {
@@ -7327,7 +7339,17 @@ function artifactGateEntry(task, phase, ctx) {
           // Only the chat's own session runs under the CLI's plan mode; `plan:<id>` runs
           // share the chat object (planMode true) but run under bypass.
           planMode: phase === 'chat' && ctx?.chat?.planMode === true,
+          confirm: artifactConfirmOf(task),
         });
+        if (verdict.auto) {
+          // No question, but the plan-mode `canUseTool` still wants a yes on
+          // record for this very call: the setting is that yes. Only there:
+          // nothing else reads the set.
+          const id = input.tool_use_id ?? toolUseId;
+          if (id && phase === 'chat' && ctx?.chat?.planMode === true) ctx?.live?.artifactOk?.add(id);
+          store.addLog(task, phase, `✓ ${tool}: ${verdict.reason}`);
+          return {};
+        }
         if (verdict.decision === 'allow') return {};
         if (verdict.decision === 'deny') {
           store.addLog(task, phase, `⛔ denied: ${tool} — ${verdict.reason}`);
