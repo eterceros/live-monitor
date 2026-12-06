@@ -227,6 +227,8 @@ export default {
     openCanvas: 'Ouvrir « {title} » dans un nouvel onglet\n{url}',
     loadingEarlier: 'chargement depuis la transcription…',
     earlier: { one: '… {n} appel précédent', other: '… {n} appels précédents' },
+    loadingDetail: 'chargement du détail…',
+    detailUnavailable: 'Impossible de charger le détail.',
     report: 'Rapport',
     working: 'travail en cours…',
   },

@@ -227,6 +227,8 @@ export default {
     openCanvas: '„{title}“ in einem neuen Tab öffnen\n{url}',
     loadingEarlier: 'wird aus dem Transkript geladen…',
     earlier: { one: '… {n} früherer Aufruf', other: '… {n} frühere Aufrufe' },
+    loadingDetail: 'Details werden geladen…',
+    detailUnavailable: 'Die Details konnten nicht geladen werden.',
     report: 'Bericht',
     working: 'arbeitet…',
   },

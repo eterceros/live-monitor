@@ -234,6 +234,8 @@ export default {
     openCanvas: 'Abrir «{title}» en una pestaña nueva\n{url}',
     loadingEarlier: 'cargando del transcript…',
     earlier: { one: '… {n} llamada anterior', other: '… {n} llamadas anteriores' },
+    loadingDetail: 'cargando el detalle…',
+    detailUnavailable: 'No se pudo cargar el detalle.',
     report: 'Informe',
     working: 'trabajando…',
   },

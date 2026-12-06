@@ -171,13 +171,43 @@ export default function ActivityGroup({ activity, owner = null, chatId = null })
   );
 }
 
-function ActivityItem({ item, now, depth = 0, ctx = null }) {
+/**
+ * A cooled item's detail, fetched the first time it is opened. A project
+ * chat's old activity arrives `cold: true` with only its light fields (the
+ * server moved output, command, children, text to a cold file); opening it
+ * asks for them once and keeps them here, never on the item itself. Task
+ * chats never cool, so a task owner never fetches. A failure is remembered
+ * until the item is closed: opening it again tries again.
+ */
+function useColdDetail(item, open, ctx) {
+  const [cold, setCold] = useState(null); // null | { state: 'loading' | 'error' } | { state: 'ok', detail }
+  const fetched = useRef(false);
+  const owner = ctx?.owner;
+  const canAsk = Boolean(item.cold && owner?.kind === 'project' && owner.project && owner.machine && ctx.chatId);
+  useEffect(() => {
+    if (!open || !item.cold || fetched.current) return undefined;
+    if (!canAsk) { setCold({ state: 'error' }); return undefined; }
+    // Closed before the answer came: it is dropped, and the next open asks again.
+    let live = true;
+    setCold({ state: 'loading' });
+    api.activityDetail(owner.project, owner.machine, ctx.chatId, item.id)
+      .then((r) => { if (!live) return; fetched.current = true; setCold({ state: 'ok', detail: r?.detail ?? {} }); })
+      .catch(() => { if (live) setCold({ state: 'error' }); });
+    return () => { live = false; };
+  }, [open, item.cold, item.id, canAsk]); // owner and chatId are folded into canAsk
+  return cold;
+}
+
+function ActivityItem({ item: raw, now, depth = 0, ctx = null }) {
   const t = useStrings();
   // Same contract as the group: a running subagent starts open, everything
   // else starts closed, and only a click changes it from then on.
-  const [open, setOpen] = useState(() => item.kind === 'agent' && item.status === 'running');
+  const [open, setOpen] = useState(() => raw.kind === 'agent' && raw.status === 'running');
   const [earlier, setEarlier] = useState(null);     // calls loaded from the transcript
   const [loading, setLoading] = useState(false);
+  // A cooled item renders with its fetched detail laid over its light fields.
+  const cold = useColdDetail(raw, open, ctx);
+  const item = cold?.state === 'ok' ? { ...raw, ...cold.detail } : raw;
   // This tree's own chat wins over whichever chat the viewer has in scope.
   const openFile = useOpenFile(ctx ?? undefined);
   const backfilled = useRef(false);
@@ -185,8 +215,9 @@ function ActivityItem({ item, now, depth = 0, ctx = null }) {
   const running = item.status === 'running';
   const elapsed = seconds(item.startedAt, item.endedAt, now);
   const isAgent = item.kind === 'agent';
-  // An agent can always be opened: that is what fetches its calls.
-  const hasDetail = Boolean(item.output || item.command || item.children?.length || item.text || isAgent);
+  // An agent can always be opened: that is what fetches its calls. A cooled
+  // item too: opening it fetches what the server moved out.
+  const hasDetail = Boolean(item.output || item.command || item.children?.length || item.text || isAgent || raw.cold);
   // An open subagent keeps its latest step in view while it works; folded,
   // it leaves the scroll alone.
   const listRef = useRef(null);
@@ -203,12 +234,14 @@ function ActivityItem({ item, now, depth = 0, ctx = null }) {
   });
 
   // Opening an agent the first time fills in what the stream missed. The
-  // server is idempotent; once per mount is enough.
+  // server is idempotent; once per mount is enough. A cooled agent is not
+  // backfilled: it ended long ago, and its calls come back whole in the cold
+  // detail's `children` — a backfill would only race that fetch.
   useEffect(() => {
-    if (!open || !isAgent || backfilled.current || !ctx || !item.taskId) return;
+    if (!open || !isAgent || raw.cold || backfilled.current || !ctx || !item.taskId) return;
     backfilled.current = true;
     api.backfillAgent(ctx.owner, ctx.chatId, item.id).catch(() => { backfilled.current = false; });
-  }, [open, isAgent, item.id, item.taskId, ctx]);
+  }, [open, isAgent, raw.cold, item.id, item.taskId, ctx]);
 
   const loadEarlier = () => {
     if (!ctx) return;
@@ -296,6 +329,8 @@ function ActivityItem({ item, now, depth = 0, ctx = null }) {
       )}
       {open && (
         <div className="ac-detail">
+          {cold?.state === 'loading' && <p className="ac-dim">{t.chat.activity.loadingDetail}</p>}
+          {cold?.state === 'error' && <p className="ac-dim" role="status">{t.chat.activity.detailUnavailable}</p>}
           {item.command && <pre className="ac-cmd">$ {item.command}</pre>}
           {isAgent && item.text && <div className="ac-agent-text">{item.text}</div>}
           {isAgent && item.hiddenChildren > 0 && ctx && (

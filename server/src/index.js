@@ -24,7 +24,9 @@ import {
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
   resumeBlockedChat, discardBlockedChat,
 } from './pipeline.js';
-import { holderKey, getHolder, getHolderByKey, allHolders, holderMachines, migrateProjectChatsOnBoot } from './projectchats.js';
+import {
+  holderKey, getHolder, getHolderByKey, allHolders, holderMachines, migrateProjectChatsOnBoot, startProjectChatCooling, coldDetailOf,
+} from './projectchats.js';
 import { registerIssueDraftRoutes } from './issuedraft.js';
 import { HOLDER_TAB } from './chattabs.js';
 import { machineOf, machines } from './machine.js';
@@ -1868,6 +1870,16 @@ app.post(`${HB}/chats/:chatId/agents/:toolUseId/backfill`, withHolder(async (hol
     res.status(400).json({ error: e.message });
   }
 }));
+// The detail an old activity item left in the cold store (`coldstore.js`):
+// `{ detail: { output?, command?, text?, children? } }`, or 404.
+app.get(`${HB}/chats/:chatId/activity/:itemId/detail`, withHolder((holder, req, res) => {
+  try {
+    const { status, body } = coldDetailOf(holder, req.params.chatId, req.params.itemId);
+    res.status(status).json(body);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+}));
 app.get(`${HB}/chats/:chatId/agents/:toolUseId/calls`, withHolder(async (holder, req, res) => {
   try {
     res.json(await agentCalls(hkey(holder), req.params.chatId, req.params.toolUseId));
@@ -2123,6 +2135,9 @@ const promptCount = validatePrompts();
 // The project chats' file converts to the split format (once, with a backup) here,
 // where a few seconds of work block nobody, and not on the first message of a chat.
 migrateProjectChatsOnBoot();
+// After that boot write: activity finished over a day ago moves its detail to the
+// cold store, through `persistHolder` (so the sweep stays quiet), then every hour.
+startProjectChatCooling();
 
 bootHost = listenHost();
 server.listen(config.port, bootHost, () => {

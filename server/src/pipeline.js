@@ -88,6 +88,7 @@ import {
 import { migrateChat, expirePendingMessages } from './chats.js';
 import {
   holderKey, isHolderKey, getHolderByKey, ensureHolderWorktree, refreshHolderWorktree, PROJECT_WORKTREE_DIR,
+  warmColdItem, forgetColdChat,
 } from './projectchats.js';
 import { withRetries, isTransient, lastLines, BACKOFF_MS } from './retry.js';
 import { StoppedByUser, newRunControl, runWithControl, outsideRunControl } from './stop.js';
@@ -7908,6 +7909,9 @@ export async function backfillAgent(issue, chatId, toolUseId) {
   const task = chatOwnerOf(issue);
   const chat = task && chatById(task, chatId);
   if (!chat) throw new Error('That chat does not exist');
+  // A project chat's old agent may be cold (`coldstore.js`): its children come
+  // back into the hot item first, or the merge would start from none.
+  if (isHolder(task)) warmColdItem(task, chat, toolUseId);
   const found = findAgent(chat, toolUseId);
   if (!found) throw new Error('That agent is not in this chat');
   const { tree, agent } = found;
@@ -7939,6 +7943,7 @@ export async function agentCalls(issue, chatId, toolUseId, { limit = 500 } = {})
   const task = chatOwnerOf(issue);
   const chat = task && chatById(task, chatId);
   if (!chat) throw new Error('That chat does not exist');
+  if (isHolder(task)) warmColdItem(task, chat, toolUseId);
   const found = findAgent(chat, toolUseId);
   if (!found) throw new Error('That agent is not in this chat');
   const { tree, agent } = found;
@@ -9122,6 +9127,8 @@ export function deleteChat(issue, chatId) {
     throw new Error('The main chat cannot be deleted: it is where the board talks');
   }
   closeLiveSession(issue, chat.id);
+  // Its cold detail goes once the hot file no longer lists the chat.
+  if (isHolder(task)) forgetColdChat(task, chat.id);
   store.addLog(task, 'chat', `chat «${chat.title}» deleted (${chat.messages.length} messages)`);
   store.touch(task);
   return true;
@@ -9175,6 +9182,8 @@ export function clearChat(issue, chatId) {
   // The Main keeps its name, and so does a name someone typed.
   if (chat !== principalChat(task) && !chat.titleManual) chat.title = UNTITLED;
   store.resetChat(task, chat);
+  // Its cold detail goes with it, removed by the flush below once the hot file is empty.
+  if (isHolder(task)) forgetColdChat(task, chat.id);
   store.addLog(task, 'chat', `chat «${chat.title}» emptied (${count} message${count === 1 ? '' : 's'})`);
   store.flush();
   return { cleared: true, messages: count };

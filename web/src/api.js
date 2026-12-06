@@ -191,6 +191,13 @@ export const api = {
   backfillAgent: (owner, chatId, toolUseId) => send(`${B(owner)}/chats/${chatId}/agents/${encodeURIComponent(toolUseId)}/backfill`),
   agentCalls: (owner, chatId, toolUseId) => fetch(`${B(owner)}/chats/${chatId}/agents/${encodeURIComponent(toolUseId)}/calls`, { headers: authHeaders() })
     .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error ?? r.statusText); return d; }),
+  // The detail the server moved to the cold file: a project chat's old
+  // activity item arrives `cold: true` without its output, command, children
+  // or text, and this brings them back. `{ detail }`; 404 when it is gone.
+  // Task chats never cool, so there is no task form.
+  activityDetail: (project, machine, chatId, itemId) => get(
+    `/api/projects/${encodeURIComponent(project)}/project-chats/${encodeURIComponent(machine)}/chats/${encodeURIComponent(chatId)}/activity/${encodeURIComponent(itemId)}/detail`,
+  ),
   // A background task of that chat, stopped the only way the board can: by
   // asking the session for a TaskStop.
   stopBackground: (owner, chatId, itemId) => send(`${B(owner)}/chats/${chatId}/background/${encodeURIComponent(itemId)}/stop`),
