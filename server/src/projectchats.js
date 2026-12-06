@@ -618,7 +618,10 @@ export async function sweepProjectChats() {
   const reasons = new Map();
   let start = performance.now();
   for (const [key, holder] of holders) {
-    if (heavyDirty.has(key)) continue;   // known dirty: its next write carries whatever else moved
+    // Known dirty: its next write carries whatever else moved. So does a holder the
+    // running async write took off that list and has not reached yet (no recorded
+    // lengths, no cached items until it does); the next sweep checks it again.
+    if (heavyDirty.has(key) || inflightKeys.has(key)) continue;
     why = { core: new Set(), heavy: new Set() };
     try {
       if (coreSer.revalidate([[key, holder]]).length) moved.add(key);

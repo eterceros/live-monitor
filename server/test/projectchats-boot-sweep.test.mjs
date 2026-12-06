@@ -105,3 +105,20 @@ test('a message pushed without persistHolder is named as a length change', async
   assert.equal(lines.length, 1);
   assert.match(lines[0], /\] spelling-bee@local \(heavy: log\/messages length\)/);
 });
+
+// The same batch, for another reason: a sweep that ran while the timer's async
+// write was still on its way through the holders it had taken off the dirty list.
+test('a sweep during the async write does not flag the holders that write is carrying', async () => {
+  seedAndRestart();
+  await boot();
+  for (const project of PROJECTS) {
+    const h = pc.getHolder(project, 'local');
+    store.addLog(h, 'chat', 'a line, persisted');
+    store.touch(h);
+  }
+  const write = pc._flushProjectChatsAsyncForTests();   // started, not awaited
+  const lines = await warningsOf(() => pc.sweepProjectChats());
+  await write;
+  assert.deepEqual(lines, []);
+  assert.deepEqual(await warningsOf(() => pc.sweepProjectChats()), [], 'and quiet once it landed');
+});
