@@ -165,6 +165,7 @@ export default {
       expired: 'expiré sans décision',
       planning: 'planification…',
       failed: 'impossible à planifier',
+      stopped: 'arrêté : « Réessayer » le redemande',
     },
     stale: 'n’attend plus',
     board: 'Tableau',

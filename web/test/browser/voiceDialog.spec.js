@@ -147,6 +147,26 @@ test.describe('the chat composer', () => {
 test.describe('the question dialog', () => {
   const dialog = (page) => page.locator('.qdialog');
 
+  test('typing in «Other» over a dictation stops the microphone, as in the chat', async ({ page }) => {
+    await mount(page, { query: '?mount=dialog' });
+    await dialog(page).locator('.option-other').click();
+    const box = dialog(page).locator('textarea.option-input');
+    const mic = dialog(page).locator('button.mic');
+    await mic.click();
+    await page.evaluate(() => window.__hear('dictated'));
+    await expect(box).toHaveValue('dictated');
+    await box.press('End');
+    await expect(mic).toHaveAttribute('aria-pressed', 'true');   // moving the caret is not typing
+    await box.press('!');
+    await expect(mic).toHaveAttribute('aria-pressed', 'false');
+    expect((await recs(page))[0].aborted).toBe(true);
+    await expect(box).toHaveValue('dictated!');
+    // Nothing the old recogniser could still say lands over what was typed.
+    await page.evaluate(() => window.__hearAny('late words'));
+    await page.waitForTimeout(100);
+    await expect(box).toHaveValue('dictated!');
+  });
+
   test('the «Other» answer: submitting stops its microphone', async ({ page }) => {
     await mount(page, { query: '?mount=dialog' });
     await dialog(page).locator('.option-other').click();

@@ -12,16 +12,22 @@ const src = (p) => readFileSync(new URL(`../../web/src/${p}`, import.meta.url), 
 const panel = src('components/ChatPanel.jsx');
 
 test('Esc deja de grabar en el chat, igual que en los diálogos', () => {
-  assert.match(panel, /import \{ useDictation, dictationSupport, useStopDictationOnEscape \} from '\.\.\/useDictation\.js'/);
+  assert.match(panel, /import \{ useDictation, dictationSupport, useStopDictationOnEscape, typingKey \} from '\.\.\/useDictation\.js'/);
   assert.match(panel, /useStopDictationOnEscape\(dictation\);/);
   // El gancho para (con stop, que conserva lo oído) y no aborta.
   assert.match(src('useDictation.js'), /e\.stopPropagation\(\);\s*dictation\.stop\(\);/);
 });
 
 test('teclear sobre un dictado corta el micrófono sin escribir nada más', () => {
-  assert.match(panel, /if \(dictation\.listening && !e\.nativeEvent\.isComposing/);
-  assert.match(panel, /e\.key === 'Backspace' \|\| e\.key === 'Delete'[\s\S]*?dictation\.abort\(\);/, 'aborta: un stop educado entregaría un último resultado encima de lo tecleado');
-  assert.match(panel, /e\.key\.length === 1 && !e\.ctrlKey && !e\.metaKey && !e\.altKey/, 'un atajo de teclado no cuenta como teclear');
+  // Una sola regla para el chat, el «Otra» del diálogo y los cambios del plan.
+  const dict = src('useDictation.js');
+  assert.match(dict, /export const typingKey = \(e\) => !e\.nativeEvent\?\.isComposing/);
+  assert.match(dict, /e\.key\.length === 1 && !e\.ctrlKey && !e\.metaKey && !e\.altKey/, 'un atajo de teclado no cuenta como teclear');
+  assert.match(dict, /e\.key === 'Backspace' \|\| e\.key === 'Delete'/);
+  assert.match(panel, /if \(dictation\.listening && typingKey\(e\)\) \{\s*handsFree\.end\(\);\s*dictation\.abort\(\);/, 'aborta: un stop educado entregaría un último resultado encima de lo tecleado');
+  for (const file of ['components/QuestionDialog.jsx', 'components/PlanReview.jsx']) {
+    assert.match(src(file), /onKeyDown=\{\(e\) => \{ if \(dictation\.listening && typingKey\(e\)\) dictation\.abort\(\); \}\}/, `${file}: teclear corta el micrófono`);
+  }
 });
 
 test('la ✕ vacía la caja cortando antes el micrófono, y se puede deshacer unos segundos', () => {

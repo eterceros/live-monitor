@@ -165,6 +165,16 @@ export function useDictation({ onText, lang }) {
 }
 
 /**
+ * Whether a keydown in a dictated box is the person typing: a printable key
+ * (no Ctrl/Meta/Alt), Backspace or Delete, outside an IME composition. Typing
+ * over a dictation makes the microphone step aside, or its next result would
+ * put its words over what was typed. The chat composer, the question dialog
+ * and the plan review all use it, so the three behave the same.
+ */
+export const typingKey = (e) => !e.nativeEvent?.isComposing
+  && ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || e.key === 'Backspace' || e.key === 'Delete'); // i18n-ok: KeyboardEvent.key
+
+/**
  * Escape stops the dictation instead of closing the dialog around it, so the
  * first Escape keeps what you dictated and only the second one closes.
  *

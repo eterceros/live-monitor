@@ -43,8 +43,9 @@ export default function SettingsGroup({ task, m, h, compact = false, variant = '
           onOpenSettings={onOpenSettings} onSet={(v) => onSetBrowserQa(task.issue, v)} />
         <TriRow task={task} settingKey="approvePlan" icon="note" name="Plan"
           onSet={(v) => onSetApprovePlan(task.issue, v)} />
-        {/* Off (the default): the board approves the valid changes a plan's
-            sessions propose and asks from the third on the same plan task. On: always asks. */}
+        {/* Off: the board approves the valid changes a plan's sessions propose
+            and asks from the third on the same plan task (at most 4 per plan). On:
+            always asks. Untouched, it follows «Plan»: on there means on here. */}
         {onSetPlanChangeApproval && (
           <SettingRow icon="clipboard" name={t.card.settings.planChanges} effective={askPlanChanges}
             title={askPlanChanges ? t.card.settings.planChangesAsk : t.card.settings.planChangesAuto}>

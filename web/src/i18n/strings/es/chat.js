@@ -172,6 +172,7 @@ export default {
       expired: 'caducó sin decisión',
       planning: 'planificando…',
       failed: 'no se pudo planificar',
+      stopped: 'detenido: «Reintentar» lo vuelve a preguntar',
     },
     stale: 'ya no está esperando',
     board: 'Tablero',
