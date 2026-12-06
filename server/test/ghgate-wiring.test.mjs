@@ -12,6 +12,7 @@
 // every session as `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED`. A green test over code
 // the SDK never calls is worse than no test, so these drive the hook.
 import { test, before } from 'node:test';
+import { ARTIFACT_MATCHER } from '../src/artifactgate.js';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { tempDir } from './teardown.mjs';
@@ -114,7 +115,7 @@ test('--body-file is read in the worktree, which is where the session wrote it',
 test('every phase keeps its subagents in the foreground, and a chat does not', async () => {
   const task = freshTask();
   const phase = pipeline.ghGateHooks(task, 'plan');
-  assert.deepEqual(phase.PreToolUse.map((m) => m.matcher), ['Bash', 'Artifact|ArtifactComments|ArtifactData', 'Agent|Task'], 'Bash stays first, Artifact second');
+  assert.deepEqual(phase.PreToolUse.map((m) => m.matcher), ['Bash', ARTIFACT_MATCHER, 'Agent|Task'], 'Bash stays first, Artifact second');
   const launch = (tool_name) => phase.PreToolUse[2].hooks[0]({
     hook_event_name: 'PreToolUse', tool_name, tool_input: { prompt: 'x', subagent_type: 'Explore', run_in_background: true },
   });
@@ -123,7 +124,7 @@ test('every phase keeps its subagents in the foreground, and a chat does not', a
     assert.equal(out.hookSpecificOutput.updatedInput.run_in_background, false);
     assert.equal(out.hookSpecificOutput.updatedInput.subagent_type, 'Explore', 'the rest of the input travels');
   }
-  assert.deepEqual(pipeline.ghGateHooks(task, 'chat').PreToolUse.map((m) => m.matcher), ['Bash', 'Artifact|ArtifactComments|ArtifactData']);
+  assert.deepEqual(pipeline.ghGateHooks(task, 'chat').PreToolUse.map((m) => m.matcher), ['Bash', ARTIFACT_MATCHER]);
 });
 
 test('a gate that breaks lets the command through instead of taking the phase down', async () => {

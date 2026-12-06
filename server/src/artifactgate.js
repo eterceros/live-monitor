@@ -38,11 +38,49 @@ export const REFUSE_LABEL = 'No';
 
 const DELETE_UNAVAILABLE = 'Borrar un lienzo no está disponible en esta sesión: el CLI solo lo permite con el chat en modo plan. Bórralo desde claude.ai (menú del lienzo) o con `/artifacts` en la terminal de Claude Code (tecla d). No lo reintentes aquí.';
 
-export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool);
+// The same canvases through the Claude Design connector (an MCP server, so its
+// tools are `mcp__claude-artifacts__<name>`): one tool per action instead of an
+// `action` field. Without this the connector published, edited and deleted
+// past the gate, whatever «Confirmar Claude Design» said. Each name is mapped
+// to the built-in action it does; a name on neither list — a new one — asks.
+export const CONNECTOR_TOOL = /^mcp__claude[-_]artifacts__([A-Za-z0-9_]+)$/;
+export const CONNECTOR_READS = [
+  'guide', 'get_artifact', 'list_artifacts', 'read_artifact', 'read_shared_artifact', 'list_files', 'read_file',
+  'list_assets', 'read_asset', 'list_types', 'describe_type', 'describe_capabilities', 'read_declaration',
+  'read_comments', 'read_all_comments', 'db_get', 'db_list', 'db_query', 'db_profiles', 'db_rules_get', 'db_usage', 'db_whoami',
+];
+export const CONNECTOR_WRITES = [
+  'publish_files', 'publish_version', 'edit_version', 'create_from_type', 'copy_asset', 'copy_file', 'upload_asset',
+  'declare_capabilities', 'db_write', 'db_str_replace', 'pin_artifact', 'unpin_artifact', 'reply_comment',
+  'reply_shared_comment', 'resolve_comment', 'watch', 'unwatch',
+];
+// `delete_artifact` and `delete_asset` are on neither list on purpose: they
+// always ask. Unlike the built-in `Artifact` `delete`, nothing measured says
+// the CLI refuses them outside plan mode, so they are asked, not denied.
+
+// The hook's matcher: every name `isArtifactTool` accepts, and nothing else.
+export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|mcp__claude[-_]artifacts__[A-Za-z0-9_]+)$';
+
+const connectorName = (tool) => CONNECTOR_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
+
+export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null;
 
 function actionOf(input) {
   const a = input?.action;
   return typeof a === 'string' ? a : null;
+}
+
+/**
+ * The action a call does, in the built-in tools' words: their `action` field,
+ * or for a connector tool `read`/`publish` by its name, or its own name when it
+ * is on neither list (so it asks).
+ */
+function callAction(tool, input) {
+  const name = connectorName(tool);
+  if (name === null) return actionOf(input);
+  if (CONNECTOR_READS.includes(name)) return 'read';
+  if (CONNECTOR_WRITES.includes(name)) return 'publish';
+  return name;
 }
 
 /**
@@ -63,7 +101,7 @@ export function artifactVerdict({ tool, input, design, subagent = false, planMod
   if (design !== true) {
     return { decision: 'deny', reason: 'Esta sesión no es una sesión de diseño: las herramientas Artifact no están disponibles aquí.' };
   }
-  const action = actionOf(input);
+  const action = callAction(tool, input);
   if (action !== null && READ_ACTIONS.includes(action)) {
     return { decision: 'allow', reason: `${tool} ${action} solo lee` };
   }
@@ -90,11 +128,13 @@ const clip = (v, n = 120) => {
  * (header of 12 characters or fewer).
  */
 export function artifactQuestion(tool, input) {
-  const action = actionOf(input) ?? 'publish';
+  // A connector tool names its action itself: «Claude Design publish_files».
+  const name = connectorName(tool);
+  const what = name !== null ? `Claude Design ${name}` : `${tool} ${actionOf(input) ?? 'publish'}`;
   // The title, else the artifact's link, else just the file's name: a scratchpad path is noise.
   const file = String(input?.file_path ?? '').split(/[\\/]/).filter(Boolean).pop();
-  const target = clip(input?.title ?? input?.url ?? file ?? input?.asset_id ?? input?.label ?? '');
-  const text = `Allow Claude to run ${tool} ${action}${target ? ` («${target}»)` : ''}?`;
+  const target = clip(input?.title ?? input?.artifact_title ?? input?.url ?? file ?? input?.asset_id ?? input?.slug ?? input?.label ?? '');
+  const text = `Allow Claude to run ${what}${target ? ` («${target}»)` : ''}?`;
   return {
     questions: [{
       question: text,

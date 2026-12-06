@@ -8,6 +8,7 @@
 import './isolate.mjs';
 
 import { test, afterEach } from 'node:test';
+import { ARTIFACT_MATCHER } from '../src/artifactgate.js';
 import assert from 'node:assert/strict';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
@@ -99,7 +100,7 @@ test('the session of the advisor carries the foreground-subagent hook', async ()
   const seen = fakeSdk([PLAN]);
   await pipeline.advisorPlanFor(freshTask(), { advise: adviseOf(), prompt: 'planea', onEvent: () => {} });
   const matchers = seen[0].options.hooks.PreToolUse.map((m) => m.matcher);
-  assert.deepEqual(matchers, ['Bash', 'Artifact|ArtifactComments|ArtifactData', 'Agent|Task']);
+  assert.deepEqual(matchers, ['Bash', ARTIFACT_MATCHER, 'Agent|Task']);
 });
 
 test('the resumed advisor session carries the same hooks as the first one', async () => {
@@ -109,7 +110,7 @@ test('the resumed advisor session carries the same hooks as the first one', asyn
   assert.ok(seen[1].options.resume, 'the second session is the resumed one');
   for (const [i, s] of seen.entries()) {
     const matchers = s.options.hooks?.PreToolUse?.map((m) => m.matcher);
-    assert.deepEqual(matchers, ['Bash', 'Artifact|ArtifactComments|ArtifactData', 'Agent|Task'], `session ${i} carries the gate and the subagent hook`);
+    assert.deepEqual(matchers, ['Bash', ARTIFACT_MATCHER, 'Agent|Task'], `session ${i} carries the gate and the subagent hook`);
   }
 });
 
@@ -229,5 +230,5 @@ test('the PR body session carries the gh gate and the foreground-subagent hook',
   await pipeline.composePrBody(freshTask(), { number: 1, title: 't', body: 'b' }).catch(() => {});
   assert.ok(seen.length >= 1, 'the body session opened');
   const matchers = (seen[0].options.hooks?.PreToolUse ?? []).map((m) => m.matcher);
-  assert.deepEqual(matchers, ['Bash', 'Artifact|ArtifactComments|ArtifactData', 'Agent|Task']);
+  assert.deepEqual(matchers, ['Bash', ARTIFACT_MATCHER, 'Agent|Task']);
 });

@@ -162,3 +162,60 @@ test('a setting lookup that throws fails closed: the publish asks', async () => 
     settings.artifactConfirmFor = real;
   }
 });
+
+// The Claude Design connector (an MCP server): one tool per action, same gate.
+const mcp = (name) => `mcp__claude-artifacts__${name}`;
+const callTool = (hooks, tool_name, tool_input = {}, extra = {}) => hooks.PreToolUse[ENTRY].hooks[0](
+  { hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: `u${Math.random().toString(36).slice(2)}`, ...extra },
+  undefined,
+  { signal: new AbortController().signal },
+);
+
+test('the connector\'s tools go through the same verdict', () => {
+  const v = (name, extra = {}) => gate.artifactVerdict({ tool: mcp(name), input: {}, design: true, confirm: false, ...extra });
+  assert.equal(gate.isArtifactTool(mcp('publish_files')), true);
+  assert.equal(gate.isArtifactTool('mcp__claude_artifacts__publish_files'), true);
+  assert.equal(gate.isArtifactTool('mcp__other__publish_files'), false);
+  for (const n of gate.CONNECTOR_READS) assert.equal(v(n).decision, 'allow', n);
+  for (const n of gate.CONNECTOR_WRITES) {
+    assert.equal(v(n).auto, true, `${n} off`);
+    assert.equal(v(n, { confirm: true }).decision, 'ask', `${n} on`);
+    assert.equal(v(n, { subagent: true }).decision, 'deny', `${n} subagent`);
+  }
+  for (const n of ['delete_artifact', 'delete_asset', 'something_new']) assert.equal(v(n).decision, 'ask', `${n} asks`);
+  assert.equal(v('read_artifact', { design: false }).decision, 'deny', 'not a design session');
+  assert.equal(gate.CONNECTOR_READS.some((n) => gate.CONNECTOR_WRITES.includes(n)), false);
+  const q = gate.artifactQuestion(mcp('delete_artifact'), { slug: 's', artifact_title: 'Mi lienzo' });
+  assert.match(q.questions[0].question, /Claude Design delete_artifact \(«Mi lienzo»\)/);
+});
+
+test('the hook matcher is anchored and matches exactly the gated names', () => {
+  const re = new RegExp(gate.ARTIFACT_MATCHER);
+  for (const t of ['Artifact', 'ArtifactComments', 'ArtifactData', mcp('publish_files'), mcp('delete_artifact')]) assert.ok(re.test(t), t);
+  for (const t of ['Bash', 'readArtifact', 'ArtifactX', 'mcp__other__publish_files', `x${mcp('read_file')}`]) assert.equal(re.test(t), false, t);
+});
+
+test('in a chat the connector publishes without a question and its delete asks', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-mcp');
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  assert.equal(decisionOf(await callTool(hooks, mcp('publish_files'), { title: 'x' })), 'allow');
+  assert.equal(chat.pending, null);
+  const held = callTool(hooks, mcp('delete_artifact'), { slug: 's', artifact_title: 'x' });
+  await until(() => chat.pending, 'the delete question');
+  live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
+  assert.equal(decisionOf(await held), 'deny');
+  // An unmarked work phase gets nothing from the connector, reads included.
+  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(freshTask(), 'fix'), mcp('list_artifacts'))), 'deny');
+});
+
+test('in plan mode the connector\'s auto-yes reaches chatCanUseTool', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-mcp-pm', true);
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  const ctx = (id) => ({ toolUseID: id, signal: new AbortController().signal });
+  assert.equal(decisionOf(await callTool(hooks, mcp('publish_version'), {}, { tool_use_id: 'mpm-1' })), 'allow');
+  assert.equal((await pipeline.chatCanUseTool(task, chat, live, mcp('publish_version'), {}, ctx('mpm-1'))).behavior, 'allow');
+  assert.equal((await pipeline.chatCanUseTool(task, chat, live, mcp('read_artifact'), {}, ctx('mpm-2'))).behavior, 'allow', 'a read');
+  assert.equal((await pipeline.chatCanUseTool(task, chat, live, mcp('publish_version'), {}, ctx('mpm-3'))).behavior, 'deny', 'not seen by the hook');
+});
