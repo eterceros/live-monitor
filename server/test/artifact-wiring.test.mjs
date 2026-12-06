@@ -2,6 +2,7 @@
 // `ghGateHooks` (a `canUseTool` rule never runs under bypass), the
 // confirmation parked on the chat or the task, and plan mode.
 import { test, before, after } from 'node:test';
+import { ARTIFACT_MATCHER } from '../src/artifactgate.js';
 import assert from 'node:assert/strict';
 import { tempDir } from './teardown.mjs';
 
@@ -54,7 +55,7 @@ const call = (hooks, tool_input, extra = {}) => hooks.PreToolUse[ENTRY].hooks[0]
 test('the hook is an entry of ghGateHooks, behind Bash, with an explicit timeout', () => {
   const hooks = pipeline.ghGateHooks(freshTask(), 'fix');
   assert.equal(hooks.PreToolUse[0].matcher, 'Bash');
-  assert.equal(hooks.PreToolUse[ENTRY].matcher, 'Artifact|ArtifactComments|ArtifactData');
+  assert.equal(hooks.PreToolUse[ENTRY].matcher, ARTIFACT_MATCHER);
   assert.ok(hooks.PreToolUse[ENTRY].timeout > (config.ask?.timeoutMinutes ?? 20) * 60, 'longer than the board\'s own timer');
 });
 

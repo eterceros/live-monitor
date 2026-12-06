@@ -3,9 +3,10 @@
 // `installgate.test.mjs` proves the module reads a command line correctly. This
 // proves the other half: that the Bash `PreToolUse` hook of the triage and the
 // advisor actually asks it, that the fix is left alone, and that the wiring did
-// not add a matcher (other suites pin the list to `['Bash', 'Artifact|ArtifactComments|ArtifactData', 'Agent|Task']`).
+// not add a matcher (other suites pin the list to `['Bash', ARTIFACT_MATCHER, 'Agent|Task']`).
 import './isolate.mjs';
 import { test, before } from 'node:test';
+import { ARTIFACT_MATCHER } from '../src/artifactgate.js';
 import assert from 'node:assert/strict';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
@@ -62,6 +63,6 @@ test('the same installs are allowed in the fix stage', async () => {
 test('the wiring adds no matcher', () => {
   for (const phase of ['triage', 'advisor']) {
     const matchers = pipeline.ghGateHooks(freshTask(), phase).PreToolUse.map((m) => m.matcher);
-    assert.deepEqual(matchers, ['Bash', 'Artifact|ArtifactComments|ArtifactData', 'Agent|Task']);
+    assert.deepEqual(matchers, ['Bash', ARTIFACT_MATCHER, 'Agent|Task']);
   }
 });
