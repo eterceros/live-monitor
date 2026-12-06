@@ -69,10 +69,15 @@ export const CONNECTOR_WRITES = [
 // same rules, because a document written or deleted is as hard to take back as a
 // canvas. Two differences: it is not a design tool, so a session without the
 // design mark keeps it (the verdict skips the design check for it); and `delete`
-// asks always. `export` counts as a write: it leaves a file in the account.
+// asks always — also a `batch` that carries anything but create, update or read
+// (its members have a `verb`, and a `delete` member would pass as a write).
+// `export` only returns one tab inline, so it reads.
 export const DOCS_TOOL = /^mcp__claude[-_]ai[-_]Claude[-_]Docs__([A-Za-z0-9_-]+)$/;
-export const DOCS_READS = ['guide', 'query', 'read'];
-export const DOCS_WRITES = ['create', 'update', 'batch', 'export'];
+export const DOCS_READS = ['guide', 'query', 'read', 'export'];
+export const DOCS_WRITES = ['create', 'update', 'batch'];
+// The verbs a `batch` member may carry and still count as a plain write.
+const BATCH_SAFE_VERBS = ['create', 'update', 'read'];
+const safeBatch = (input) => Array.isArray(input?.batch) && input.batch.every((m) => BATCH_SAFE_VERBS.includes(m?.verb));
 
 // The hook's matcher: every name `isArtifactTool` accepts, and nothing else.
 export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|ArtifactCheck|mcp__claude[-_]artifacts__[A-Za-z0-9_-]+|mcp__claude[-_]ai[-_]Claude[-_]Docs__[A-Za-z0-9_-]+)$';
@@ -94,6 +99,7 @@ function actionOf(input) {
  */
 function callAction(tool, input) {
   const docs = docsName(tool);
+  if (docs === 'batch') return safeBatch(input) ? 'publish' : 'batch_delete';
   if (docs !== null) return DOCS_READS.includes(docs) ? 'read' : DOCS_WRITES.includes(docs) ? 'publish' : docs;
   const name = connectorName(tool);
   if (name === null) return actionOf(input);
@@ -126,7 +132,7 @@ export function artifactVerdict({ tool, input, design, subagent = false, planMod
   }
   const what = action === null ? 'sin acción (publica por omisión)' : action;
   if (subagent) {
-    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos; ${tool} ${what} lo hace el hilo principal.` };
+    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos y documentos; ${tool} ${what} lo hace el hilo principal.` };
   }
   if (tool === 'Artifact' && action === 'delete' && planMode !== true) {
     return { decision: 'deny', reason: DELETE_UNAVAILABLE };
@@ -153,7 +159,7 @@ export function artifactQuestion(tool, input) {
   const what = docs !== null ? `Claude Docs ${docs}` : name !== null ? `Claude Design ${name}` : `${tool} ${actionOf(input) ?? 'publish'}`;
   // The title, else the artifact's link, else just the file's name: a scratchpad path is noise.
   const file = String(input?.file_path ?? '').split(/[\\/]/).filter(Boolean).pop();
-  const target = clip(input?.title ?? input?.container?.create?.name ?? input?.ref?.id ?? input?.artifact_title ?? input?.url ?? file ?? input?.asset_id ?? input?.slug ?? input?.label ?? '');
+  const target = clip(input?.title ?? input?.container?.create?.name ?? (input?.ref?.id ? `${input.ref.object ?? 'ref'} ${input.ref.id}` : undefined) ?? input?.artifact_title ?? input?.url ?? file ?? input?.asset_id ?? input?.slug ?? input?.label ?? '');
   const text = `Allow Claude to run ${what}${target ? ` («${target}»)` : ''}?`;
   return {
     questions: [{
@@ -161,7 +167,7 @@ export function artifactQuestion(tool, input) {
       header: 'Artifact',
       multiSelect: false,
       options: [
-        { label: CONFIRM_LABEL, description: 'Runs the action now; it may publish, pin, upload or delete in your Claude Design account.' },
+        { label: CONFIRM_LABEL, description: 'Runs the action now; it may publish, edit, pin, upload or delete in your Claude Design or Claude Docs account.' },
         { label: REFUSE_LABEL, description: 'Does not run it; Claude goes on without it.' },
       ],
     }],
