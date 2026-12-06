@@ -81,10 +81,11 @@ const OVERRIDABLE = {
   fullTests: (value) => Boolean(value),
   resolveConflicts: (value) => Boolean(value),
   demo: (value) => Boolean(value),
+  artifactConfirm: (value) => Boolean(value),
 };
 
 /** A stable order to apply a project patch in, so a rejected patch fails the same way twice. */
-const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo'];
+const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm'];
 
 /** The session roles whose model and effort the board can override. */
 export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan']);
@@ -264,6 +265,10 @@ class Settings extends EventEmitter {
       resolveConflicts: true,
       // Whether a finished run writes the demo steps; a task on `auto` follows it.
       demo: true,
+      // Whether a Claude Design publish (an `Artifact` call that changes
+      // something) waits for a person's «Yes, publish». Off: it runs; deleting
+      // a canvas still asks (artifactgate.js).
+      artifactConfirm: false,
       // The tabs over the chat panel: one per task, shared by every browser.
       chatTabs: [],
       // Per-project deviations from everything above. Absent means `{}`.
@@ -353,6 +358,7 @@ class Settings extends EventEmitter {
   get fullTests() { return this.values.fullTests === true; }
   get resolveConflicts() { return this.values.resolveConflicts !== false; }
   get demo() { return this.values.demo !== false; }
+  get artifactConfirm() { return this.values.artifactConfirm === true; }
 
   get maxActiveTasks() { return this.values.maxActiveTasks; }
   get pollIntervalMinutes() { return this.values.pollIntervalMinutes; }
@@ -406,6 +412,9 @@ class Settings extends EventEmitter {
 
   /** {@link Settings#demo} for one project: on unless it says otherwise. */
   demoFor(id) { return this.valueFor(id, 'demo') !== false; }
+
+  /** {@link Settings#artifactConfirm} for one project: off unless it says otherwise. */
+  artifactConfirmFor(id) { return this.valueFor(id, 'artifactConfirm') === true; }
 
   /** {@link Settings#autoStart} for one project. */
   autoStartFor(id) { return this.valueFor(id, 'autoStart'); }
@@ -493,6 +502,7 @@ class Settings extends EventEmitter {
     if (patch.fullTests !== undefined) this.values.fullTests = OVERRIDABLE.fullTests(patch.fullTests);
     if (patch.resolveConflicts !== undefined) this.values.resolveConflicts = OVERRIDABLE.resolveConflicts(patch.resolveConflicts);
     if (patch.demo !== undefined) this.values.demo = OVERRIDABLE.demo(patch.demo);
+    if (patch.artifactConfirm !== undefined) this.values.artifactConfirm = OVERRIDABLE.artifactConfirm(patch.artifactConfirm);
     if (required) this.values.requiredPlugins = required;
     return this.#persist();
   }

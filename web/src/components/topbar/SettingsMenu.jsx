@@ -38,6 +38,7 @@ const PROJECT_ROWS = [
   projectRow('fullTests', 'flask'),
   projectRow('resolveConflicts', 'branch'),
   projectRow('demo', 'film', 'Demo'), // i18n-ok: a phase name, the same in every language
+  projectRow('artifactConfirm', 'palette'),
 ];
 
 /** Cuts a catalog sentence at its `{holes}` and puts an element where each one is. */

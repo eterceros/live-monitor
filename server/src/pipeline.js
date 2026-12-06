@@ -7272,6 +7272,15 @@ function confirmArtifact(task, phase, ctx, { tool, input, toolUseId, signal }) {
 }
 
 /**
+ * The «Confirmar Claude Design» setting for this task's project, read at each
+ * call so a change in the menu applies to sessions already running. A lookup
+ * that throws counts as «ask»: the gate fails closed.
+ */
+function artifactConfirmOf(task) {
+  try { return settings.artifactConfirmFor(task?.project); } catch { return true; }
+}
+
+/**
  * The `Artifact` gate as a `PreToolUse` hook: a `canUseTool` rule would never
  * run under bypass. It fails CLOSED — the opposite of the `gh` gate, because a
  * bug here would publish or delete something in a person's account.
@@ -7292,7 +7301,16 @@ function artifactGateEntry(task, phase, ctx) {
           // Only the chat's own session runs under the CLI's plan mode; `plan:<id>` runs
           // share the chat object (planMode true) but run under bypass.
           planMode: phase === 'chat' && ctx?.chat?.planMode === true,
+          confirm: artifactConfirmOf(task),
         });
+        if (verdict.auto) {
+          // No question, but the plan-mode `canUseTool` still wants a yes on
+          // record for this very call: the setting is that yes.
+          const id = input.tool_use_id ?? toolUseId;
+          if (id && attended(phase)) ctx?.live?.artifactOk?.add(id);
+          store.addLog(task, phase, `✓ ${tool}: ${verdict.reason}`);
+          return {};
+        }
         if (verdict.decision === 'allow') return {};
         if (verdict.decision === 'deny') {
           store.addLog(task, phase, `⛔ denied: ${tool} — ${verdict.reason}`);

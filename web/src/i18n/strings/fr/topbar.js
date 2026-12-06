@@ -152,6 +152,10 @@ export default {
         name: 'Résoudre les conflits seul',
         title: 'Une PR en attente de revue qui entre en conflit avec sa base est intégrée, testée là où elle a changé et poussée par le tableau. Jamais pendant une phase. Chaque carte peut le changer',
       },
+      artifactConfirm: {
+        name: 'Confirmer Claude Design',
+        title: 'Avant de publier, mettre à jour ou épingler un canevas Claude Design, le tableau te demande confirmation. Désactivé : il publie sans demander (supprimer demande toujours). Chaque projet peut le changer',
+      },
       demo: {
         title: 'La phase Demo génère les étapes pour essayer le changement à la fin du run. Désactivée ici, les tâches de ce projet en « auto » ne la génèrent pas ; chaque carte peut le modifier',
       },

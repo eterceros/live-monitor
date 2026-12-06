@@ -102,7 +102,7 @@ export default {
     backToAuto: 'Revenir à l’automatique : le flux complet la reprend (triage, correctif, tests et PR)',
     markManual: 'Marquer comme manuelle : le tableau ne lance rien de lui-même',
     design: 'Canevas de design',
-    designOn: 'Les phases automatiques de cette tâche peuvent utiliser Artifact (canevas Claude Design) ; publier, pousser et épingler demandent toujours ta confirmation ; supprimer ne leur est pas disponible',
+    designOn: 'Les phases automatiques de cette tâche peuvent utiliser Artifact (canevas Claude Design) ; c’est le réglage « Confirmer Claude Design » qui décide si publier, pousser ou épingler demande ta confirmation ; supprimer ne leur est pas disponible',
     designOff: 'Donner aux phases automatiques de cette tâche l’outil Artifact (canevas Claude Design). Les chats l’ont déjà',
     planChanges: 'Demander pour les changements du plan',
   },

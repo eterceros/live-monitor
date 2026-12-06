@@ -1,0 +1,133 @@
+// «Confirmar Claude Design» (`artifactConfirm`) as the board ships it: off.
+// A known write runs without a question, in a chat, in plan mode and in a marked
+// work phase. What stays as it was: reads pass, a non-design session and a
+// subagent are denied, delete asks (plan mode) or is denied (elsewhere), an
+// unknown action asks, and a project that turns the setting on asks again.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { tempDir } from './teardown.mjs';
+
+process.env.HFSMON_DATA_DIR = tempDir('hfsmon-artifact-off-');
+process.env.HFSMON_NO_AUTOSTART = '1';
+
+let pipeline;
+let store;
+let settings;
+let gate;
+before(async () => {
+  pipeline = await import('../src/pipeline.js');
+  ({ store } = await import('../src/store.js'));
+  ({ settings } = await import('../src/settings.js'));
+  gate = await import('../src/artifactgate.js');
+});
+
+const keepAlive = setInterval(() => {}, 60_000);
+after(() => clearInterval(keepAlive));
+
+let n = 9700;
+function freshTask(fields = {}) {
+  n += 1;
+  const task = store.addTask({ number: n, title: `t${n}`, labels: [], url: `https://x/${n}`, closed: false }, 'hfs');
+  task.worktreePath = tempDir(`hfsmon-artoff-wt-${n}-`);
+  task.branch = `feat/${n}-x`;
+  return Object.assign(task, fields);
+}
+
+const ENTRY = 1;
+const decisionOf = (out) => out?.hookSpecificOutput?.permissionDecision ?? 'allow';
+const until = async (ok, what, ms = 3000) => {
+  const start = Date.now();
+  while (!ok()) {
+    if (Date.now() - start > ms) throw new Error(`timeout waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 1));
+  }
+};
+const call = (hooks, tool_input, extra = {}) => hooks.PreToolUse[ENTRY].hooks[0](
+  { hook_event_name: 'PreToolUse', tool_name: 'Artifact', tool_input, tool_use_id: `u${Math.random().toString(36).slice(2)}`, ...extra },
+  undefined,
+  { signal: new AbortController().signal },
+);
+const chatOf = (task, id, planMode = false) => {
+  const chat = { id, planMode, pending: null, messages: [], title: 't' };
+  task.chats = [chat];
+  const live = { pending: new Map(), opencodeCalls: [], artifactOk: new Set() };
+  return { chat, live };
+};
+
+test('the setting is off by default, board-wide and per project', () => {
+  assert.equal(settings.artifactConfirm, false);
+  assert.equal(settings.artifactConfirmFor('hfs'), false);
+  assert.equal(settings.artifactConfirmFor(undefined), false);
+});
+
+test('the verdict: only an explicit confirm:false lets a known write through', () => {
+  const base = { tool: 'Artifact', design: true };
+  assert.equal(gate.artifactVerdict({ ...base, input: { action: 'publish' } }).decision, 'ask', 'a caller that forgets the flag still asks');
+  const off = (input, extra = {}) => gate.artifactVerdict({ ...base, input, confirm: false, ...extra });
+  for (const action of gate.WRITE_ACTIONS) {
+    const v = off({ action });
+    assert.equal(v.decision, 'allow', action);
+    assert.equal(v.auto, true, action);
+  }
+  assert.equal(off({}).decision, 'allow', 'no action = publish');
+  assert.equal(off({ action: 'delete' }).decision, 'deny', 'delete outside plan mode');
+  assert.equal(off({ action: 'delete' }, { planMode: true }).decision, 'ask', 'delete in plan mode asks');
+  assert.equal(off({ action: 'delete_asset' }).decision, 'ask', 'an unknown action asks');
+  assert.equal(off({ action: 'PUBLISH' }).decision, 'ask', 'compared exactly');
+  assert.equal(off({ action: 'publish' }, { subagent: true }).decision, 'deny', 'a subagent only reads');
+  assert.equal(off({ action: 'publish' }, { design: false }).decision, 'deny', 'not a design session');
+  assert.equal(off({ action: 'list' }).auto, undefined, 'a read is not an auto-yes');
+  assert.equal(gate.READ_ACTIONS.some((a) => gate.WRITE_ACTIONS.includes(a)), false);
+  assert.equal(gate.WRITE_ACTIONS.includes('delete'), false);
+});
+
+test('in a chat a publish runs with no question, is logged and counts as the yes plan mode wants', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-off');
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  assert.equal(decisionOf(await call(hooks, { action: 'publish', file_path: 'x.html' }, { tool_use_id: 'tu-off' })), 'allow');
+  assert.equal(chat.pending, null);
+  assert.equal(live.pending.size, 0);
+  assert.ok(live.artifactOk.has('tu-off'));
+  assert.ok(task.log.some((l) => /Confirmar Claude Design/.test(l.line ?? l.text ?? String(l))), 'the auto-yes leaves a trace');
+});
+
+test('in plan mode the hook\'s auto-yes lets chatCanUseTool through; delete still asks', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-off-pm', true);
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  const ctx = (id) => ({ toolUseID: id, signal: new AbortController().signal });
+  assert.equal(decisionOf(await call(hooks, { action: 'publish' }, { tool_use_id: 'pm-1' })), 'allow');
+  assert.equal((await pipeline.chatCanUseTool(task, chat, live, 'Artifact', { action: 'publish' }, ctx('pm-1'))).behavior, 'allow');
+  assert.equal((await pipeline.chatCanUseTool(task, chat, live, 'Artifact', { action: 'publish' }, ctx('pm-other'))).behavior, 'deny', 'only the call the hook saw');
+
+  const held = call(hooks, { action: 'delete', url: 'https://claude.ai/artifact/x' }, { tool_use_id: 'pm-del' });
+  await until(() => chat.pending, 'the delete question');
+  live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
+  assert.equal(decisionOf(await held), 'deny');
+});
+
+test('a marked work phase publishes with nothing parked; an unmarked one is still denied', async () => {
+  const task = freshTask();
+  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'publish' })), 'deny', 'no mark');
+  pipeline.setDesign(`hfs#${task.issue}`, true);
+  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'publish' })), 'allow');
+  assert.ok(!task.pending, 'nothing parked on the task');
+  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'publish' }, { agent_id: 'sub-1' })), 'deny', 'a subagent only reads');
+});
+
+test('a project that turns the setting on asks again, read at each call', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-on');
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  settings.updateProject('hfs', { artifactConfirm: true });
+  try {
+    const held = call(hooks, { action: 'publish' });
+    await until(() => chat.pending, 'the question');
+    live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
+    assert.equal(decisionOf(await held), 'deny');
+  } finally {
+    settings.updateProject('hfs', { artifactConfirm: null });
+  }
+  assert.equal(decisionOf(await call(hooks, { action: 'publish' })), 'allow', 'back to the board value');
+});

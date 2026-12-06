@@ -84,7 +84,7 @@ export default {
     projectChat: 'Chat de projet',
     machineTitle: 'Machine de cette tâche',
     designChip: 'canevas',
-    designTitle: 'Canevas de design activés : les phases automatiques de cette tâche peuvent utiliser Artifact (canevas de Claude Design) ; publier, téléverser et épingler demandent toujours ta confirmation ; supprimer n’y est pas disponible',
+    designTitle: 'Canevas de design activés : les phases automatiques de cette tâche peuvent utiliser Artifact (canevas de Claude Design) ; c’est le réglage « Confirmer Claude Design » qui décide si publier, téléverser ou épingler demande ta confirmation ; supprimer n’y est pas disponible',
     modelButtonTitle: 'Modèle, effort et raisonnement de ce chat',
     messageCount: { one: '{n} message', other: '{n} messages' },
     reopen: 'Rouvrir',

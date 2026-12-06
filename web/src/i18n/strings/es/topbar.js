@@ -155,6 +155,10 @@ export default {
         name: 'Resolver conflictos solo',
         title: 'Un PR esperando revisión que cae en conflicto con su base lo integra, prueba donde cambió y sube el tablero. Nunca durante una fase. Cada tarjeta puede cambiarlo',
       },
+      artifactConfirm: {
+        name: 'Confirmar Claude Design',
+        title: 'Antes de publicar, actualizar o fijar un lienzo de Claude Design, el tablero te pide confirmación. Apagado: publica sin preguntar (borrar sigue preguntando). Cada proyecto puede cambiarlo',
+      },
       demo: {
         title: 'La fase Demo genera los pasos para probar el cambio al terminar el run. Apagada aquí, las tareas de este proyecto en «auto» no la generan; cada tarjeta puede cambiarlo',
       },

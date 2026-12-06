@@ -102,7 +102,7 @@ export default {
     backToAuto: 'Zurück zu automatisch: Der volle Ablauf übernimmt sie wieder (Triage, Fix, Tests und PR)',
     markManual: 'Als manuell markieren: Das Board startet von sich aus nichts',
     design: 'Design-Canvases',
-    designOn: 'Die automatischen Phasen dieser Aufgabe dürfen Artifact verwenden (Claude-Design-Canvases); Veröffentlichen, Hochladen und Anheften brauchen weiterhin deine Bestätigung; Löschen ist ihnen nicht erlaubt',
+    designOn: 'Die automatischen Phasen dieser Aufgabe dürfen Artifact verwenden (Claude-Design-Canvases); ob Veröffentlichen, Hochladen oder Anheften deine Bestätigung braucht, entscheidet die Einstellung „Claude Design bestätigen“; Löschen ist ihnen nicht erlaubt',
     designOff: 'Den automatischen Phasen dieser Aufgabe das Werkzeug Artifact geben (Claude-Design-Canvases). Chats haben es schon',
     planChanges: 'Bei Planänderungen fragen',
   },

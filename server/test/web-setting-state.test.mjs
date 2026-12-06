@@ -85,7 +85,7 @@ test('projectTriState: own override vs "según el tablero", defaults per key', (
     assert.deepEqual([r.value, r.effective, r.source], ['on', true, 'propio de este proyecto'], key);
   }
   // Default-off keys: effective only when the value is exactly true.
-  for (const key of ['approvePlan', 'fixGaps']) {
+  for (const key of ['approvePlan', 'fixGaps', 'artifactConfirm']) {
     let r = S.projectTriState({}, {}, key, true);
     assert.deepEqual([r.value, r.effective, r.source], ['auto', false, 'según el tablero'], key);
     r = S.projectTriState({}, { [key]: true }, key, true);
