@@ -21,12 +21,12 @@ test('no switches left in the card: neither Toggle nor role=switch', () => {
   assert.equal(/\b(c1|c2|span-2|ctl-group)\b/.test(settings), false);
 });
 
-test('the six three-valued settings are segmented controls over TRI_OPTIONS', () => {
+test('the seven three-valued settings are segmented controls over TRI_OPTIONS', () => {
   assert.match(settings, /<SettingsGroup|export default function SettingsGroup/);
-  assert.equal(count(/<TriRow\b/g), 6);
+  assert.equal(count(/<TriRow\b/g), 7);
   assert.equal(count(/<SegmentedControl\b/g), 1, 'one control, rendered by TriRow for each row');
   assert.match(settings, /options=\{TRI_OPTIONS\}/);
-  for (const k of ['demo', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts']) {
+  for (const k of ['demo', 'browserQa', 'approvePlan', 'planChanges', 'fixGaps', 'fullTests', 'resolveConflicts']) {
     assert.match(settings, new RegExp(`settingKey="${k}"`));
   }
   assert.match(settings, /taskTriState\(task, settingKey\)/);
@@ -53,10 +53,13 @@ test('Demo in the card: the server resolves it and TaskCard still derives demoOn
   assert.match(card, /const demoOn = task\.demoWanted \?\? task\.demo !== 'off'/);
 });
 
-test('Manual, Lienzos de diseño and Preguntar cambios del plan are state + one action button (StateButton)', () => {
-  assert.equal(count(/<StateButton\b/g), 3);
+test('«Preguntar cambios del plan» is three-valued: on asks, off lets the board approve, auto follows «Plan»', () => {
   pin('card.settings.planChanges', 'Preguntar cambios del plan');
-  assert.match(settings, /onSetPlanChangeApproval\(task\.issue, askPlanChanges \? 'auto' : 'ask'\)/);
+  assert.match(settings, /onSetPlanChangeApproval\(task\.issue, v === 'on' \? 'ask' : v === 'off' \? 'auto' : 'follow'\)/);
+});
+
+test('Manual and Lienzos de diseño are state + one action button (StateButton)', () => {
+  assert.equal(count(/<StateButton\b/g), 2);
   pin('card.settings.manual', 'Manual');
   assert.match(settings, /name=\{t\.card\.settings\.manual\}/);
   assert.match(settings, /onSetMode\(task\.issue, mode === 'manual' \? 'auto' : 'manual'\)/);

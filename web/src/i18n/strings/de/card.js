@@ -105,8 +105,6 @@ export default {
     designOn: 'Die automatischen Phasen dieser Aufgabe dürfen Artifact verwenden (Claude-Design-Canvases); Veröffentlichen, Hochladen und Anheften brauchen weiterhin deine Bestätigung; Löschen ist ihnen nicht erlaubt',
     designOff: 'Den automatischen Phasen dieser Aufgabe das Werkzeug Artifact geben (Claude-Design-Canvases). Chats haben es schon',
     planChanges: 'Bei Planänderungen fragen',
-    planChangesAsk: 'Das Board fragt dich bei jeder Änderung, die eine Sitzung des Plans vorschlägt. Drücken, damit das Board gültige Änderungen selbst genehmigt',
-    planChangesAuto: 'Das Board genehmigt gültige Planänderungen selbst (sie stehen im Log und in der Blase des Plans) und fragt dich ab der dritten für dieselbe Aufgabe. Drücken, um jedes Mal gefragt zu werden',
   },
   work: {
     title: 'Arbeiten',

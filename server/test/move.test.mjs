@@ -904,3 +904,23 @@ test('un plan que llegó de otra máquina se replanifica aquí partiendo de él,
     pipeline.fixHooks.runClaude = original;
   }
 });
+
+test('un plan detenido esperando aprobación y luego movido: su burbuja vieja pasa a «caducó» al replanificar', async () => {
+  const task = await taskOnLocal('replan-stopped', { sessionId: null });
+  task.approvePlan = 'off';
+  const chat = task.chats[0];
+  const bubble = store.pushChat(task, chat, { role: 'plan', source: 'board', scope: 'task', version: 1, status: 'stopped', ts: new Date().toISOString() });
+  task.workPlan = {
+    id: 'fix-parado', text: 'PLAN PARADO', status: 'ready', selected: ['t1'], forkFrom: null, messageId: bubble.id, awaitingApproval: true,
+    tasks: [{ id: 't1', what: 'tocar lib', files: ['src/lib.rs'], dependsOn: [], status: 'pending', sessionId: null }],
+    waves: [['t1']], replan: { from: 'box', at: new Date().toISOString() },
+  };
+  const original = pipeline.fixHooks.runClaude;
+  pipeline.fixHooks.runClaude = async () => ({ ok: false, sessionId: null, resultText: '', toolCounts: {}, error: 'sin plan' });
+  try {
+    await assert.rejects(pipeline.fixPhaseOf(task, { number: task.issue, title: task.title, body: 'b' }, 'CTX', { continuing: true }));
+    assert.equal(chat.messages.find((m) => m.id === bubble.id).status, 'expired', 'ya no dice «Reintentar lo vuelve a preguntar»');
+  } finally {
+    pipeline.fixHooks.runClaude = original;
+  }
+});
