@@ -80,6 +80,9 @@ export const LAPTOP_FILES = ['server/package.json', 'server/package-lock.json', 
 const LOCAL_GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 const RUNNER_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
 
+/** The board's own trunk: the ref `version.js` compares the running commit against. */
+export const BOARD_TRUNK = 'origin/main';
+
 /** What a Linux board follows: the SDK version `origin/main` pins is read from here. */
 const SERVER_LOCK = 'server/package-lock.json';
 const SDK_LOCK_KEY = 'node_modules/@anthropic-ai/claude-agent-sdk';

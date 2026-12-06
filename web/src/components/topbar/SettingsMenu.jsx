@@ -1,5 +1,6 @@
 import React, { Fragment, useEffect, useState } from 'react';
 import Icon from '../Icon.jsx';
+import { api } from '../../api.js';
 import Popover, { usePopover } from '../ui/Popover.jsx';
 import SegmentedControl from '../ui/SegmentedControl.jsx';
 import SettingRow from '../ui/SettingRow.jsx';
@@ -101,6 +102,40 @@ function pluginsSummary(t, state, chips) {
   const off = !busy && chips.every((c) => c.items.length && c.items.every((i) => i.reason === 'disabled'));
   const warn = busy ? t.topbar.settings.pluginsInstalling : off ? t.topbar.settings.pluginsDisabled : t.topbar.settings.pluginsMissing;
   return { text: `${plural(total, t.topbar.settings.pluginsCount)} · `, warn: fill(warn, { names }) };
+}
+
+/** What each board / runner runs, and how many commits of origin/main it lacks. Read when the menu opens. */
+function VersionRows({ t, open }) {
+  const [report, setReport] = useState(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    let live = true;
+    api.version().then((r) => { if (live) setReport(r); }).catch(() => { if (live) setReport(null); });
+    return () => { live = false; };
+  }, [open]);
+  if (!report) return null;
+  const S = t.topbar.settings;
+  const row = (key, label, v, offline = false) => {
+    const behind = v.behind;
+    const text = offline ? S.versionOffline : !v.short || behind == null ? S.versionUnknown : behind
+      ? fill(S.versionWarn, { text: plural(behind, S.versionBehind) })
+      : S.versionCurrent;
+    const warn = Boolean(behind) || Boolean(v.restartPending);
+    return (
+      <li key={key} className={warn ? 'sm-ver-row sm-ver-warn' : 'sm-ver-row'}>
+        <span className="sm-ver-name">{label}</span>
+        <code className="sm-ver-sha" title={v.subject ?? ''}>{v.short ?? '—'}</code>
+        <span className="sm-ver-text">{text}</span>
+        {v.restartPending && <span className="sm-ver-restart">{fill(S.versionRestart, { short: v.diskCommit?.slice(0, 7) ?? '' })}</span>}
+      </li>
+    );
+  };
+  return (
+    <ul className="sm-version" aria-label={S.versionTitle}>
+      {row('board', S.versionBoard, report.board)}
+      {report.runners.map((r) => row(r.name, r.name, r, !r.online))}
+    </ul>
+  );
 }
 
 /**
@@ -333,6 +368,7 @@ export default function SettingsMenu({
               <Icon name="chevron-right" />
             </button>
           </div>
+          <VersionRows t={t} open={pop.open} />
           <p className="sm-hint">
             <Icon name="info" />
             <span>{t.topbar.settings.hint}</span>

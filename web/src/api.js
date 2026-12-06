@@ -343,6 +343,11 @@ export const api = {
   retryMove: (project, issue) => send(`${T(project, issue)}/move/retry`),
   discardMove: (project, issue) => send(`${T(project, issue)}/move/discard`),
   deletePlace: (project, issue, machine) => send(`${T(project, issue)}/places/${encodeURIComponent(machine)}/delete`),
+  version: async () => {
+    const res = await fetch('/api/version', { headers: authHeaders() });
+    if (!res.ok) throw new Error(`version ${res.status}`);
+    return res.json();
+  },
   saveSettings: (patch) => send('/api/settings', patch),
   // A patch of the project's own overrides; a `null` value goes back to following the board.
   saveProjectSettings: (project, patch) => send(`/api/projects/${encodeURIComponent(project)}/settings`, patch),

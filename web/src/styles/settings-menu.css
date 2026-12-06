@@ -201,3 +201,10 @@
   .sm-git { gap: 0; }
   .sm-git .ui-seg-btn { min-width: 44px; min-height: 44px; padding: 0 4px; }
 }
+
+.sm-version { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--muted); }
+.sm-ver-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.sm-ver-name { font-weight: 600; color: var(--text-2); }
+.sm-ver-sha { font-family: monospace; }
+.sm-ver-warn .sm-ver-text { color: var(--amber); font-weight: 600; }
+.sm-ver-restart { flex-basis: 100%; color: var(--amber); }

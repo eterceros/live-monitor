@@ -31,6 +31,7 @@ import {
 import { registerIssueDraftRoutes } from './issuedraft.js';
 import { HOLDER_TAB } from './chattabs.js';
 import { machineOf, machines } from './machine.js';
+import { versionReport } from './version.js';
 import { startPrepare, prepareStatus } from './prepare.js';
 import { checkoutEvents } from './checkout.js';
 import { startBgClone, sweep, machineRows, machineRow, retryClone, applyMachineChoices } from './bgclone.js';
@@ -745,6 +746,11 @@ app.post('/api/projects/:project/gh-account', async (req, res) => {
 });
 
 app.get('/api/settings', (_req, res) => res.json(settings.snapshot()));
+
+// The commit the board and each runner run, and how far behind origin/main they are.
+app.get('/api/version', async (_req, res) => {
+  try { res.json(await versionReport()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 // Model and effort per role. The snapshot is the default project's: a
 // project's own `claude` overrides are applied where a session starts.
