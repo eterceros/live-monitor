@@ -88,6 +88,7 @@ import {
 import { migrateChat, expirePendingMessages } from './chats.js';
 import {
   holderKey, isHolderKey, getHolderByKey, ensureHolderWorktree, refreshHolderWorktree, PROJECT_WORKTREE_DIR,
+  warmColdItem, warmForEvent, forgetColdChat, setColdGuard,
 } from './projectchats.js';
 import { withRetries, isTransient, lastLines, BACKOFF_MS } from './retry.js';
 import { StoppedByUser, newRunControl, runWithControl, outsideRunControl } from './stop.js';
@@ -6475,6 +6476,40 @@ function preparingTurn(key) {
 const isHolder = (owner) => owner?.kind === 'project';
 
 /**
+ * Whether a chat has a turn running: busy, a turn still preparing, or a live
+ * session with a tree or a turn in flight. The cold store (`projectchats.js`)
+ * leaves such a chat alone: its live tree and any late event aimed at an older
+ * turn must find their items whole.
+ */
+export function chatTurnRunning(owner, chat) {
+  if (!chat) return false;
+  if (chat.busy) return true;
+  const lk = liveKey(ownerKeyOf(owner), chat.id);
+  if (starting.has(lk)) return true;
+  const live = liveChats.get(lk);
+  return Boolean(live && (live.activity || live.session?.busy));
+}
+setColdGuard(chatTurnRunning);
+
+/**
+ * Test seam: one session event driven as a live session delivers it, and a
+ * chat put in the states `chatTurnRunning` reads (each returns its undo).
+ */
+export const _chatTestSeams = {
+  onChatEvent: (owner, chat, live, ev) => onChatEvent(owner, chat, live, ev),
+  markStarting: (owner, chat, token = { sent: false }) => {
+    const key = liveKey(ownerKeyOf(owner), chat.id);
+    starting.set(key, token);
+    return () => { if (starting.get(key) === token) starting.delete(key); };
+  },
+  setLive: (owner, chat, live) => {
+    const key = liveKey(ownerKeyOf(owner), chat.id);
+    liveChats.set(key, live);
+    return () => { if (liveChats.get(key) === live) liveChats.delete(key); };
+  },
+};
+
+/**
  * The identity of whoever owns a chat, for every map, log and queue on the chat
  * path: a task's `<project>#<issue>`, or a holder's `<project>@<machine>`. The
  * two shapes cannot collide, so `liveKey` is unique across owners.
@@ -7930,10 +7965,16 @@ export async function backfillAgent(issue, chatId, toolUseId) {
   const task = chatOwnerOf(issue);
   const chat = task && chatById(task, chatId);
   if (!chat) throw new Error('That chat does not exist');
+  // A project chat's old agent may be cold (`coldstore.js`): its children come
+  // back into the hot item first, or the merge would start from none.
+  if (isHolder(task)) warmColdItem(task, chat, toolUseId);
   const found = findAgent(chat, toolUseId);
   if (!found) throw new Error('That agent is not in this chat');
-  const { tree, agent } = found;
+  let { tree, agent } = found;
   const { text } = await readAgentTranscript(task, chat, tree, agent);
+  // Read again after the wait: a cooling may have stripped the agent while
+  // the transcript was read, and the merge must land on its children.
+  ({ tree, agent } = refindAgent(task, chat, toolUseId));
   const calls = parseAgentTranscript(text, { agentRunning: agent.status === 'running' });
   const merged = mergeAgentCalls(agent, calls);
   const ids = new Set(calls.map((c) => c.id));
@@ -7956,15 +7997,25 @@ export async function backfillAgent(issue, chatId, toolUseId) {
   return { ...merged, removed };
 }
 
+/** The agent again, warmed if it went cold meanwhile; throws when it is gone. */
+function refindAgent(task, chat, toolUseId) {
+  if (isHolder(task)) warmColdItem(task, chat, toolUseId);
+  const found = findAgent(chat, toolUseId);
+  if (!found) throw new Error('That agent is not in this chat');
+  return found;
+}
+
 /** The agent's calls that scrolled out of the history, read from its transcript. */
 export async function agentCalls(issue, chatId, toolUseId, { limit = 500 } = {}) {
   const task = chatOwnerOf(issue);
   const chat = task && chatById(task, chatId);
   if (!chat) throw new Error('That chat does not exist');
+  if (isHolder(task)) warmColdItem(task, chat, toolUseId);
   const found = findAgent(chat, toolUseId);
   if (!found) throw new Error('That agent is not in this chat');
-  const { tree, agent } = found;
+  let { tree, agent } = found;
   const { text } = await readAgentTranscript(task, chat, tree, agent);
+  ({ tree, agent } = refindAgent(task, chat, toolUseId));
   const kept = new Set((agent.children ?? []).map((c) => c.id));
   const earlier = parseAgentTranscript(text, { agentRunning: agent.status === 'running' }).filter((c) => !kept.has(c.id));
   return { total: earlier.length, calls: earlier.slice(-limit) };
@@ -8150,6 +8201,11 @@ function onChatEvent(task, chat, live, ev) {
     live.planFile = ev.args.file_path;
   }
 
+  // A late event aimed at an old project-chat turn whose detail went cold:
+  // that item comes back first, so the event never writes into a stripped one.
+  if (isHolder(task)) {
+    try { warmForEvent(task, chat, live.activity, ev); } catch (e) { console.error(`[chat] ${chat.id}: ${e.message}`); }
+  }
   const activity = activityFor(chat, live, ev);
   if (!activity) return;
   const changed = applyEvent(activity, ev);
@@ -9144,6 +9200,8 @@ export function deleteChat(issue, chatId) {
     throw new Error('The main chat cannot be deleted: it is where the board talks');
   }
   closeLiveSession(issue, chat.id);
+  // Its cold detail goes once the hot file no longer lists the chat.
+  if (isHolder(task)) forgetColdChat(task, chat.id);
   store.addLog(task, 'chat', `chat «${chat.title}» deleted (${chat.messages.length} messages)`);
   store.touch(task);
   return true;
@@ -9197,6 +9255,8 @@ export function clearChat(issue, chatId) {
   // The Main keeps its name, and so does a name someone typed.
   if (chat !== principalChat(task) && !chat.titleManual) chat.title = UNTITLED;
   store.resetChat(task, chat);
+  // Its cold detail goes with it, removed by the flush below once the hot file is empty.
+  if (isHolder(task)) forgetColdChat(task, chat.id);
   store.addLog(task, 'chat', `chat «${chat.title}» emptied (${count} message${count === 1 ? '' : 's'})`);
   store.flush();
   return { cleared: true, messages: count };

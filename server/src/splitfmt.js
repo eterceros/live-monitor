@@ -46,7 +46,7 @@ const safeNameLegacy = (id) => String(id).replace(/[^A-Za-z0-9._@-]/g, (c) => `%
  * original (`proj@pc~1a2b3c4d`), so two ids differing only in case stay apart.
  * Names that are already lowercase are unchanged, so existing files keep their name.
  */
-function safeName(id) {
+export function safeName(id) {
   const enc = safeNameLegacy(id);
   const lower = enc.toLowerCase();
   return enc === lower ? enc : `${lower}~${createHash('sha1').update(String(id)).digest('hex').slice(0, 8)}`;

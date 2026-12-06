@@ -24,7 +24,10 @@ import {
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
   resumeBlockedChat, discardBlockedChat,
 } from './pipeline.js';
-import { holderKey, getHolder, getHolderByKey, allHolders, holderMachines, migrateProjectChatsOnBoot } from './projectchats.js';
+import {
+  holderKey, getHolder, getHolderByKey, allHolders, holderMachines, migrateProjectChatsOnBoot, startProjectChatCooling, coldDetailOf,
+  coolProjectChats, projectChatCoolingIdle,
+} from './projectchats.js';
 import { registerIssueDraftRoutes } from './issuedraft.js';
 import { HOLDER_TAB } from './chattabs.js';
 import { machineOf, machines } from './machine.js';
@@ -65,7 +68,7 @@ import { userPluginsRouter, userPluginHooks, pluginEvents, startPluginChecks, no
 import { warmBoardPlugins } from './boardplugin.js';
 import { quotaState, quotaEvents, resumeQuotaOnBoot } from './quota.js';
 import { dataHealth, dataHealthEvents } from './datahealth.js';
-import { startSnapshotTimer } from './snapshots.js';
+import { startSnapshotTimer, snapshotTimerActive } from './snapshots.js';
 import { usageState, usageEvents, usageRouter, usageHooks, startUsageProbe } from './usage.js';
 import { installCrashGuard } from './crashguard.js';
 import { runnerEvents } from './runner-client.js';
@@ -1868,6 +1871,16 @@ app.post(`${HB}/chats/:chatId/agents/:toolUseId/backfill`, withHolder(async (hol
     res.status(400).json({ error: e.message });
   }
 }));
+// The detail an old activity item left in the cold store (`coldstore.js`):
+// `{ detail: { output?, command?, text?, children? } }`, or 404.
+app.get(`${HB}/chats/:chatId/activity/:itemId/detail`, withHolder((holder, req, res) => {
+  try {
+    const { status, body } = coldDetailOf(holder, req.params.chatId, req.params.itemId);
+    res.status(status).json(body);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+}));
 app.get(`${HB}/chats/:chatId/agents/:toolUseId/calls`, withHolder(async (holder, req, res) => {
   try {
     res.json(await agentCalls(hkey(holder), req.params.chatId, req.params.toolUseId));
@@ -2123,6 +2136,12 @@ const promptCount = validatePrompts();
 // The project chats' file converts to the split format (once, with a backup) here,
 // where a few seconds of work block nobody, and not on the first message of a chat.
 migrateProjectChatsOnBoot();
+// After that boot write: activity finished over a day ago moves its detail to the
+// cold store, through `persistHolder` (so the sweep stays quiet). At boot once the
+// start-up snapshot has linked the cold files; then right after each hourly
+// snapshot (below), never during one. With no snapshots, on its own hourly timer.
+const coolingAfterSnapshots = snapshotTimerActive();
+startProjectChatCooling(coolingAfterSnapshots ? { every: 0 } : {});
 
 bootHost = listenHost();
 server.listen(config.port, bootHost, () => {
@@ -2131,7 +2150,9 @@ server.listen(config.port, bootHost, () => {
   listening = true;
   // A snapshot of the data folder every hour, after a flush that wrote everything
   // (`snapshots.js`); the start-up one was taken before anything was written.
-  startSnapshotTimer(() => store.flush());
+  startSnapshotTimer(() => store.flush(), coolingAfterSnapshots
+    ? { before: projectChatCoolingIdle, after: () => coolProjectChats() }
+    : {});
   console.log(`hfs-monitor escuchando en http://localhost:${config.port}`);
   console.log(`acceso: ${describeAccess()}`);
   console.log(`proyecto: ${config.project.repoPath} (${config.github.repo})`);

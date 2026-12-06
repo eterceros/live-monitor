@@ -1,4 +1,4 @@
-import { mkdirSync, linkSync, copyFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, linkSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
@@ -8,7 +8,7 @@ import { config, DATA_DIR, CONFIG_IS_TEST_FIXTURE } from './config.js';
 import { writeDurableSync } from './durable.js';
 import { reportDataProblem } from './datahealth.js';
 import {
-  liveFiles, stampOf, listSnapshots, retentionPlan, defaultSnapshotRoot, MANIFEST, DATA_SUBDIR, DEFAULT_KEEP,
+  liveFiles, stampOf, listSnapshots, retentionPlan, defaultSnapshotRoot, MANIFEST, DATA_SUBDIR, DEFAULT_KEEP, COLD_REL,
 } from './snapshotlib.js';
 
 /**
@@ -47,6 +47,9 @@ export const snapshotHooks = {
   now: () => new Date(),
   /** Runs the archiver; resolves to its exit code. */
   archive: (file, fromDir) => runArchiver(file, fromDir),
+  /** The hourly and cold links: a hard link, else (another volume) a copy. */
+  link: (from, to) => fsp.link(from, to),
+  copy: (from, to) => fsp.copyFile(from, to),
 };
 
 const backup = () => config.backup ?? {};
@@ -107,11 +110,11 @@ async function placeAsync(dataDir, dir, rel, made) {
   const parent = path.dirname(to);
   if (!made.has(parent)) { await fsp.mkdir(parent, { recursive: true }); made.add(parent); }
   try {
-    await fsp.link(from, to);
+    await snapshotHooks.link(from, to);
     return 'link';
   } catch (e) {
     if (e.code === 'ENOENT') return 'gone';
-    await fsp.copyFile(from, to);
+    await snapshotHooks.copy(from, to);
     return 'copy';
   }
 }
@@ -127,8 +130,23 @@ const snapshotFailed = (where, e) => reportDataProblem({
 function started(dir, files, reason, t0, copies) {
   const ms = Math.round(performance.now() - t0);
   checking.add(dir);
-  const checked = check(dir, files, { reason, ms, copies }).finally(() => checking.delete(dir));
+  const checked = check(dir, files, { reason, ms, copies, missing: [] }).finally(() => checking.delete(dir));
   return { dir, files: files.length, ms, checked };
+}
+
+/** Links `rels` into the snapshot a batch at a time, without holding the loop. */
+async function linkAllAsync(dataDir, dir, rels, made) {
+  // Folders first (few), then the links a batch at a time: one file per turn
+  // of the thread pool would take seconds for a large board.
+  for (const rel of rels) {
+    const parent = path.dirname(path.join(dir, DATA_SUBDIR, rel));
+    if (!made.has(parent)) { await fsp.mkdir(parent, { recursive: true }); made.add(parent); }
+  }
+  const hows = [];
+  for (let i = 0; i < rels.length; i += LINK_BATCH) {
+    hows.push(...await Promise.all(rels.slice(i, i + LINK_BATCH).map((rel) => placeAsync(dataDir, dir, rel, made))));
+  }
+  return { files: rels.filter((_, i) => hows[i] !== 'gone'), copies: hows.filter((h) => h === 'copy').length };
 }
 
 /**
@@ -137,7 +155,17 @@ function started(dir, files, reason, t0, copies) {
  * file: ~0.3 s for the ~230 files of a large board, before the port opens) — and
  * starts its check in a worker. Never throws: a snapshot that fails is reported.
  *
- * @returns {{dir: string, files: number, ms: number, checked: Promise<object|null>} | null}
+ * The project chats' cold store (`snapshotlib.COLD_REL`) is left out of the
+ * synchronous part: thousands of small files at ~1 ms each would hold the port
+ * for seconds, and growing. They are linked right after, without holding the
+ * loop, into the same snapshot, before its check starts (`linked` resolves
+ * then). That is safe because nothing at start-up destroys a cold file: they
+ * are write-once, a rewrite is a rename (the link keeps the old inode), a
+ * prune only renames, and the boot cooling waits for `linked`
+ * (`projectchats.startProjectChatCooling`), so the snapshot's hot files are
+ * never newer than its cold files.
+ *
+ * @returns {{dir: string, files: number, ms: number, checked: Promise<object|null>, linked: Promise<void>} | null}
  */
 export function takeSnapshot(reason = 'manual', { dataDir = DATA_DIR } = {}) {
   const root = snapshotRoot();
@@ -149,13 +177,29 @@ export function takeSnapshot(reason = 'manual', { dataDir = DATA_DIR } = {}) {
     const files = [];
     const made = new Set();
     let copies = 0;
-    for (const rel of liveFiles(dataDir)) {
+    for (const rel of liveFiles(dataDir, { cold: false })) {
       const how = place(dataDir, dir, rel, made);
       if (how === 'gone') continue;
       if (how === 'copy') copies += 1;
       files.push(rel);
     }
-    return started(dir, files, reason, t0, copies);
+    const ms = Math.round(performance.now() - t0);
+    const snapDir = dir;
+    checking.add(snapDir);
+    // A cold file that could not be linked (nor copied) leaves the snapshot
+    // without it: the check is told, and the snapshot is never counted as good
+    // (retention, `restore latest` and the off-site copy only take valid ones).
+    const missing = [];
+    const linked = (async () => {
+      const cold = await linkAllAsync(dataDir, snapDir, liveFiles(dataDir, { cold: 'only' }), made);
+      files.push(...cold.files);
+      copies += cold.copies;
+    })();
+    const checked = linked
+      .catch((e) => { missing.push({ rel: COLD_REL, problem: `the cold store could not be linked into the snapshot (${e.code ?? e.message})` }); })
+      .then(() => check(snapDir, files, { reason, ms, copies, missing }))
+      .finally(() => checking.delete(snapDir));
+    return { dir, files: files.length, ms, checked, linked: linked.catch(() => {}) };
   } catch (e) {
     snapshotFailed(dir ?? root, e);
     return null;
@@ -173,20 +217,7 @@ export async function takeSnapshotAsync(reason = 'hourly', { dataDir = DATA_DIR 
   let dir = null;
   try {
     dir = newFolder(root, reason);
-    const all = liveFiles(dataDir);
-    const made = new Set();
-    // Folders first (few), then the links a batch at a time: one file per turn
-    // of the thread pool would take seconds for a large board.
-    for (const rel of all) {
-      const parent = path.dirname(path.join(dir, DATA_SUBDIR, rel));
-      if (!made.has(parent)) { await fsp.mkdir(parent, { recursive: true }); made.add(parent); }
-    }
-    const hows = [];
-    for (let i = 0; i < all.length; i += LINK_BATCH) {
-      hows.push(...await Promise.all(all.slice(i, i + LINK_BATCH).map((rel) => placeAsync(dataDir, dir, rel, made))));
-    }
-    const files = all.filter((_, i) => hows[i] !== 'gone');
-    const copies = hows.filter((h) => h === 'copy').length;
+    const { files, copies } = await linkAllAsync(dataDir, dir, liveFiles(dataDir), new Set());
     return started(dir, files, reason, t0, copies);
   } catch (e) {
     snapshotFailed(dir ?? root, e);
@@ -194,7 +225,7 @@ export async function takeSnapshotAsync(reason = 'hourly', { dataDir = DATA_DIR 
   }
 }
 
-/** Runs `snapshotcheck.js` on the snapshot's files in a worker; resolves to the problems. */
+/** Runs `snapshotcheck.js` on the snapshot's files in a worker; resolves to `{problems, bytes}`. */
 function checkInWorker(files) {
   return new Promise((resolve, reject) => {
     const w = new Worker(new URL('./snapshotcheck.js', import.meta.url), { workerData: { files } });
@@ -210,11 +241,13 @@ function checkInWorker(files) {
  * Checks a snapshot and writes its manifest; then applies retention and, when it
  * is the first valid one of the day, the off-site copy. Resolves to the manifest.
  */
-async function check(dir, files, { reason, ms, copies }) {
+async function check(dir, files, { reason, ms, copies, missing = [] }) {
   try {
-    const problems = await checkInWorker(files.map((rel) => ({ rel, file: path.join(dir, DATA_SUBDIR, rel) })));
-    let bytes = 0;
-    for (const rel of files) { try { bytes += statSync(path.join(dir, DATA_SUBDIR, rel)).size; } catch { /* gone */ } }
+    // The worker measures too: a stat per file here would hold the loop for
+    // thousands of cold files.
+    const checked = await checkInWorker(files.map((rel) => ({ rel, file: path.join(dir, DATA_SUBDIR, rel) })));
+    const problems = [...missing, ...checked.problems];
+    const { bytes } = checked;
     const manifest = {
       version: 1, createdAt: new Date().toISOString(), reason, files: files.length, bytes, linkMs: ms, copies,
       valid: problems.length === 0, problems,
@@ -303,18 +336,37 @@ export async function offsite(dir) {
   }
 }
 
-/** The snapshot every `backup.everyMinutes` after a flush that wrote everything. */
-export function startSnapshotTimer(flush) {
+/** Whether `startSnapshotTimer` would run (a snapshot folder and a period). */
+export const snapshotTimerActive = () => Boolean(snapshotRoot()) && snapshotEveryMinutes() > 0;
+
+/**
+ * The snapshot every `backup.everyMinutes` after a flush that wrote everything.
+ * `before` (awaited first) and `after` (once the snapshot's links are taken)
+ * let work that changes several files at once stay out of the linking: the
+ * project chats' cooling runs as `after` and is waited for as `before`, so a
+ * snapshot never links a hot file stripped by a cooling whose cold file it
+ * listed too early to see.
+ */
+export function startSnapshotTimer(flush, { before = null, after = null } = {}) {
   const minutes = snapshotEveryMinutes();
   if (!snapshotRoot() || !(minutes > 0)) return null;
-  const timer = setInterval(() => {
-    let failures;
-    try { failures = flush(); } catch (e) { failures = [{ error: e.message }]; }
-    if (failures?.length) {
-      console.error(`[snapshots] instantánea horaria omitida: el guardado falló (${failures.map((f) => f.error).join('; ')})`);
-      return;
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      try { await before?.(); } catch (e) { console.error(`[snapshots] antes de la instantánea: ${e.message}`); }
+      let failures;
+      try { failures = flush(); } catch (e) { failures = [{ error: e.message }]; }
+      if (failures?.length) {
+        console.error(`[snapshots] instantánea horaria omitida: el guardado falló (${failures.map((f) => f.error).join('; ')})`);
+      } else {
+        await takeSnapshotAsync('hourly');
+      }
+      try { await after?.(); } catch (e) { console.error(`[snapshots] después de la instantánea: ${e.message}`); }
+    } finally {
+      busy = false;
     }
-    takeSnapshotAsync('hourly');
   }, minutes * 60_000);
   timer.unref?.();
   return timer;
