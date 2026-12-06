@@ -625,6 +625,19 @@ class Store extends EventEmitter {
   }
 
   /**
+   * A project kept in the old one-file format. That write serializes each task
+   * whole and never goes through `#heavyOf`, so the lengths and item texts the
+   * sweep compares with are recorded here first; without them every task of the
+   * project was «changed without store.persist» at every sweep, and rewritten.
+   */
+  #writePlainSync(projectId) {
+    for (const task of Object.values(this.tasks)) {
+      if (task.project === projectId) this.#heavyOf(task);
+    }
+    return this.#writeCoreSync(projectId, { plain: true });
+  }
+
+  /**
    * One project, synchronously. The first write of a file still in the old
    * format is the migration: a backup of it (never overwritten), every task's
    * data file written and read back, and only then the main file. If any of that
@@ -632,7 +645,7 @@ class Store extends EventEmitter {
    * backup, if made, stays.
    */
   #writeProjectSync(projectId, keys) {
-    if (this.#noSplit.has(projectId)) return this.#writeCoreSync(projectId, { plain: true });
+    if (this.#noSplit.has(projectId)) return this.#writePlainSync(projectId);
     if (this.#legacy.has(projectId)) {
       const file = tasksFile(projectId);
       try {
@@ -646,7 +659,7 @@ class Store extends EventEmitter {
       } catch (e) {
         this.#noSplit.add(projectId);
         console.error(`[store] ${file}: no se pudo migrar al formato dividido (${e.message}); sigue en el formato antiguo`);
-        this.#writeCoreSync(projectId, { plain: true });
+        this.#writePlainSync(projectId);
       }
       return undefined;
     }
@@ -827,8 +840,12 @@ class Store extends EventEmitter {
     const why = new Map();
     let start = performance.now();
     for (const [key, task] of Object.entries(this.tasks)) {
-      // Known dirty: its next write carries whatever else moved in it.
-      if (this.#heavyDirty.has(key)) continue;
+      // Known dirty: its next write carries whatever else moved in it. The
+      // same for a task the running async write took off that list and has not
+      // reached yet: until it does, its arrays have no recorded length and its
+      // items no cached text (persist dropped them), which is not a change
+      // nobody declared. Once the write lands, the next sweep checks it again.
+      if (this.#heavyDirty.has(key) || this.#inflightKeys.has(key)) continue;
       this.#why = new Set();
       if (this.#coreSer.revalidate([[key, task]]).length) moved.add(key);
       if (this.#shapeMoved(task)) { moved.add(key); this.#why.add('log/messages length'); }
