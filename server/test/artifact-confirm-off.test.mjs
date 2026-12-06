@@ -226,3 +226,81 @@ test('in plan mode the connector\'s auto-yes reaches chatCanUseTool', async () =
   assert.equal((await pipeline.chatCanUseTool(task, chat, live, mcp('read_artifact'), {}, ctx('mpm-2'))).behavior, 'allow', 'a read');
   assert.equal((await pipeline.chatCanUseTool(task, chat, live, mcp('publish_version'), {}, ctx('mpm-3'))).behavior, 'deny', 'not seen by the hook');
 });
+
+// The Claude Docs connector: same rules, but not a design tool.
+const docs = (name) => `mcp__claude_ai_Claude_Docs__${name}`;
+
+test('Claude Docs: reads pass, writes follow the setting, delete asks, subagents only read', () => {
+  const v = (name, extra = {}, input = name === 'batch' ? { batch: [{ verb: 'create' }] } : {}) => gate.artifactVerdict({ tool: docs(name), input, design: true, confirm: false, ...extra });
+  assert.equal(gate.isArtifactTool(docs('create')), true);
+  for (const n of gate.DOCS_READS) assert.equal(v(n).decision, 'allow', n);
+  for (const n of gate.DOCS_WRITES) {
+    assert.equal(v(n).auto, true, `${n} off`);
+    assert.equal(v(n, { confirm: true }).decision, 'ask', `${n} on`);
+    assert.equal(v(n, { subagent: true }).decision, 'deny', `${n} subagent`);
+  }
+  for (const n of ['delete', 'something_new']) assert.equal(v(n).decision, 'ask', `${n} asks`);
+  assert.equal(v('delete', { confirm: true }).decision, 'ask');
+  // Not a design tool: a session without the design mark keeps it.
+  assert.equal(v('read', { design: false }).decision, 'allow');
+  assert.equal(v('create', { design: false }).auto, true);
+  assert.equal(v('delete', { design: false }).decision, 'ask');
+  assert.equal(v('create', { design: false, subagent: true }).decision, 'deny');
+  assert.equal(gate.DOCS_READS.some((n) => gate.DOCS_WRITES.includes(n)), false);
+  const q = gate.artifactQuestion(docs('delete'), { ref: { object: 'project', id: 'doc-1' } });
+  assert.match(q.questions[0].question, /Claude Docs delete \(«project doc-1»\)/);
+  assert.match(gate.artifactQuestion(docs('batch'), { container: { kind: 'project', create: { name: 'Mi doc' } } }).questions[0].question, /«Mi doc»/);
+  assert.ok(new RegExp(gate.ARTIFACT_MATCHER).test(docs('batch')));
+  assert.equal(new RegExp(gate.ARTIFACT_MATCHER).test('mcp__claude_ai_Other__create'), false);
+});
+
+test('Claude Docs in a chat: a write runs, a delete asks; in an unmarked phase the delete parks on the task', async () => {
+  const task = freshTask();
+  const { chat, live } = chatOf(task, 'c-docs');
+  const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
+  assert.equal(decisionOf(await callTool(hooks, docs('create'), { container: { kind: 'project' } })), 'allow');
+  assert.equal(chat.pending, null);
+  const held = callTool(hooks, docs('delete'), { ref: { object: 'project', id: 'd1' } });
+  await until(() => chat.pending, 'the delete question');
+  live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
+  assert.equal(decisionOf(await held), 'deny');
+  // A work phase without the design mark still reads and writes documents.
+  const plain = freshTask();
+  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('read'))), 'allow');
+  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('update'), {})), 'allow');
+  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('update'), {}, { agent_id: 's1' })), 'deny', 'a subagent only reads');
+});
+
+test('Claude Docs batch: only create, update and read members are a plain write', () => {
+  const v = (input, extra = {}) => gate.artifactVerdict({ tool: docs('batch'), input, design: true, confirm: false, ...extra });
+  assert.equal(v({ batch: [{ verb: 'create' }, { verb: 'update' }, { verb: 'read' }] }).auto, true);
+  assert.equal(v({ batch: [{ verb: 'create' }, { verb: 'delete', ref: { object: 'file', id: 'f' } }] }).decision, 'ask', 'a delete member asks');
+  assert.equal(v({ batch: [{ verb: 'create' }, { verb: 'DELETE' }] }).decision, 'ask', 'compared exactly');
+  assert.equal(v({ batch: [{ verb: 'create' }, {}] }).decision, 'ask', 'a member with no verb asks');
+  for (const bad of [{}, { batch: 'x' }, { batch: null }, undefined]) assert.equal(v(bad).decision, 'ask', JSON.stringify(bad));
+  assert.equal(v({ batch: [{ verb: 'delete' }] }, { design: false }).decision, 'ask');
+  assert.equal(v({ batch: [{ verb: 'delete' }] }, { confirm: true }).decision, 'ask');
+  assert.equal(v({ batch: [{ verb: 'delete' }] }, { subagent: true }).decision, 'deny');
+  assert.equal(gate.DOCS_READS.includes('export'), true, 'export only returns a tab inline');
+  assert.match(gate.artifactQuestion(docs('delete'), { ref: { object: 'file', id: 'f-1' } }).questions[0].question, /«file f-1»/);
+});
+
+test('Claude Docs: a delete parks on the task in an unattended phase, and plan mode follows the hook', async () => {
+  const task = freshTask();
+  const held = callTool(pipeline.ghGateHooks(task, 'fix'), docs('delete'), { ref: { object: 'project', id: 'd9' } });
+  await until(() => task.pending, 'the question on the task');
+  assert.ok(task.pending.id.startsWith('artifact:'));
+  assert.match(JSON.stringify(task.pending.questions), /Claude Docs delete/);
+  const [q] = task.pending.questions;
+  pipeline.answerTaskPending(`hfs#${task.issue}`, { id: task.pending.id, answers: { [q.question]: 'No' } });
+  assert.equal(decisionOf(await held), 'deny');
+
+  const t2 = freshTask();
+  const { chat, live } = chatOf(t2, 'c-docs-pm', true);
+  const hooks = pipeline.ghGateHooks(t2, 'chat', { chat, live });
+  const ctx = (id) => ({ toolUseID: id, signal: new AbortController().signal });
+  assert.equal((await pipeline.chatCanUseTool(t2, chat, live, docs('read'), {}, ctx('d-r'))).behavior, 'allow', 'a read');
+  assert.equal((await pipeline.chatCanUseTool(t2, chat, live, docs('create'), {}, ctx('d-w'))).behavior, 'deny', 'not seen by the hook');
+  assert.equal(decisionOf(await callTool(hooks, docs('create'), {}, { tool_use_id: 'd-w' })), 'allow');
+  assert.equal((await pipeline.chatCanUseTool(t2, chat, live, docs('create'), {}, ctx('d-w'))).behavior, 'allow', 'after the hook');
+});

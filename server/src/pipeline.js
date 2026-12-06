@@ -6755,7 +6755,7 @@ export async function chatCanUseTool(task, chat, live, name, input, ctx) {
     if (!chat.planMode) return { behavior: 'allow' };
     const verdict = artifactVerdict({ tool: name, input, design: true, subagent: Boolean(ctx?.agentID), planMode: true });
     if (verdict.decision === 'allow' || (ctx?.toolUseID && live?.artifactOk?.has(ctx.toolUseID))) return { behavior: 'allow' };
-    return deny('El chat está en modo plan: esa acción de Artifact no se ejecuta sin que una persona la confirme.');
+    return deny('El chat está en modo plan: esa acción de Artifact o de Claude Docs no se ejecuta sin que una persona la confirme.');
   }
   // Plan mode: the CLI asks before anything that writes. The answer is no.
   // This one has to stay ahead of the language gate in the hook, and does:
@@ -7240,7 +7240,7 @@ function confirmArtifact(task, phase, ctx, { tool, input, toolUseId, signal }) {
   if (!norm.ok) return Promise.resolve({ ok: false, why: `No se pudo preguntar: ${norm.problem}` });
   const wait = { ok: false, why: 'Ya hay una pregunta pendiente; espera a que se responda y vuelve a intentarlo.' };
   const id = `artifact:${toolUseId ?? Date.now().toString(36)}`;
-  const no = { ok: false, why: 'Una persona no confirmó esta acción de Artifact; no se ejecuta.' };
+  const no = { ok: false, why: 'Una persona no confirmó esta acción de Artifact o de Claude Docs; no se ejecuta.' };
   if (attended(phase)) {
     const { chat, live } = ctx ?? {};
     if (!chat || !live) return Promise.resolve({ ok: false, why: 'No hay chat donde preguntar; la acción no se ejecuta.' });
@@ -7288,8 +7288,8 @@ function artifactConfirmOf(task) {
 function artifactGateEntry(task, phase, ctx) {
   const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
   return {
-    // The built-in tools and the Claude Design connector's (artifactgate.js
-    // CONNECTOR_TOOL). Not a plain name list, so the CLI reads it as a regex,
+    // The built-in tools, the Claude Design connector's (artifactgate.js
+    // CONNECTOR_TOOL) and the Claude Docs connector's (DOCS_TOOL). Not a plain name list, so the CLI reads it as a regex,
     // unanchored: hence the anchors.
     matcher: ARTIFACT_MATCHER,
     // Seconds, a minute longer than the board's own timer, which denies first.

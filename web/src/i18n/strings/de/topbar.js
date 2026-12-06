@@ -154,7 +154,7 @@ export default {
       },
       artifactConfirm: {
         name: 'Claude Design bestätigen',
-        title: 'Bevor ein Claude-Design-Canvas veröffentlicht, aktualisiert oder angeheftet wird oder seine Kommentare oder Daten geändert werden, bittet dich das Board um Bestätigung. Aus: Es geschieht ohne Nachfrage. Ein Canvas wird nie ohne Nachfrage gelöscht, und nur aus einem Chat im Planmodus. Jedes Projekt kann es ändern',
+        title: 'Bevor ein Claude-Design-Canvas veröffentlicht, aktualisiert oder angeheftet wird oder seine Kommentare oder Daten geändert werden oder ein Claude-Docs-Dokument erstellt oder geändert wird, bittet dich das Board um Bestätigung. Aus: Es geschieht ohne Nachfrage. Gelöscht wird nie ohne Nachfrage (ein Canvas zudem nur aus einem Chat im Planmodus). Jedes Projekt kann es ändern',
       },
       demo: {
         title: 'Die Demo-Phase erzeugt am Ende des Runs die Schritte, um die Änderung auszuprobieren. Hier ausgeschaltet, erzeugen Aufgaben dieses Projekts auf „auto“ sie nicht; jede Karte kann das ändern',
