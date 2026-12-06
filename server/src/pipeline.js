@@ -4224,6 +4224,9 @@ async function fixPhase(task, issue, extraContext = '', { continuing = false } =
   // commits on the branch sends the approved plan down that path, and
   // skipping the planning there would throw the plan away unseen.
   const moved = task.workPlan?.replan ? task.workPlan : null;
+  // A plan stopped while it waited for your yes, then moved: it is planned
+  // again with a bubble of its own, so the old one no longer «asks again».
+  if (moved?.awaitingApproval && moved.messageId) patchPlanBubble(task, moved.messageId, { status: 'expired' });
   // Changes you asked for on a plan are planning work too, also on a branch
   // that already carries commits: skipping here would drop them unseen.
   if (!continuing || moved || task.planFeedback) {
@@ -7622,9 +7625,12 @@ export function setPlanChangeApproval(issue, mode) {
   assertNoUpgradeRunning();
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
-  if (mode !== 'auto' && mode !== 'ask') throw new Error(`mode must be auto or ask, not ${JSON.stringify(mode)}`);
-  task.planChangeApproval = mode;
-  store.addLog(task, 'plan', `plan changes: ${mode === 'ask' ? 'you are asked every time' : `approved by the board, you are asked from change ${PLAN_CHANGE_ASK_FROM} of the same task on`}`);
+  if (mode !== 'auto' && mode !== 'ask' && mode !== 'follow') throw new Error(`mode must be auto, ask or follow, not ${JSON.stringify(mode)}`);
+  // `follow`: no choice of its own, the task follows «Aprobar plan» again.
+  if (mode === 'follow') delete task.planChangeApproval;
+  else task.planChangeApproval = mode;
+  const now = planChangeApprovalOf(task);
+  store.addLog(task, 'plan', `plan changes: ${mode === 'follow' ? `as «approve the plan» says (${now === 'ask' ? 'you are asked' : 'approved by the board'})` : mode === 'ask' ? 'you are asked every time' : `approved by the board, you are asked from change ${PLAN_CHANGE_ASK_FROM} of the same task on`}`);
   store.touch(task);
   return mode;
 }

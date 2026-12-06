@@ -33,7 +33,7 @@ export function statusText(effective) {
  * decides what `auto` means, and the project's Browser QA switch can lock the card.
  *
  * @param {object} task a task as the board serves it
- * @param {'demo'|'browserQa'|'approvePlan'|'fixGaps'|'fullTests'|'resolveConflicts'} key
+ * @param {'demo'|'browserQa'|'approvePlan'|'planChanges'|'fixGaps'|'fullTests'|'resolveConflicts'} key
  * @returns {{ value: 'on'|'off'|'auto', effective: boolean, source: string, locked: boolean, detail: string }}
  */
 export function taskTriState(task, key) {
@@ -78,6 +78,20 @@ export function taskTriState(task, key) {
         : value === 'on'
           ? w.approveOn
           : fill(w.approveAuto, { state: statusText(t.approvePlanWanted === true) });
+      return { value, effective, source: value === 'auto' ? w.fromBoard : w.chosen, locked: false, detail };
+    }
+    case 'planChanges': {
+      // Who approves the changes a fix plan's sessions propose. `on` asks you,
+      // `off` lets the board approve the first ones, `auto` follows «Plan».
+      const choice = t.planChangeChoice ?? 'follow';
+      const value = choice === 'ask' ? 'on' : choice === 'auto' ? 'off' : 'auto';
+      const effective = t.planChangeApproval === 'ask';
+      const w = words();
+      const detail = value === 'off'
+        ? w.planChangesOff
+        : value === 'on'
+          ? w.planChangesOn
+          : fill(w.planChangesAuto, { state: statusText(effective) });
       return { value, effective, source: value === 'auto' ? w.fromBoard : w.chosen, locked: false, detail };
     }
     case 'fixGaps': {

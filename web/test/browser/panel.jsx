@@ -1,7 +1,7 @@
 // Mounts the chat panel, or a question dialog on its own, for the Playwright
 // tests: the real components and styles, a fake task, and `/api` answered by
 // the tests (page.route). Served only by the Vite dev server; never built.
-// `?mount=panel` (default) or `?mount=dialog`; `window.harnessLog` records
+// `?mount=panel` (default), `?mount=dialog`, `?mount=cards` or `?mount=plan`; `window.harnessLog` records
 // what the components hand to their parents.
 import '../../src/i18n/boot.js';
 import '../../src/themeBoot.js';
@@ -11,6 +11,7 @@ import ChatPanel from '../../src/components/ChatPanel.jsx';
 import QuestionDialog from '../../src/components/QuestionDialog.jsx';
 import DialogVoice from '../../src/components/DialogVoice.jsx';
 import TaskCard from '../../src/components/TaskCard.jsx';
+import PlanReview from '../../src/components/PlanReview.jsx';
 import { DialogProvider } from '../../src/useDialog.jsx';
 import { FileViewerProvider } from '../../src/viewer/FileViewer.jsx';
 import { readVoiceDefault } from '../../src/voicePrefs.js';
@@ -83,7 +84,25 @@ function Cards() {
   );
 }
 
-const MOUNTS = { dialog: LoneDialog, cards: Cards };
+// `?mount=plan`: a plan waiting for approval, as App shows it in `plan_ready`.
+const PLAN = {
+  version: 1, status: 'proposed', text: '## Plan\n\nTwo steps.',
+  tasks: [
+    { id: 'T1', what: 'First step', dependsOn: [], files: ['a.js'], status: 'pending' },
+    { id: 'T2', what: 'Second step', dependsOn: ['T1'], files: ['b.js'], status: 'pending' },
+  ],
+  waves: [['T1'], ['T2']],
+};
+function Plan() {
+  return (
+    <PlanReview plan={PLAN} who="#7" mode="review"
+      onApprove={(selected) => log.push({ kind: 'approve', selected })}
+      onRevise={(feedback) => log.push({ kind: 'revise', feedback })}
+      onDismiss={() => log.push({ kind: 'dismiss' })} />
+  );
+}
+
+const MOUNTS = { dialog: LoneDialog, cards: Cards, plan: Plan };
 const Mounted = MOUNTS[params.get('mount')] ?? Panel;
 
 createRoot(document.getElementById('root')).render(

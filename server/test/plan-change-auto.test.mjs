@@ -181,7 +181,7 @@ test('la cuenta vive en el registro del plan: tras recargar la tarea, el tercer 
   assert.equal(t2.check, 'check-3');
 });
 
-test('setPlanChangeApproval acepta auto o ask, y nada más', () => {
+test('setPlanChangeApproval acepta auto, ask o follow, y nada más', () => {
   const task = freshTask();
   const key = `hfs#${task.issue}`;
   assert.equal(pipeline.planChangeApprovalOf(task), 'auto', 'por defecto, el tablero aprueba');
@@ -189,7 +189,7 @@ test('setPlanChangeApproval acepta auto o ask, y nada más', () => {
   assert.equal(task.planChangeApproval, 'ask');
   assert.equal(pipeline.planChangeApprovalOf(task), 'ask');
   assert.equal(pipeline.setPlanChangeApproval(key, 'auto'), 'auto');
-  assert.throws(() => pipeline.setPlanChangeApproval(key, 'on'), /mode must be auto or ask/);
+  assert.throws(() => pipeline.setPlanChangeApproval(key, 'on'), /mode must be auto, ask or follow/);
   assert.throws(() => pipeline.setPlanChangeApproval('hfs#999999999', 'ask'), /Unknown task/);
 });
 
@@ -245,4 +245,15 @@ test('con «Aprobar plan» activado, los cambios del plan se preguntan por defec
   task.planChangeApproval = 'auto';
   assert.equal(pipeline.planChangeApprovalOf(task), 'auto', 'elegido en la tarjeta, gana');
   assert.equal(pipeline.planChangeApprovalOf(freshTask({ approvePlan: 'off' })), 'auto');
+});
+
+test('«follow» devuelve la tarea a seguir «Aprobar plan»; ask y auto la fijan', () => {
+  const task = freshTask({ approvePlan: 'on' });
+  const key = `hfs#${task.issue}`;
+  pipeline.setPlanChangeApproval(key, 'auto');
+  assert.equal(pipeline.planChangeApprovalOf(task), 'auto', 'fijado en la tarjeta');
+  pipeline.setPlanChangeApproval(key, 'follow');
+  assert.equal(task.planChangeApproval, undefined, 'sin elección propia');
+  assert.equal(pipeline.planChangeApprovalOf(task), 'ask', 'vuelve a seguir «Aprobar plan»');
+  assert.throws(() => pipeline.setPlanChangeApproval(key, 'on'), /mode must be auto, ask or follow/);
 });

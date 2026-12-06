@@ -144,6 +144,32 @@ test.describe('the chat composer', () => {
   });
 });
 
+test.describe('the plan review dialog', () => {
+  test('typing in «Pedir cambios» over a dictation stops the microphone, as in the chat', async ({ page }) => {
+    const { errors } = await mount(page, { query: '?mount=plan' });
+    const dialog = page.locator('.plan-review');
+    await dialog.locator('.modal-foot .btn-ghost').click();   // «Pedir cambios»
+    const box = dialog.locator('textarea.plan-feedback');
+    const mic = dialog.locator('button.mic');
+    await mic.click();
+    await expect(mic).toHaveAttribute('aria-pressed', 'true');
+    await page.evaluate(() => window.__hear('dictated'));
+    await expect(box).toHaveValue('dictated');
+    await box.press('End');
+    await expect(mic).toHaveAttribute('aria-pressed', 'true');   // moving the caret is not typing
+    expect((await recs(page))[0].aborted).toBe(false);
+    await box.press('!');
+    await expect(mic).toHaveAttribute('aria-pressed', 'false');
+    expect((await recs(page))[0].aborted).toBe(true);
+    await expect(box).toHaveValue('dictated!');
+    // Nothing the old recogniser could still say lands over what was typed.
+    await page.evaluate(() => window.__hearAny('late words'));
+    await page.waitForTimeout(100);
+    await expect(box).toHaveValue('dictated!');
+    expect(errors).toEqual([]);
+  });
+});
+
 test.describe('the question dialog', () => {
   const dialog = (page) => page.locator('.qdialog');
 

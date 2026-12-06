@@ -31,7 +31,6 @@ export default function SettingsGroup({ task, m, h, compact = false, variant = '
   const t = useStrings();
   const { mode } = m;
   const { onSetMode, onSetBrowserQa, onSetDemo, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onSetPlanChangeApproval, onOpenSettings } = h;
-  const askPlanChanges = task.planChangeApproval === 'ask';
   return (
     <CardSection title={t.card.settings.title}>
       <div className="tcs-rows">
@@ -43,15 +42,13 @@ export default function SettingsGroup({ task, m, h, compact = false, variant = '
           onOpenSettings={onOpenSettings} onSet={(v) => onSetBrowserQa(task.issue, v)} />
         <TriRow task={task} settingKey="approvePlan" icon="note" name="Plan"
           onSet={(v) => onSetApprovePlan(task.issue, v)} />
-        {/* Off: the board approves the valid changes a plan's sessions propose
-            and asks from the third on the same plan task (at most 4 per plan). On:
-            always asks. Untouched, it follows «Plan»: on there means on here. */}
+        {/* Who approves the changes a plan's sessions propose. Automático follows
+            «Plan»: on there means you are asked here. Desactivar: the board approves
+            the first ones (from the third on the same plan task, and past 4 per plan,
+            it asks). Activar: always asks. */}
         {onSetPlanChangeApproval && (
-          <SettingRow icon="clipboard" name={t.card.settings.planChanges} effective={askPlanChanges}
-            title={askPlanChanges ? t.card.settings.planChangesAsk : t.card.settings.planChangesAuto}>
-            <StateButton on={askPlanChanges} name={t.card.settings.planChanges}
-              onToggle={() => onSetPlanChangeApproval(task.issue, askPlanChanges ? 'auto' : 'ask')} />
-          </SettingRow>
+          <TriRow task={task} settingKey="planChanges" icon="clipboard" name={t.card.settings.planChanges}
+            onSet={(v) => onSetPlanChangeApproval(task.issue, v === 'on' ? 'ask' : v === 'off' ? 'auto' : 'follow')} />
         )}
         {/* Gaps are what the verification found and the fix did not close; the
             board tries before opening the PR. */}

@@ -332,6 +332,8 @@ const publicTask = (t, known = machines()) => {
     approvePlanWanted: approvePlanWanted(t),
     // Who approves the changes a fix plan's sessions propose: the board (`auto`) or you (`ask`).
     planChangeApproval: planChangeApprovalOf(t),
+    // The card's own choice for it: `follow` (none: it follows «Aprobar plan»), `ask` or `auto`.
+    planChangeChoice: t.planChangeApproval === 'ask' || t.planChangeApproval === 'auto' ? t.planChangeApproval : 'follow',
     pending: t.pending ? { ...t.pending } : null,
     // «Cerrar huecos»: the same tri-state as the plan switch, and what the
     // card needs to draw it. `hasStack` lets the card hide «Iniciar app» for a

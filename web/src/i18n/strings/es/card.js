@@ -109,8 +109,6 @@ export default {
     designOn: 'Las fases automáticas de esta tarea pueden usar Artifact (lienzos de Claude Design); publicar, subir y fijar siguen pidiendo tu confirmación; borrar no está disponible en ellas',
     designOff: 'Dar a las fases automáticas de esta tarea la herramienta Artifact (lienzos de Claude Design). Los chats ya la tienen',
     planChanges: 'Preguntar cambios del plan',
-    planChangesAsk: 'Cada cambio que proponga una sesión del plan te lo pregunta el tablero. Púlsalo para que el tablero apruebe solo los válidos',
-    planChangesAuto: 'El tablero aprueba solo los cambios válidos del plan (quedan en el log y en la burbuja del plan) y te pregunta desde el tercero sobre la misma tarea. Púlsalo para que te pregunte siempre',
   },
   work: {
     title: 'Trabajar',

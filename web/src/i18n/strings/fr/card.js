@@ -105,8 +105,6 @@ export default {
     designOn: 'Les phases automatiques de cette tâche peuvent utiliser Artifact (canevas Claude Design) ; publier, pousser et épingler demandent toujours ta confirmation ; supprimer ne leur est pas disponible',
     designOff: 'Donner aux phases automatiques de cette tâche l’outil Artifact (canevas Claude Design). Les chats l’ont déjà',
     planChanges: 'Demander pour les changements du plan',
-    planChangesAsk: 'Le tableau te demande pour chaque changement qu’une session du plan propose. Appuie pour que le tableau approuve seul les changements valides',
-    planChangesAuto: 'Le tableau approuve seul les changements valides du plan (ils vont au log et à la bulle du plan) et te demande à partir du troisième sur la même tâche. Appuie pour qu’il te demande à chaque fois',
   },
   work: {
     title: 'Travailler',

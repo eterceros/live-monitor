@@ -104,8 +104,6 @@ export default {
     designOn: 'This task’s automatic phases can use Artifact (Claude Design canvases); publishing, pushing and pinning still ask for your confirmation; deleting is not available to them',
     designOff: 'Give this task’s automatic phases the Artifact tool (Claude Design canvases). Chats already have it',
     planChanges: 'Ask about plan changes',
-    planChangesAsk: 'The board asks you about every change a plan session proposes. Press it to let the board approve the valid ones by itself',
-    planChangesAuto: 'The board approves valid plan changes by itself (they go to the log and to the plan’s bubble) and asks you from the third one on the same task. Press it to be asked every time',
   },
   work: {
     title: 'Work',
