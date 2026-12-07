@@ -404,6 +404,14 @@ export default function App() {
     [tasks],
   );
 
+  // Per machine, counted as the server's gate counts: a run in flight takes a slot, a conflict resolution does not.
+  const perMachine = machines.map((m) => ({
+    name: m.name,
+    active: tasks.filter((t) => (t.machine ?? 'local') === m.name && t.state !== 'resolving_conflicts'
+      && (BUSY_STATES.includes(t.state) || t.pipelineRunning)).length,
+    limit: Math.min(settings.machineLimits?.[m.name] ?? settings.maxActiveTasks, settings.ceiling),
+  }));
+
   useEffect(() => { rememberActiveProject(activeProject); }, [activeProject]);
 
   // What is open here, for the server: the project on screen (null: none) and
@@ -867,12 +875,14 @@ export default function App() {
       const stepText = new Intl.ListFormat(locale(), { type: 'conjunction' }).format(steps);
       // The client counts busy states only; the server also counts pipelines
       // parked mid-run, so its answer may still report going over the limit.
-      const warned = activeCount >= settings.maxActiveTasks;
+      const onMachine = perMachine.find((m) => m.name === (task.machine ?? 'local'))
+        ?? { active: activeCount, limit: settings.maxActiveTasks };
+      const warned = onMachine.active >= onMachine.limit;
       const text = [
         fill(t.app.start.text, { machine, steps: stepText }),
         priorWork && t.app.start.prior,
         task.mode === 'manual' && t.app.start.manual,
-        warned && fill(t.app.start.overBy, { active: activeCount, limit: settings.maxActiveTasks, next: activeCount + 1 }),
+        warned && fill(t.app.start.overBy, { active: onMachine.active, limit: onMachine.limit, next: onMachine.active + 1 }),
       ].filter(Boolean).join('\n\n');
       const go = await ask({
         title: fill(t.app.start.title, { issue }), icon: 'rocket', text,
@@ -1073,6 +1083,8 @@ export default function App() {
         awaiting={awaiting} activeProject={activeProject} projectName={projectName} onJumpAwaiting={jumpToAwaiting}
         activeCount={activeCount} maxActive={settings.maxActiveTasks} ceiling={settings.ceiling}
         onSetMax={(n) => saveSettings({ maxActiveTasks: n })}
+        machines={machines} perMachine={perMachine}
+        onSetMachineMax={(name, n) => saveSettings({ machineLimits: { [name]: n } })}
         allTasks={shown} projectTasks={visible} usage={usage} quota={quota} now={quotaNow} onRefreshUsage={refreshUsage}
       />
 

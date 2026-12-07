@@ -413,6 +413,12 @@ class Settings extends EventEmitter {
     return this.values.projects?.[id]?.[key] ?? this.values[key];
   }
 
+  /** How many tasks one machine takes at a time: its own limit, else the board's. */
+  maxActiveFor(machine) {
+    const n = this.values.machineLimits?.[machine];
+    return Number.isInteger(n) && n >= 1 ? Math.min(n, this.ceiling) : this.maxActiveTasks;
+  }
+
   /** {@link Settings#browserQa} for one project. */
   browserQaFor(id) { return this.valueFor(id, 'browserQa') !== false; }
 
@@ -511,6 +517,20 @@ class Settings extends EventEmitter {
         throw new Error(`maxActiveTasks must be an integer between 1 and ${this.ceiling}`);
       }
       this.values.maxActiveTasks = n;
+    }
+    if (patch.machineLimits !== undefined) {
+      // A patch of some machines; `null` sends one back to the board's value.
+      const next = { ...(this.values.machineLimits ?? {}) };
+      for (const [name, value] of Object.entries(patch.machineLimits ?? {})) {
+        if (value === null) { delete next[name]; continue; }
+        const n = Number(value);
+        if (!machines()[name]) throw new Error(`Unknown machine: ${name}`);
+        if (!Number.isInteger(n) || n < 1 || n > this.ceiling) {
+          throw new Error(`The limit of ${name} must be an integer between 1 and ${this.ceiling}`);
+        }
+        next[name] = n;
+      }
+      this.values.machineLimits = next;
     }
     if (patch.pollIntervalMinutes !== undefined) {
       this.values.pollIntervalMinutes = OVERRIDABLE.pollIntervalMinutes(patch.pollIntervalMinutes);

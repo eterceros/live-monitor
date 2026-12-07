@@ -177,7 +177,7 @@ export default {
     boardTitle: 'Das ganze Board',
     boardNote: 'Für alle Projekte gleich.',
     parallel: 'Parallel',
-    parallelTitle: 'Wie viele Aufgaben parallel verarbeitet werden. Gilt für das ganze Board, nicht für das Projekt.',
+    parallelTitle: 'Wie viele Aufgaben jede Maschine gleichzeitig übernimmt, außer sie hat oben ein eigenes Limit.',
     models: 'Modelle pro Phase',
     modelsTitle: 'Modell und Aufwand jeder Phase',
     configure: 'Konfigurieren',

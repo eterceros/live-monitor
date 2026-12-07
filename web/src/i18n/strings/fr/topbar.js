@@ -177,7 +177,7 @@ export default {
     boardTitle: 'Tout le tableau',
     boardNote: 'Identique pour tous les projets.',
     parallel: 'En parallèle',
-    parallelTitle: 'Combien de tâches sont traitées en parallèle. C’est valable pour tout le tableau, pas pour le projet.',
+    parallelTitle: 'Combien de tâches chaque machine prend à la fois, sauf celle qui a sa propre limite dans le bandeau.',
     models: 'Modèles par phase',
     modelsTitle: 'Modèle et effort de chaque phase',
     configure: 'Configurer',

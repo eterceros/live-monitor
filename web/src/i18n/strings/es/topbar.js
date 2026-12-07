@@ -180,7 +180,7 @@ export default {
     boardTitle: 'Todo el tablero',
     boardNote: 'Igual para todos los proyectos.',
     parallel: 'Paralelas',
-    parallelTitle: 'Cuántas tareas se procesan en paralelo. Es de todo el tablero, no del proyecto.',
+    parallelTitle: 'Cuántas tareas toma cada máquina a la vez, salvo la que tenga su propio límite en el panel de arriba.',
     models: 'Modelos por fase',
     modelsTitle: 'Modelo y esfuerzo de cada fase',
     configure: 'Configurar',
