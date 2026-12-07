@@ -182,6 +182,8 @@ export default {
     },
     toggleBusy: 'Impossible à changer tant que cette demande de modifications est en cours de traitement',
     toggleActive: 'C’est la demande de modifications active',
+    ignore: 'Ignorer',
+    ignoreTitle: 'Ne rien faire : la demande cesse d’attendre votre décision.',
     ask: 'à vous de voir',
     askTitle: 'Nouveaux commentaires. Rien ne démarre tant que vous n’activez pas cette demande.',
     outsider: 'hors de votre liste',

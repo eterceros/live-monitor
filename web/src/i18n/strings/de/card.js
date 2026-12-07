@@ -184,6 +184,8 @@ export default {
     toggleActive: 'Das ist die aktive Änderungsanforderung',
     ask: 'deine Wahl',
     askTitle: 'Neue Kommentare. Nichts startet, bevor du diese Anfrage aktivierst.',
+    ignore: 'Ignorieren',
+    ignoreTitle: 'Nichts tun: Die Anfrage wartet nicht mehr auf deine Entscheidung.',
     outsider: 'nicht auf deiner Liste',
     outsiderTitle: 'Startet nicht von selbst: Der Autor hat keinen Schreibzugriff und steht nicht auf deiner Liste. Zum Bearbeiten aktivieren.',
     toggleInactive: 'Diese zur aktiven Änderungsanforderung machen',

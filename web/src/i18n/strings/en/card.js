@@ -181,6 +181,8 @@ export default {
     },
     toggleBusy: 'It cannot be changed while this change request is being worked on',
     toggleActive: 'It is the active change request',
+    ignore: 'Ignore',
+    ignoreTitle: 'Do nothing about it: it stops asking for your decision.',
     ask: 'your call',
     askTitle: 'New comments. Nothing starts until you activate this request.',
     outsider: 'not on your list',

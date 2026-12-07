@@ -964,6 +964,8 @@ export function beginNewCycle(task, why) {
     if (!['resolved', 'superseded'].includes(cr.status)) cr.status = 'superseded';
   }
   task.activeChangeRequest = null;
+  // A new cycle is made from the issue as it is now.
+  task.workComments = null;
   store.addLog(task, 'ciclo', [
     `new cycle: ${why}`,
     previous ? `PR #${previous.number} (${previous.state === 'MERGED' ? 'merged' : 'closed'}) stays in the history` : null,
@@ -3077,26 +3079,37 @@ export const reviewTrustHooks = {
     if ((await allowedLogins(listenedDeps(task, 'cr'))).has(String(login).toLowerCase())) return true;
     try {
       return ['admin', 'write'].includes(await repoPermission(login, task.project));
-    } catch {
-      return false;
+    } catch (e) {
+      store.addLog(task, 'cr', `could not check the access of ${login} (${e.message}); the review is looked at again on the next poll`);
+      return null;
     }
   },
 };
+
+/**
+ * The first read of a cycle is what the task is made from. A later one (test
+ * repair, QA, rework) gets those same comments only: what was written since is
+ * the person's call, and is asked about when the task is finished.
+ */
+export function startedFrom(task, comments) {
+  const stamp = (c) => `${c.id}@${c.updatedAt ?? ''}`;
+  if (task.workComments) {
+    const known = new Set(task.workComments);
+    return comments.filter((c) => known.has(stamp(c)));
+  }
+  task.workComments = comments.map(stamp);
+  task.commentsBaseline ??= new Date().toISOString();
+  task.seenComments = markSeen(task.seenComments, comments.map((c) => ({ ...c, kind: 'issue' })));
+  store.touch(task);
+  return comments;
+}
 
 /** The issue plus the comments of the people this project listens to, when it reads them. */
 async function listened(issue, task) {
   if (!settings.readCommentsFor(task.project)) return issue;
   return withIssueComments(issue, {
     ...listenedDeps(task, 'comments'),
-    listComments: () => issueComments(task.issue, task.project),
-    // Only the first read: what the task started from. Later ones must not
-    // swallow comments nobody was asked about.
-    onRead: (comments) => {
-      if (task.commentsBaseline) return;
-      task.commentsBaseline = new Date().toISOString();
-      task.seenComments = markSeen(task.seenComments, comments.map((c) => ({ ...c, kind: 'issue' })));
-      store.touch(task);
-    },
+    listComments: async () => startedFrom(task, await issueComments(task.issue, task.project)),
   });
 }
 
@@ -3124,12 +3137,15 @@ export async function checkNewComments(task, headRefOid) {
   }
   const fresh = unseen(items, task.seenComments, task.commentsBaseline);
   if (!fresh.length) return 0;
-  const { trusted, outside } = splitByTrust(fresh, await allowedLogins(listenedDeps(task, 'cr')));
-  if (outside.length) {
+  const allowed = await allowedLogins(listenedDeps(task, 'cr'));
+  const { trusted, outside } = splitByTrust(fresh, allowed);
+  // With a lookup that failed, who is left out is not known to be an outsider:
+  // those stay unseen and are looked at again.
+  if (outside.length && !allowed.incomplete) {
     store.addLog(task, 'cr', `${outside.length} new comment(s) ignored, their author is not on the list: ${[...new Set(outside.map((c) => c.author))].join(', ')}`);
   }
-  task.seenComments = markSeen(task.seenComments, fresh);
-  if (trusted.length) registerChangeRequest(task, commentRequest(trusted), headRefOid);
+  task.seenComments = markSeen(task.seenComments, allowed.incomplete ? trusted : fresh);
+  if (trusted.length) registerChangeRequest(task, commentRequest(trusted, Date.now()), headRefOid);
   else store.touch(task);
   return trusted.length ? 1 : 0;
 }
@@ -9447,6 +9463,19 @@ export function setActiveChangeRequest(issue, reviewId) {
   return task.activeChangeRequest;
 }
 
+/** «No, leave it»: the request stays on record and stops asking. */
+export function dismissChangeRequest(issue, reviewId) {
+  const task = store.get(issue);
+  const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  if (!cr) throw new Error('Unknown change request');
+  if (!['pending', 'needs_attention', 'fixed'].includes(cr.status)) throw new Error('Only a request that is not being worked on can be ignored');
+  cr.status = 'superseded';
+  if (task.activeChangeRequest === reviewId) task.activeChangeRequest = null;
+  store.addLog(task, 'cr', `request by ${cr.author} ignored by you`);
+  store.touch(task);
+  return true;
+}
+
 /** True while some change request of this task is mid-flight. */
 const changeRequestBusy = (task) =>
   (task.changeRequests ?? []).some((c) => ['triaging', 'fixing', 'testing', 'drafting'].includes(c.status));
@@ -9850,8 +9879,9 @@ async function resolveChangeRequestLocked(task, reviewId, { force }) {
   }
   if (posted.length) store.addLog(task, 'cr', `${posted.length} reply(ies) posted on PR #${task.prNumber}`);
 
-  // Comments are not a review: there is no thread to resolve and nobody to ask again.
-  const result = cr.source === 'comments' ? null
+  // Comments are not a review: there is no thread to resolve and nobody to ask
+  // again. Nor can GitHub be asked for a review from an outsider.
+  const result = cr.source === 'comments' || cr.outsider ? null
     : await requestReviewForChangeRequest(task.prNumber, cr, task.project);
   cr.status = 'resolved';
   cr.resolvedAt = new Date().toISOString();
@@ -9887,7 +9917,9 @@ export async function checkChangeRequests(task) {
   const handled = new Set(task.handledReviews ?? []);
   const fresh = changeRequests.filter((c) => !handled.has(c.reviewId));
   for (const found of fresh) {
-    const outsider = !(await reviewTrustHooks.trusted(task, found.author));
+    const trusted = await reviewTrustHooks.trusted(task, found.author);
+    if (trusted === null) continue;
+    const outsider = !trusted;
     registerChangeRequest(task, outsider ? { ...found, outsider } : found, headRefOid);
   }
   if (fresh.length) startChangeRequest(keyOf(task));

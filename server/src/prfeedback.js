@@ -5,7 +5,8 @@ import { commentsBlock } from './issuecomments.js';
 
 /** Hidden in what the board publishes, so it never reads its own words back as a request. */
 export const BOARD_MARK = '<!-- live-monitor -->';
-const ANY_BOARD_MARK = /<!--\s*(live-monitor|hfs-monitor)[^>]*-->/i;
+// The board's own mark, and the one its issue-closing comments already carried.
+const ANY_BOARD_MARK = /<!--\s*(live-monitor|claude-agent:)[^>]*-->/i;
 
 export const withBoardMark = (body) => `${String(body).replace(/\s+$/, '')}\n\n${BOARD_MARK}\n`;
 
@@ -42,15 +43,15 @@ const where = (c) => (c.path ? `On ${c.path}${c.line ? `:${c.line}` : ''}\n` : '
 /**
  * One change request for a batch of comments. `needsPerson` keeps it from ever
  * becoming the active one by itself. Its id is negative so it cannot collide
- * with a review's.
+ * with a review's, and its own so an edited comment asked again is another one.
  */
-export function commentRequest(comments) {
+export function commentRequest(comments, id) {
   const listed = comments.map((c) => ({
     ...c,
     body: `${c.edited ? '(edited after it was first read)\n' : ''}${where(c)}${c.body}`,
   }));
   return {
-    reviewId: -Number(comments.at(-1).id),
+    reviewId: -Math.abs(id),
     source: 'comments',
     needsPerson: true,
     author: [...new Set(comments.map((c) => c.author))].join(', '),

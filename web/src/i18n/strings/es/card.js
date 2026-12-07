@@ -186,6 +186,8 @@ export default {
     },
     toggleBusy: 'No se puede cambiar mientras se está trabajando este change request',
     toggleActive: 'Es el change request activo',
+    ignore: 'Ignorar',
+    ignoreTitle: 'No hacer nada con esto: deja de pedirte una decisión.',
     ask: '¿lo atiendo?',
     askTitle: 'Son comentarios nuevos. Nada arranca hasta que actives esta petición.',
     outsider: 'autor sin permiso',

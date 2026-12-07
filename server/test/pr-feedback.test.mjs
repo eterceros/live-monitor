@@ -3,7 +3,7 @@ import './isolate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BOARD_MARK, commentRequest, markSeen, unseen, withBoardMark } from '../src/prfeedback.js';
-import { checkNewComments, feedbackHooks, registerChangeRequest } from '../src/pipeline.js';
+import { checkNewComments, dismissChangeRequest, feedbackHooks, registerChangeRequest, startedFrom } from '../src/pipeline.js';
 import { settings } from '../src/settings.js';
 import { store } from '../src/store.js';
 
@@ -29,7 +29,7 @@ test('a request made of comments waits for a person', () => {
   store.touch = () => {};
   try {
     const task = { issue: 1 };
-    const found = commentRequest([c(7, { path: 'a.js', line: 3 })]);
+    const found = commentRequest([c(7, { path: 'a.js', line: 3 })], 7);
     assert.equal(found.reviewId, -7);
     assert.match(found.body, /On a\.js:3/);
     registerChangeRequest(task, found, 'h');
@@ -60,4 +60,21 @@ test('the first look is a baseline; later only listed authors are asked about, o
     feedbackHooks.read = real.read;
     settings.update({ commentAuthors: [] });
   }
+});
+
+test('a later read of the same cycle brings nothing written since the first', () => {
+  const real = { touch: store.touch };
+  store.touch = () => {};
+  try {
+    const task = { issue: 1 };
+    assert.equal(startedFrom(task, [c(1)]).length, 1);
+    const later = startedFrom(task, [c(1), c(2), c(1, { updatedAt: 'edited' })]);
+    assert.deepEqual(later.map((x) => x.id), [1]);
+  } finally {
+    Object.assign(store, real);
+  }
+});
+
+test('ignoring needs a request that exists', () => {
+  assert.throws(() => dismissChangeRequest('hfs#999', 1), /Unknown change request/);
 });

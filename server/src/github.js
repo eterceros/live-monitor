@@ -1319,7 +1319,7 @@ export async function prFeedback(prNumber, projectId) {
     list(`pulls/${Number(prNumber)}/comments`),
     list(`pulls/${Number(prNumber)}/reviews`),
   ]);
-  const asked = new Set(reviews.filter((r) => r.state === 'CHANGES_REQUESTED').map((r) => r.id));
+  const asked = new Set(reviews.filter((r) => ['CHANGES_REQUESTED', 'DISMISSED'].includes(r.state)).map((r) => r.id));
   const item = (kind, c, created = c.created_at) => ({
     kind, id: c.id, body: c.body ?? '', url: c.html_url, author: c.user?.login ?? null, bot: c.user?.type === 'Bot',
     createdAt: created ?? null, updatedAt: c.updated_at ?? created ?? null,
