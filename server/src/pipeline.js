@@ -3091,11 +3091,17 @@ export const reviewTrustHooks = {
  * repair, QA, rework) gets those same comments only: what was written since is
  * the person's call, and is asked about when the task is finished.
  */
-export function startedFrom(task, comments) {
+export function startedFrom(task, comments, initial = false) {
   const stamp = (c) => `${c.id}@${c.updatedAt ?? ''}`;
   if (task.workComments) {
     const known = new Set(task.workComments);
     return comments.filter((c) => known.has(stamp(c)));
+  }
+  // No first read to go by (a task from before this, or one worked with the
+  // switch off) and this is not the run that starts a cycle: only what predates
+  // the baseline, and nothing is marked as seen.
+  if (!initial) {
+    return task.commentsBaseline ? comments.filter((c) => String(c.updatedAt ?? c.createdAt ?? '') <= task.commentsBaseline) : [];
   }
   task.workComments = comments.map(stamp);
   task.commentsBaseline ??= new Date().toISOString();
@@ -3105,11 +3111,11 @@ export function startedFrom(task, comments) {
 }
 
 /** The issue plus the comments of the people this project listens to, when it reads them. */
-async function listened(issue, task) {
+async function listened(issue, task, { initial = false } = {}) {
   if (!settings.readCommentsFor(task.project)) return issue;
   return withIssueComments(issue, {
     ...listenedDeps(task, 'comments'),
-    listComments: async () => startedFrom(task, await issueComments(task.issue, task.project)),
+    listComments: async () => startedFrom(task, await issueComments(task.issue, task.project), initial),
   });
 }
 
@@ -3169,7 +3175,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     store.touch(task);
   };
 
-  const issue = await listened(await steps.getIssue(task.issue, task.project), task);
+  const issue = await listened(await steps.getIssue(task.issue, task.project), task, { initial: true });
   task.title = issue.title;
   task.labels = issue.labels;
 

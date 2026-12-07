@@ -67,7 +67,7 @@ test('a later read of the same cycle brings nothing written since the first', ()
   store.touch = () => {};
   try {
     const task = { issue: 1 };
-    assert.equal(startedFrom(task, [c(1)]).length, 1);
+    assert.equal(startedFrom(task, [c(1)], true).length, 1);
     const later = startedFrom(task, [c(1), c(2), c(1, { updatedAt: 'edited' })]);
     assert.deepEqual(later.map((x) => x.id), [1]);
   } finally {
@@ -77,4 +77,12 @@ test('a later read of the same cycle brings nothing written since the first', ()
 
 test('ignoring needs a request that exists', () => {
   assert.throws(() => dismissChangeRequest('hfs#999', 1), /Unknown change request/);
+});
+
+test('a rework of a task with no first read takes only what predates the baseline', () => {
+  assert.deepEqual(startedFrom({ issue: 1 }, [c(1)]), []);
+  const task = { issue: 1, commentsBaseline: '2026-01-01T00:00:00Z' };
+  const old = c(2, { createdAt: '2025-01-01T00:00:00Z', updatedAt: '2025-01-01T00:00:00Z' });
+  assert.deepEqual(startedFrom(task, [old, c(3)]).map((x) => x.id), [2]);
+  assert.equal(task.seenComments, undefined);
 });
