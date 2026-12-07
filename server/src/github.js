@@ -1301,6 +1301,14 @@ export async function issueComments(number, projectId) {
   }));
 }
 
+/** `admin`, `write`, `read` or `none`: what a login may do on the project's repository. */
+export async function repoPermission(login, projectId) {
+  requireProject(projectId, 'repoPermission');
+  const r = await ghFor(projectId, ghRun, ['api', `repos/${repo(projectId)}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '.permission']);
+  if (!r.ok) throw new Error(`gh api collaborators/${login}/permission failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
 /** The logins of an organization, as the project's account sees them. Throws when it cannot tell. */
 export async function orgMembers(org, projectId) {
   requireProject(projectId, 'orgMembers');

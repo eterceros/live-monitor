@@ -67,6 +67,21 @@ export function commentsBlock(comments, mark = randomBytes(6).toString('hex')) {
   ].join('\n');
 }
 
+/** The lower-case logins listened to. A lookup that fails only narrows the set. */
+export async function allowedLogins({ authors, login, orgMembers, log }) {
+  const { orgs, users } = parseAuthors(authors);
+  const allowed = new Set(users.map((u) => u.toLowerCase()));
+  try { allowed.add((await login()).toLowerCase()); } catch (e) { log(`could not tell the board's account (${e.message})`); }
+  for (const org of orgs) {
+    try {
+      for (const m of await orgMembers(org)) allowed.add(m.toLowerCase());
+    } catch (e) {
+      log(`could not read the members of ${org} (${e.message}); their comments are not included`);
+    }
+  }
+  return allowed;
+}
+
 /**
  * The issue with the listened comments appended to its body. It never throws: a
  * failed read is logged and the work goes on with the description alone.
@@ -84,18 +99,7 @@ export async function withIssueComments(issue, { authors, listComments, login, o
     return issue;
   }
   if (!comments.length) return issue;
-  const { orgs, users } = parseAuthors(authors);
-  const allowed = new Set(users.map((u) => u.toLowerCase()));
-  // A lookup that fails only narrows who is listened to.
-  try { allowed.add((await login()).toLowerCase()); } catch (e) { log(`could not tell the board's account (${e.message})`); }
-  for (const org of orgs) {
-    try {
-      for (const m of await orgMembers(org)) allowed.add(m.toLowerCase());
-    } catch (e) {
-      log(`could not read the members of ${org} (${e.message}); their comments are not included`);
-    }
-  }
-  const { trusted, outside } = splitByTrust(comments, allowed);
+  const { trusted, outside } = splitByTrust(comments, await allowedLogins({ authors, login, orgMembers, log }));
   if (outside.length) {
     const who = [...new Set(outside.map((c) => c.author))].join(', ');
     log(`${outside.length} issue comment(s) not included, their author is not on the list: ${who}`);

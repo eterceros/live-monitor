@@ -5,6 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { commentsBlock, parseAuthors, splitByTrust, withIssueComments } from '../src/issuecomments.js';
 import { settings } from '../src/settings.js';
+import { registerChangeRequest } from '../src/pipeline.js';
+import { store } from '../src/store.js';
 
 const c = (author, body, extra = {}) => ({ author, body, createdAt: '2026-01-01T00:00:00Z', ...extra });
 const deps = (comments, over = {}) => {
@@ -74,4 +76,20 @@ test('the setting: off with nobody listed, on once somebody is, and the switch w
 test('a stored value that is not a list of texts lists nobody', () => {
   assert.deepEqual(parseAuthors('abc'), { orgs: [], users: [] });
   assert.deepEqual(parseAuthors([1, null, 'u']), { orgs: [], users: ['u'] });
+});
+
+test('an outsider’s review is recorded but never becomes the active one', () => {
+  const real = { addLog: store.addLog, touch: store.touch };
+  store.addLog = () => {};
+  store.touch = () => {};
+  try {
+    const task = { issue: 1 };
+    registerChangeRequest(task, { reviewId: 1, author: 'stranger', outsider: true }, 'h');
+    assert.equal(task.activeChangeRequest, undefined);
+    registerChangeRequest(task, { reviewId: 2, author: 'friend' }, 'h');
+    assert.equal(task.activeChangeRequest, 2);
+    assert.equal(task.changeRequests.length, 2);
+  } finally {
+    Object.assign(store, real);
+  }
 });
