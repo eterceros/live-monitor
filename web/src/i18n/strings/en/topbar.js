@@ -152,6 +152,7 @@ export default {
         name: 'Resolve conflicts alone',
         title: 'A PR waiting for review that falls into a conflict with its base is merged, tested where it changed and pushed by the board. Never during a phase. Each card can change it',
       },
+      readComments: { name: 'Read comments', title: 'When a task starts or is reworked, the agent reads the issue comments from your account and from the list below.' },
       artifactConfirm: {
         name: 'Confirm Claude Design',
         title: 'Before publishing, updating or pinning a Claude Design canvas, or changing its comments or data, or creating or changing a Claude Docs document, the board asks for your confirmation. Off: it does so without asking. Deleting never happens without asking (a canvas, besides, only from a chat in plan mode). Each project can change it',
@@ -213,6 +214,9 @@ export default {
     pluginsDisabled: 'disabled on {names}',
     pluginsMissing: 'missing on {names}',
     hint: '“Automatic” inherits: the card follows the project and the project follows the board.',
+    commentAuthorsName: 'Comment authors',
+    commentAuthorsTitle: 'GitHub logins, or org:name for the members of an organization, separated by commas. Stored on this board only.',
+    commentAuthorsPlaceholder: 'login, org:name',
     versionTitle: 'Version',
     versionBoard: 'Board',
     versionUnknown: 'unknown',

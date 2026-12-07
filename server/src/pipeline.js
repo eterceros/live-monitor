@@ -32,13 +32,14 @@ import {
   RepoStateError, classifyRepoState, isSafeBranchName,
 } from './worktree.js';
 import {
-  getIssue, createDraftPr, linkedPullRequests, findPrForBranch,
+  getIssue, currentLogin, orgMembers, createDraftPr, linkedPullRequests, findPrForBranch,
   prsForBranch, prView, issueReopenInfo, readyPr, addReviewer,
   getChangeRequests, requestReviewForChangeRequest, replyToReviewThread, commentOnPr,
   checksForOpenPrs, GhUnavailableError,
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
   CLOSE_COMMENT_MAX,
 } from './github.js';
+import { withIssueComments } from './issuecomments.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
@@ -3056,6 +3057,18 @@ export async function runPipeline(task, resumeFrom, steps = PIPELINE_STEPS) {
   }
 }
 
+/** The issue plus the comments of the people this project listens to, when it reads them. */
+async function listened(issue, task) {
+  if (!settings.readCommentsFor(task.project)) return issue;
+  return withIssueComments(issue, {
+    authors: settings.commentAuthorsFor(task.project),
+    listComments: () => issueComments(task.issue, task.project),
+    login: () => currentLogin(task.project),
+    orgMembers: (org) => orgMembers(org, task.project),
+    log: (text) => store.addLog(task, 'comments', text),
+  });
+}
+
 async function runPipelineBody(task, resumeFrom, steps, phases) {
   // What this run still has to do, and what it must leave alone: a run resumed
   // at the PR does not redo the fix, the tests or the QA that were paid for on
@@ -3075,7 +3088,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     store.touch(task);
   };
 
-  const issue = await steps.getIssue(task.issue, task.project);
+  const issue = await listened(await steps.getIssue(task.issue, task.project), task);
   task.title = issue.title;
   task.labels = issue.labels;
 
@@ -5216,7 +5229,7 @@ async function testPhase(task, { machine = machineOf(task) } = {}) {
     task.fixIterations = attempt;
     store.addLog(task, 'e2e', `tests failed; handing the failure back to the fix session (iteration ${attempt} of ${cfg.limits.maxFixIterations})`);
     store.setState(task, 'fixing');
-    const issue = await getIssue(task.issue, task.project);
+    const issue = await listened(await getIssue(task.issue, task.project), task);
     // What the earlier rounds already tried, so this one does not repeat the
     // same repair and is told to change strategy instead.
     task.fixAttempts = [...(task.fixAttempts ?? []), { round: attempt, tail: lastLines(testResult.tail, 12), at: new Date().toISOString() }];
@@ -5766,7 +5779,7 @@ export async function runBrowserQa(issue) {
   task.qaBusy = true;
   store.touch(task);
   try {
-    const meta = await getIssue(task.issue, task.project);
+    const meta = await listened(await getIssue(task.issue, task.project), task);
     await runQaOnce(task, meta);
   } finally {
     task.qaBusy = false;
@@ -9508,7 +9521,7 @@ export async function changeRequestTriage(task, cr, issue, { brief = changeReque
 async function runChangeRequestBody(task, cr, phases) {
   const cfg = cfgOf(task);
   await ensureWorktree(keyOf(task));
-  const issue = await getIssue(task.issue, task.project);
+  const issue = await listened(await getIssue(task.issue, task.project), task);
   const brief = changeRequestSection(cr);
 
   // Triage of the review, never of the original issue: that work is done and

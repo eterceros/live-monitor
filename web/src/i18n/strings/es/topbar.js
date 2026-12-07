@@ -155,6 +155,7 @@ export default {
         name: 'Resolver conflictos solo',
         title: 'Un PR esperando revisión que cae en conflicto con su base lo integra, prueba donde cambió y sube el tablero. Nunca durante una fase. Cada tarjeta puede cambiarlo',
       },
+      readComments: { name: 'Leer comentarios', title: 'Al empezar y rehacer una tarea, el agente lee los comentarios del issue de tu cuenta y de la lista de abajo.' },
       artifactConfirm: {
         name: 'Confirmar Claude Design',
         title: 'Antes de publicar, actualizar o fijar un lienzo de Claude Design, o de cambiar sus comentarios o datos, o de crear o cambiar un documento de Claude Docs, el tablero te pide confirmación. Apagado: lo hace sin preguntar. Borrar nunca se hace sin preguntar (un lienzo, además, solo desde un chat en modo plan). Cada proyecto puede cambiarlo',
@@ -216,6 +217,9 @@ export default {
     pluginsDisabled: 'desactivado en {names}',
     pluginsMissing: 'falta en {names}',
     hint: '«Automático» hereda: la tarjeta sigue al proyecto y el proyecto sigue al tablero.',
+    commentAuthorsName: 'Autores de comentarios',
+    commentAuthorsTitle: 'Usuarios de GitHub, u org:nombre para los miembros de una organización, separados por comas. Se guarda solo en este tablero.',
+    commentAuthorsPlaceholder: 'usuario, org:nombre',
     versionTitle: 'Versión',
     versionBoard: 'Tablero',
     versionUnknown: 'sin datos',
