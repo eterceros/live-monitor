@@ -11,6 +11,7 @@ import MedianPanel from './MedianPanel.jsx';
 import { quotaMeter } from '../QuotaMeter.jsx';
 import { OPEN_META, agentsSummary, openByState, recentDurations } from '../../kpiView.js';
 import { formatMs } from '../../metricsView.js';
+import { machineColour } from '../../machineColor.js';
 import { strings, fill, plural } from '../../i18n/index.js';
 import { useStrings } from '../../i18n/useStrings.js';
 
@@ -63,6 +64,36 @@ function AwaitingCell({ awaiting, activeProject, projectName, onJumpAwaiting }) 
       <Icon name="chevron-right" size={16} className="kpi-await-go" />
       <span className="kpi-await-sub">{awaitingLine(awaiting)}</span>
     </button>
+  );
+}
+
+/** With more than one machine: one «active / limit» line each, in the colour its cards carry. */
+function MachineSlots({ perMachine, machines, ceiling, onSetMachineMax }) {
+  const t = useStrings().kpi;
+  return (
+    <div className="kpi-cell kpi-slots kpi-machines">
+      <span className="kpi-label">{t.slotsLabel}</span>
+      <ul className="kpi-machine-list">
+        {perMachine.map((m) => (
+          <li key={m.name} className={m.active >= m.limit ? 'kpi-machine is-full' : 'kpi-machine'}
+            style={{ '--mc': machineColour(m.name, machines) }}>
+            <span className="kpi-machine-dot" aria-hidden="true" />
+            <span className="kpi-machine-name">{m.name}</span>
+            <b className="kpi-machine-n" aria-label={fill(t.slotsAria, { used: m.active, total: m.limit })}>{m.active}/{m.limit}</b>
+            <span className="kpi-stepper">
+              <button type="button" className="btn btn-icon kpi-step" aria-label={`${t.limitLower}: ${m.name}`} title={t.limitLower}
+                disabled={m.limit <= 1} onClick={() => onSetMachineMax(m.name, m.limit - 1)}>
+                <Icon name="minus" size={14} />
+              </button>
+              <button type="button" className="btn btn-icon kpi-step" aria-label={`${t.limitRaise}: ${m.name}`} title={t.limitRaise}
+                disabled={m.limit >= ceiling} onClick={() => onSetMachineMax(m.name, m.limit + 1)}>
+                <Icon name="plus" size={14} />
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -305,6 +336,7 @@ function MedianCell({ projectTasks }) {
  */
 export default function KpiStrip({
   awaiting, activeProject, projectName, onJumpAwaiting, activeCount, maxActive, ceiling, onSetMax,
+  machines = [], perMachine = [], onSetMachineMax,
   allTasks, projectTasks, usage, quota, now, onRefreshUsage,
 }) {
   const t = useStrings().kpi;
@@ -312,7 +344,10 @@ export default function KpiStrip({
     <section className="kpi" aria-label={t.stripLabel}>
       <AwaitingCell awaiting={awaiting} activeProject={activeProject} projectName={projectName}
         onJumpAwaiting={onJumpAwaiting} />
-      <SlotsCell activeCount={activeCount} maxActive={maxActive} ceiling={ceiling ?? maxActive} onSetMax={onSetMax} />
+      {perMachine.length > 1
+        ? <MachineSlots perMachine={perMachine} machines={machines} ceiling={ceiling ?? maxActive} onSetMachineMax={onSetMachineMax} />
+        : <SlotsCell activeCount={activeCount} maxActive={maxActive} ceiling={ceiling ?? maxActive}
+          onSetMax={perMachine.length === 1 && onSetMachineMax ? (n) => onSetMachineMax(perMachine[0].name, n) : onSetMax} />}
       <AgentsCell allTasks={allTasks} />
       <OpenCell projectTasks={projectTasks} />
       <QuotaCell usage={usage} quota={quota} now={now} onRefresh={onRefreshUsage} />

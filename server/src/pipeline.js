@@ -198,7 +198,7 @@ const crDrafting = new Set();    // reviewIds whose replies are being written
 // …and per machine: two suites on two boxes do not compete for one CPU.
 const e2eGates = new Map();
 const e2eGateFor = (machine) => {
-  if (!e2eGates.has(machine.name)) e2eGates.set(machine.name, new Semaphore(() => settings.maxActiveTasks));
+  if (!e2eGates.has(machine.name)) e2eGates.set(machine.name, new Semaphore(() => settings.maxActiveFor(machine.name)));
   return e2eGates.get(machine.name);
 };
 
@@ -280,10 +280,16 @@ export function unassignedReason(task) {
     : 'The task is unassigned on GitHub';
 }
 
-export function activeCount() {
+export function activeCount(machine = null) {
   // A conflict resolution has its own per-project queue (`conflictTick`): it does not take a slot from the tasks waiting to start.
-  return store.all().filter((t) => t.state !== 'resolving_conflicts' && (ACTIVE_STATES.includes(t.state) || running.has(keyOf(t)))).length;
+  return store.all().filter((t) => t.state !== 'resolving_conflicts' && (ACTIVE_STATES.includes(t.state) || running.has(keyOf(t)))
+    && (machine === null || machineNameOf(t) === machine)).length;
 }
+
+const machineNameOf = (task) => task.machine ?? 'local';
+
+/** Whether the machine this task runs on has no free slot. */
+const machineFull = (task) => activeCount(machineNameOf(task)) >= settings.maxActiveFor(machineNameOf(task));
 
 /**
  * Starts pipelines for queued tasks while there are free slots (limit set from the dashboard).
@@ -314,19 +320,17 @@ function tickNow() {
       // a closed task is still your order.
       && !(t.reopenedAt && t.issueClosed))
     .sort((a, b) => a.issue - b.issue);
-  for (const [i, task] of startable.entries()) {
-    if (activeCount() >= settings.maxActiveTasks) {
-      // Every task left in the queue waits for a slot from now on. Stamped once,
-      // with no touch: `startPipeline` turns it into a `wait` span.
-      for (const queued of startable.slice(i)) {
-        if (settings.autoStartFor(queued.project)) queued.slotWaitSince ??= new Date().toISOString();
-      }
-      break;
+  for (const task of startable) {
+    if (machineFull(task)) {
+      // Waits for a slot of its machine from now on; the other machines go on.
+      // Stamped once, with no touch: `startPipeline` turns it into a `wait` span.
+      if (settings.autoStartFor(task.project)) task.slotWaitSince ??= new Date().toISOString();
+      continue;
     }
     // Inside the loop, not before it: auto-start is per project now, so a board
     // driving hfs on its own while a new project is watched by hand is one
     // switch, not a reason to stop looking at the queue. The task cap above
-    // stays board-wide — it is about this machine, not about a repository.
+    // is per machine — it is about the machine, not about a repository.
     if (!settings.autoStartFor(task.project)) continue;
     if (!running.has(keyOf(task))) startPipeline(task);
   }
@@ -335,7 +339,7 @@ function tickNow() {
   // when it appeared — no free slot, or auto-start was off — has no second
   // chance unless this gate picks it up when it opens.
   for (const task of store.all()) {
-    if (activeCount() >= settings.maxActiveTasks) break;
+    if (machineFull(task)) continue;
     if (canAutoStart(task) && activeChangeRequest(task)?.status === 'pending' && !movingReason(task) && !task.unassigned) startChangeRequest(keyOf(task));
   }
 
@@ -1197,18 +1201,18 @@ export function startTask(issue) {
 
   if (HELD_BACK.includes(task.state) && !forcedNow) markForced();
 
-  const active = activeCount();
-  const limit = settings.maxActiveTasks;
+  const active = activeCount(machineNameOf(task));
+  const limit = settings.maxActiveFor(machineNameOf(task));
   const overLimit = active >= limit;
   store.addLog(task, 'inicio', [
     'started by hand',
     oneShot ? 'manual task: a single pass, and it stays manual' : null,
-    overLimit ? `over the limit (${active} active of ${limit})` : null,
+    overLimit ? `over the limit of ${machineNameOf(task)} (${active} active of ${limit})` : null,
   ].filter(Boolean).join('; '));
   if (overLimit) {
     // Going over the limit starts the run, not every phase of it: the e2e
     // gates are sized to the same limit, so the tests may still queue.
-    store.addLog(task, 'inicio', `it may still wait its turn in the e2e test queue, which admits ${limit} at a time per machine`);
+    store.addLog(task, 'inicio', `it may still wait its turn in the e2e test queue, which admits ${limit} at a time on that machine`);
   }
   startPipeline(task);
   return { started: true, mode: modeOf(task), oneShot, active, limit, overLimit };
@@ -1866,9 +1870,9 @@ export async function resumeAfterQuota(hold, { limit = Infinity } = {}) {
   let started = 0;
   for (const task of parkedTasks(hold)) {
     if (started >= limit) break;
-    if (activeCount() >= settings.maxActiveTasks) {
-      sayOnce(task, `the account is back, but the board is at its limit (${settings.maxActiveTasks}): waiting for a turn`);
-      break;
+    if (machineFull(task)) {
+      sayOnce(task, `the account is back, but ${machineNameOf(task)} is at its limit (${settings.maxActiveFor(machineNameOf(task))}): waiting for a turn`);
+      continue;
     }
     const blocked = quotaResumeBlocker(task);
     if (blocked) {
@@ -9458,7 +9462,7 @@ export function startChangeRequest(issue, { force = false } = {}) {
   }
   if (!force) {
     if (process.env.HFSMON_NO_AUTOSTART === '1' || !settings.autoStartFor(task.project)) return false;
-    if (activeCount() >= settings.maxActiveTasks) return false;
+    if (machineFull(task)) return false;
   }
   if (running.has(key)) return false;
 

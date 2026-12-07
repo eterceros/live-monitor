@@ -177,7 +177,7 @@ export default {
     boardTitle: 'The whole board',
     boardNote: 'The same for every project.',
     parallel: 'In parallel',
-    parallelTitle: 'How many tasks are processed in parallel. It is board-wide, not per project.',
+    parallelTitle: 'How many tasks each machine takes at a time, unless it has its own limit in the strip above.',
     models: 'Models per phase',
     modelsTitle: 'Model and effort of each phase',
     configure: 'Configure',
