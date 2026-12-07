@@ -346,8 +346,11 @@ export default function KpiStrip({
         onJumpAwaiting={onJumpAwaiting} />
       {perMachine.length > 1
         ? <MachineSlots perMachine={perMachine} machines={machines} ceiling={ceiling ?? maxActive} onSetMachineMax={onSetMachineMax} />
-        : <SlotsCell activeCount={activeCount} maxActive={maxActive} ceiling={ceiling ?? maxActive}
-          onSetMax={perMachine.length === 1 && onSetMachineMax ? (n) => onSetMachineMax(perMachine[0].name, n) : onSetMax} />}
+        : perMachine.length === 1
+          // One machine: its own count and limit, which are what the buttons change.
+          ? <SlotsCell activeCount={perMachine[0].active} maxActive={perMachine[0].limit} ceiling={ceiling ?? maxActive}
+            onSetMax={(n) => onSetMachineMax(perMachine[0].name, n)} />
+          : <SlotsCell activeCount={activeCount} maxActive={maxActive} ceiling={ceiling ?? maxActive} onSetMax={onSetMax} />}
       <AgentsCell allTasks={allTasks} />
       <OpenCell projectTasks={projectTasks} />
       <QuotaCell usage={usage} quota={quota} now={now} onRefresh={onRefreshUsage} />

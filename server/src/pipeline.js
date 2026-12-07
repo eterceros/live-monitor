@@ -1265,6 +1265,8 @@ export async function setTaskMachine(issue, name) {
   task.machine = name;
   store.addLog(task, 'máquina', `this task will run on ${name}`);
   store.touch(task);
+  // A queued task moved off a full machine can start now, not at the next poll.
+  tick();
   return name;
 }
 

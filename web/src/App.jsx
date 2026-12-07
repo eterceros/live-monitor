@@ -409,7 +409,7 @@ export default function App() {
     name: m.name,
     active: tasks.filter((t) => (t.machine ?? 'local') === m.name && t.state !== 'resolving_conflicts'
       && (BUSY_STATES.includes(t.state) || t.pipelineRunning)).length,
-    limit: settings.machineLimits?.[m.name] ?? settings.maxActiveTasks,
+    limit: Math.min(settings.machineLimits?.[m.name] ?? settings.maxActiveTasks, settings.ceiling),
   }));
 
   useEffect(() => { rememberActiveProject(activeProject); }, [activeProject]);
