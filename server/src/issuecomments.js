@@ -14,7 +14,9 @@ const MAX_TOTAL = 20_000;
 export function parseAuthors(list) {
   const orgs = [];
   const users = [];
-  for (const entry of list ?? []) {
+  // Anything but a list of texts lists nobody: a hand-edited string must not
+  // turn its letters into trusted logins.
+  for (const entry of Array.isArray(list) ? list.filter((e) => typeof e === 'string') : []) {
     if (entry.startsWith('org:')) orgs.push(entry.slice(4));
     else users.push(entry);
   }
@@ -46,7 +48,7 @@ export function commentsBlock(comments, mark = randomBytes(6).toString('hex')) {
   for (const c of [...comments].reverse()) {
     const body = c.body.trim();
     const text = body.length > MAX_PER_COMMENT ? `${body.slice(0, MAX_PER_COMMENT)}\n[comment cut]` : body;
-    if (size + text.length > MAX_TOTAL) { omitted += 1; continue; }
+    if (omitted || size + text.length > MAX_TOTAL) { omitted += 1; continue; }
     size += text.length;
     parts.unshift(`[${mark}] comment by ${c.author}, ${c.createdAt ?? 'unknown date'}\n${text.replaceAll(mark, '')}`);
   }

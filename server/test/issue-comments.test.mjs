@@ -70,3 +70,8 @@ test('the setting: off with nobody listed, on once somebody is, and the switch w
   assert.deepEqual(parseAuthors(['u', 'org:o']), { orgs: ['o'], users: ['u'] });
   assert.deepEqual(splitByTrust([c('u', ' ')], new Set(['u'])).trusted, []);
 });
+
+test('a stored value that is not a list of texts lists nobody', () => {
+  assert.deepEqual(parseAuthors('abc'), { orgs: [], users: [] });
+  assert.deepEqual(parseAuthors([1, null, 'u']), { orgs: [], users: ['u'] });
+});
