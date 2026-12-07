@@ -1295,9 +1295,26 @@ export async function issueComments(number, projectId) {
     body: c.body ?? '',
     url: c.html_url,
     author: c.user?.login ?? null,
+    bot: c.user?.type === 'Bot',
     createdAt: c.created_at ?? null,
     updatedAt: c.updated_at ?? null,
   }));
+}
+
+/** `admin`, `write`, `read` or `none`: what a login may do on the project's repository. */
+export async function repoPermission(login, projectId) {
+  requireProject(projectId, 'repoPermission');
+  const r = await ghFor(projectId, ghRun, ['api', `repos/${repo(projectId)}/collaborators/${encodeURIComponent(login)}/permission`, '--jq', '.permission']);
+  if (!r.ok) throw new Error(`gh api collaborators/${login}/permission failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+/** The logins of an organization, as the project's account sees them. Throws when it cannot tell. */
+export async function orgMembers(org, projectId) {
+  requireProject(projectId, 'orgMembers');
+  const r = await ghFor(projectId, ghRun, ['api', `orgs/${encodeURIComponent(org)}/members`, '--paginate', '--jq', '.[].login']);
+  if (!r.ok) throw new Error(`gh api orgs/${org}/members failed: ${r.stderr}`);
+  return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 }
 
 // The login `gh` is authenticated as for a project: its `ghUser`'s, or the

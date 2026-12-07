@@ -32,13 +32,14 @@ import {
   RepoStateError, classifyRepoState, isSafeBranchName,
 } from './worktree.js';
 import {
-  getIssue, createDraftPr, linkedPullRequests, findPrForBranch,
+  getIssue, currentLogin, orgMembers, repoPermission, createDraftPr, linkedPullRequests, findPrForBranch,
   prsForBranch, prView, issueReopenInfo, readyPr, addReviewer,
   getChangeRequests, requestReviewForChangeRequest, replyToReviewThread, commentOnPr,
   checksForOpenPrs, GhUnavailableError,
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
   CLOSE_COMMENT_MAX,
 } from './github.js';
+import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
@@ -3056,6 +3057,34 @@ export async function runPipeline(task, resumeFrom, steps = PIPELINE_STEPS) {
   }
 }
 
+const listenedDeps = (task, phase) => ({
+  authors: settings.commentAuthorsFor(task.project),
+  login: () => currentLogin(task.project),
+  orgMembers: (org) => orgMembers(org, task.project),
+  log: (text) => store.addLog(task, phase, text),
+});
+
+/** Seam for tests. A review starts work on its own only when its author may write to the repository or is listed. */
+export const reviewTrustHooks = {
+  trusted: async (task, login) => {
+    if ((await allowedLogins(listenedDeps(task, 'cr'))).has(String(login).toLowerCase())) return true;
+    try {
+      return ['admin', 'write'].includes(await repoPermission(login, task.project));
+    } catch {
+      return false;
+    }
+  },
+};
+
+/** The issue plus the comments of the people this project listens to, when it reads them. */
+async function listened(issue, task) {
+  if (!settings.readCommentsFor(task.project)) return issue;
+  return withIssueComments(issue, {
+    ...listenedDeps(task, 'comments'),
+    listComments: () => issueComments(task.issue, task.project),
+  });
+}
+
 async function runPipelineBody(task, resumeFrom, steps, phases) {
   // What this run still has to do, and what it must leave alone: a run resumed
   // at the PR does not redo the fix, the tests or the QA that were paid for on
@@ -3075,7 +3104,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     store.touch(task);
   };
 
-  const issue = await steps.getIssue(task.issue, task.project);
+  const issue = await listened(await steps.getIssue(task.issue, task.project), task);
   task.title = issue.title;
   task.labels = issue.labels;
 
@@ -5216,7 +5245,7 @@ async function testPhase(task, { machine = machineOf(task) } = {}) {
     task.fixIterations = attempt;
     store.addLog(task, 'e2e', `tests failed; handing the failure back to the fix session (iteration ${attempt} of ${cfg.limits.maxFixIterations})`);
     store.setState(task, 'fixing');
-    const issue = await getIssue(task.issue, task.project);
+    const issue = await listened(await getIssue(task.issue, task.project), task);
     // What the earlier rounds already tried, so this one does not repeat the
     // same repair and is told to change strategy instead.
     task.fixAttempts = [...(task.fixAttempts ?? []), { round: attempt, tail: lastLines(testResult.tail, 12), at: new Date().toISOString() }];
@@ -5766,7 +5795,7 @@ export async function runBrowserQa(issue) {
   task.qaBusy = true;
   store.touch(task);
   try {
-    const meta = await getIssue(task.issue, task.project);
+    const meta = await listened(await getIssue(task.issue, task.project), task);
     await runQaOnce(task, meta);
   } finally {
     task.qaBusy = false;
@@ -9392,7 +9421,9 @@ export function registerChangeRequest(task, found, headRefOid) {
   };
   task.changeRequests = [...(task.changeRequests ?? []), cr];
   task.handledReviews = [...(task.handledReviews ?? []), found.reviewId];
-  if (!task.activeChangeRequest && !changeRequestBusy(task)) task.activeChangeRequest = cr.reviewId;
+  // An outsider's review is recorded and shown, but only a person picks it up.
+  if (!found.outsider && !task.activeChangeRequest && !changeRequestBusy(task)) task.activeChangeRequest = cr.reviewId;
+  if (found.outsider) store.addLog(task, 'cr', `the review by ${found.author} will not start on its own: no write access and not on your list. Activate it on the card if you want it done`);
   store.addLog(task, 'cr', `@${found.author} requested changes: ${(found.comments ?? []).length} inline comment(s)`);
   store.touch(task);
   return cr;
@@ -9508,7 +9539,7 @@ export async function changeRequestTriage(task, cr, issue, { brief = changeReque
 async function runChangeRequestBody(task, cr, phases) {
   const cfg = cfgOf(task);
   await ensureWorktree(keyOf(task));
-  const issue = await getIssue(task.issue, task.project);
+  const issue = await listened(await getIssue(task.issue, task.project), task);
   const brief = changeRequestSection(cr);
 
   // Triage of the review, never of the original issue: that work is done and
@@ -9801,7 +9832,10 @@ export async function checkChangeRequests(task) {
 
   const handled = new Set(task.handledReviews ?? []);
   const fresh = changeRequests.filter((c) => !handled.has(c.reviewId));
-  for (const found of fresh) registerChangeRequest(task, found, headRefOid);
+  for (const found of fresh) {
+    const outsider = !(await reviewTrustHooks.trusted(task, found.author));
+    registerChangeRequest(task, outsider ? { ...found, outsider } : found, headRefOid);
+  }
   if (fresh.length) startChangeRequest(keyOf(task));
   return fresh.length;
 }
@@ -10116,11 +10150,15 @@ export async function draftIssueClosing(issue, { chatId = null } = {}) {
 
   const cfg = cfgOf(task);
   const machine = machineOf(task);
-  const [live, comments, labels] = await Promise.all([
+  const [live, allComments, labels] = await Promise.all([
     getIssue(task.issue, task.project),
     issueComments(task.issue, task.project),
     repoLabels(task.project),
   ]);
+  // The draft reads only the board's account and the listed authors, like the work sessions.
+  const comments = allComments.length
+    ? splitByTrust(allComments, await allowedLogins(listenedDeps(task, 'close'))).trusted
+    : allComments;
   const work = task.branch ? await pendingWork(machine, task.worktreePath, task.branch).catch(() => null) : null;
   const commits = await hasCommits(machine, task.worktreePath, { base: baseOf(task) }).catch(() => false);
 

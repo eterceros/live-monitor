@@ -152,6 +152,7 @@ export default {
         name: 'Konflikte selbst lösen',
         title: 'Ein PR, der auf Review wartet und mit seiner Basis in Konflikt gerät, wird vom Board zusammengeführt, dort getestet, wo er sich geändert hat, und gepusht. Nie während einer Phase. Jede Karte kann es ändern',
       },
+      readComments: { name: 'Kommentare lesen', title: 'Beim Start oder Nachbessern einer Aufgabe liest der Agent die Issue-Kommentare deines Kontos und der Liste unten.' },
       artifactConfirm: {
         name: 'Claude Design bestätigen',
         title: 'Bevor ein Claude-Design-Canvas veröffentlicht, aktualisiert oder angeheftet wird oder seine Kommentare oder Daten geändert werden oder ein Claude-Docs-Dokument erstellt oder geändert wird, bittet dich das Board um Bestätigung. Aus: Es geschieht ohne Nachfrage. Gelöscht wird nie ohne Nachfrage (ein Canvas zudem nur aus einem Chat im Planmodus). Jedes Projekt kann es ändern',
@@ -213,6 +214,9 @@ export default {
     pluginsDisabled: 'deaktiviert auf {names}',
     pluginsMissing: 'fehlt auf {names}',
     hint: '„Automatisch“ erbt: Die Karte folgt dem Projekt und das Projekt folgt dem Board.',
+    commentAuthorsName: 'Kommentar-Autoren',
+    commentAuthorsTitle: 'GitHub-Logins oder org:Name für die Mitglieder einer Organisation, durch Kommas getrennt. Wird nur auf diesem Board gespeichert.',
+    commentAuthorsPlaceholder: 'Login, org:Name',
     versionTitle: 'Version',
     versionBoard: 'Board',
     versionUnknown: 'unbekannt',

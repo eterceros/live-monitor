@@ -152,6 +152,7 @@ export default {
         name: 'Résoudre les conflits seul',
         title: 'Une PR en attente de revue qui entre en conflit avec sa base est intégrée, testée là où elle a changé et poussée par le tableau. Jamais pendant une phase. Chaque carte peut le changer',
       },
+      readComments: { name: 'Lire les commentaires', title: 'Au démarrage ou à la reprise d’une tâche, l’agent lit les commentaires de l’issue écrits par votre compte et par la liste ci-dessous.' },
       artifactConfirm: {
         name: 'Confirmer Claude Design',
         title: 'Avant de publier, mettre à jour ou épingler un canevas Claude Design, ou de modifier ses commentaires ou ses données, ou de créer ou modifier un document Claude Docs, le tableau te demande confirmation. Désactivé : il le fait sans demander. Supprimer ne se fait jamais sans demander (un canevas, de plus, seulement depuis un chat en mode plan). Chaque projet peut le changer',
@@ -213,6 +214,9 @@ export default {
     pluginsDisabled: 'désactivé sur {names}',
     pluginsMissing: 'manquant sur {names}',
     hint: '« Automatique » hérite : la carte suit le projet et le projet suit le tableau.',
+    commentAuthorsName: 'Auteurs de commentaires',
+    commentAuthorsTitle: 'Identifiants GitHub, ou org:nom pour les membres d’une organisation, séparés par des virgules. Enregistré sur ce tableau seulement.',
+    commentAuthorsPlaceholder: 'identifiant, org:nom',
     versionTitle: 'Version',
     versionBoard: 'Tableau',
     versionUnknown: 'inconnue',

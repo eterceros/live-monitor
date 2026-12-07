@@ -208,3 +208,4 @@
 .sm-ver-sha { font-family: monospace; }
 .sm-ver-warn .sm-ver-text { color: var(--amber); font-weight: 600; }
 .sm-ver-restart { flex-basis: 100%; color: var(--amber); }
+.sm-authors { width: 150px; min-width: 0; background: transparent; color: var(--text-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: var(--fs-xs); }

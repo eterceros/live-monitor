@@ -82,10 +82,27 @@ const OVERRIDABLE = {
   resolveConflicts: (value) => Boolean(value),
   demo: (value) => Boolean(value),
   artifactConfirm: (value) => Boolean(value),
+  readComments: (value) => Boolean(value),
+  commentAuthors: (value) => commentAuthorList(value),
 };
 
+/**
+ * Whose issue comments reach a work session: GitHub logins, and `org:<name>` for
+ * the members of an organization. Takes a list or a comma/space separated text.
+ * It lives in the board's data only, never in the repository.
+ */
+function commentAuthorList(value) {
+  const list = (Array.isArray(value) ? value : String(value ?? '').split(/[\s,;]+/))
+    .map((v) => String(v).trim().replace(/^@/, '')).filter(Boolean);
+  const bad = list.find((v) => !/^(org:)?[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(v));
+  if (bad !== undefined || list.length > 50) {
+    throw new Error('commentAuthors takes up to 50 GitHub logins or org:<name> entries');
+  }
+  return [...new Set(list)];
+}
+
 /** A stable order to apply a project patch in, so a rejected patch fails the same way twice. */
-const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm'];
+const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors'];
 
 /** The session roles whose model and effort the board can override. */
 export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan']);
@@ -417,6 +434,12 @@ class Settings extends EventEmitter {
   /** {@link Settings#artifactConfirm} for one project: off unless it says otherwise. */
   artifactConfirmFor(id) { return this.valueFor(id, 'artifactConfirm') === true; }
 
+  /** The comment authors of one project: its own list when it set one, the board's otherwise. */
+  commentAuthorsFor(id) { return this.valueFor(id, 'commentAuthors') ?? []; }
+
+  /** Whether issue comments are read: as set, else only where somebody was listed. */
+  readCommentsFor(id) { return this.valueFor(id, 'readComments') ?? this.commentAuthorsFor(id).length > 0; }
+
   /** {@link Settings#autoStart} for one project. */
   autoStartFor(id) { return this.valueFor(id, 'autoStart'); }
 
@@ -496,6 +519,8 @@ class Settings extends EventEmitter {
       this.values.gitRefreshSeconds = OVERRIDABLE.gitRefreshSeconds(patch.gitRefreshSeconds);
     }
     if (patch.upgrade !== undefined) this.values.upgrade = nextUpgradeSettings(this.upgrade, patch.upgrade);
+    if (patch.readComments !== undefined) this.values.readComments = OVERRIDABLE.readComments(patch.readComments);
+    if (patch.commentAuthors !== undefined) this.values.commentAuthors = OVERRIDABLE.commentAuthors(patch.commentAuthors);
     if (patch.autoStart !== undefined) this.values.autoStart = OVERRIDABLE.autoStart(patch.autoStart);
     if (patch.browserQa !== undefined) this.values.browserQa = OVERRIDABLE.browserQa(patch.browserQa);
     if (patch.approvePlan !== undefined) this.values.approvePlan = OVERRIDABLE.approvePlan(patch.approvePlan);

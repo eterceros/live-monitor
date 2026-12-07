@@ -40,6 +40,7 @@ const PROJECT_ROWS = [
   projectRow('resolveConflicts', 'branch'),
   projectRow('demo', 'film', 'Demo'), // i18n-ok: a phase name, the same in every language
   projectRow('artifactConfirm', 'palette'),
+  projectRow('readComments', 'note'),
 ];
 
 /** Cuts a catalog sentence at its `{holes}` and puts an element where each one is. */
@@ -199,7 +200,10 @@ export default function SettingsMenu({
           <p className="sm-note-top">{t.topbar.settings.projectNote}</p>
           <div className="sm-list">
             {PROJECT_ROWS.map((row) => {
-              const st = projectTriState(own, settings, row.key, hasProject);
+              // With nothing set, comments are read only where somebody is listed.
+              const base = row.key === 'readComments' && settings.readComments === undefined
+                ? { ...settings, readComments: (eff('commentAuthors') ?? []).length > 0 } : settings;
+              const st = projectTriState(own, base, row.key, hasProject);
               return (
                 <SettingRow key={row.key} layout="inline" icon={row.icon} name={row.name}
                   title={`${row.title}${scopeNote(row.key)}`} effective={st.effective} source={st.source}>
@@ -211,6 +215,23 @@ export default function SettingsMenu({
                 </SettingRow>
               );
             })}
+
+            <SettingRow layout="inline" icon="note"
+              name={<Named name={t.topbar.settings.commentAuthorsName} sub={hasProject ? sourceOf('commentAuthors') : null} />}
+              title={t.topbar.settings.commentAuthorsTitle}>
+              <span className="sm-inline">
+                <input className="sm-authors" type="text" aria-label={t.topbar.settings.commentAuthorsName}
+                  key={`${activeProject}:${(eff('commentAuthors') ?? []).join(',')}`}
+                  defaultValue={(eff('commentAuthors') ?? []).join(', ')} placeholder={t.topbar.settings.commentAuthorsPlaceholder}
+                  onBlur={(e) => {
+                    const next = e.target.value.split(/[\s,;]+/).filter(Boolean);
+                    if (next.join() === (eff('commentAuthors') ?? []).join()) return;
+                    if (hasProject) saveProjectSetting({ commentAuthors: next });
+                    else saveSettings({ commentAuthors: next });
+                  }} />
+                {resetBtn('commentAuthors')}
+              </span>
+            </SettingRow>
 
             {hasProject && (
               <SettingRow layout="inline" icon="palette" name={t.topbar.settings.uxName} title={t.topbar.settings.uxTitle}
