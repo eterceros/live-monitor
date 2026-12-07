@@ -348,6 +348,7 @@ export const api = {
     if (!res.ok) throw new Error(`version ${res.status}`);
     return res.json();
   },
+  dismissChangeRequest: (project, issue, reviewId) => send(`${T(project, issue)}/change-requests/${reviewId}/dismiss`),
   saveSettings: (patch) => send('/api/settings', patch),
   // A patch of the project's own overrides; a `null` value goes back to following the board.
   saveProjectSettings: (project, patch) => send(`/api/projects/${encodeURIComponent(project)}/settings`, patch),

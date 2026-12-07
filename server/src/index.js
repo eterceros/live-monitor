@@ -9,7 +9,7 @@ import { settings } from './settings.js';
 import { startPolling, startPoll, cancelPoll, pollStatus, pollEvents } from './poller.js';
 import { viewedProjects, handleViewMessage, drop as dropViewer } from './viewers.js';
 import {
-  tick, retry, markReady, sendChat, deleteWorktree, activeCount, generateDemoSteps,
+  tick, retry, markReady, sendChat, deleteWorktree, activeCount, dismissChangeRequest, generateDemoSteps,
   forceStart, detectExistingWork, ensureWorktree, interruptChat, setChatModel, chatEffectiveEffort, setMode,
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
@@ -261,6 +261,9 @@ const publicTask = (t, known = machines()) => {
     ...t,
     log: undefined,
     demoSteps: undefined,
+    // Bookkeeping of which comments were read: server only, and it only grows.
+    seenComments: undefined,
+    workComments: undefined,
     // Up to 500 spans per task would ride on every broadcast: the card gets the
     // totals, and the timeline asks for the spans (`GET …/timings`) when opened.
     timings: undefined,
@@ -451,6 +454,9 @@ function hasStackOf(t) {
   }
 }
 
+const waitingOnYou = (t) => ['waiting_approval', 'ready'].includes(t.state) && (t.changeRequests ?? [])
+  .some((c) => (c.needsPerson || c.outsider) && c.status === 'pending' && c.reviewId !== t.activeChangeRequest);
+
 function awaitingYou(t) {
   const reasons = [];
   if (chatsOf(t).some((c) => c.pending && !c.closedAt)) reasons.push('pregunta');
@@ -458,6 +464,8 @@ function awaitingYou(t) {
   if (t.state === 'plan_ready') reasons.push('plan');
   if (t.mode === 'unconfirmed') reasons.push('modo');
   if ((t.changeRequests ?? []).some((c) => c.status === 'open' && !(c.draftReplies ?? []).length && c.reviewId === t.activeChangeRequest)) reasons.push('review');
+  // Comments or an outsider's review that wait for a yes or a no.
+  else if (waitingOnYou(t)) reasons.push('review');
   // A chat that concluded the issue needs no change is a suggestion, not a
   // decision: the card wears the ❓ and counts towards «N esperan tu decisión».
   //
@@ -1435,6 +1443,14 @@ app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/active',
   try {
     const id = Number(req.params.reviewId);
     res.json({ active: setActiveChangeRequest(keyOf(task), req.body?.active === false ? null : id) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+}));
+
+app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/dismiss', withTask((task, req, res) => {
+  try {
+    res.json({ dismissed: dismissChangeRequest(keyOf(task), Number(req.params.reviewId)) });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }

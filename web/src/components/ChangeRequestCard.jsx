@@ -1,5 +1,6 @@
 import React from 'react';
 import Icon from './Icon.jsx';
+import { api } from '../api.js';
 import StateButton from './ui/StateButton.jsx';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
@@ -42,11 +43,14 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         <span className={`tcc-cr-status tcc-cr-status-${info.tone}`}>
           {busy && <span className="spinner" />}{info.label}
         </span>
+        {cr.source === 'comments' && cr.status === 'pending' && !active && (
+          <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.askTitle}>{t.card.cr.ask}</span>
+        )}
         {cr.outsider && !active && (
           <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.outsiderTitle}>{t.card.cr.outsider}</span>
         )}
         <span className="tcc-cr-count">
-          {plural((cr.comments ?? []).length, t.card.cr.comments)}
+          {cr.source !== 'comments' && plural((cr.comments ?? []).length, t.card.cr.comments)}
           {drafts > 0 && <> · {plural(drafts, t.card.cr.drafted)}</>}
         </span>
       </button>
@@ -64,13 +68,19 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
             the side panel, and only then do they reach the reviewer. */}
         {/* A manual task starts nothing by itself, so its change request needs
             a hand. Without this the card would sit pending for ever. */}
+        {(cr.source === 'comments' || cr.outsider) && ['pending', 'needs_attention', 'fixed'].includes(cr.status) && (
+          <button type="button" className="btn btn-ghost btn-sm" title={t.card.cr.ignoreTitle}
+            onClick={() => api.dismissChangeRequest(task.project, task.issue, cr.reviewId).catch(() => {})}>
+            {t.card.cr.ignore}
+          </button>
+        )}
         {/* «Fix» starts the active request, so only that card may offer it. */}
         {cr.status === 'pending' ? active && (
           <button type="button" className="btn btn-primary btn-sm" onClick={() => onStart()}
             title={t.card.cr.startTitle}>
             <Icon name="play" /> {t.card.cr.fix}
           </button>
-        ) : drafts === 0 ? (
+        ) : drafts === 0 && !cr.draftSummary ? (
           <button
             type="button"
             className="btn btn-primary btn-sm"

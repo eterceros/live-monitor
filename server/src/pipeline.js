@@ -32,13 +32,14 @@ import {
   RepoStateError, classifyRepoState, isSafeBranchName,
 } from './worktree.js';
 import {
-  getIssue, currentLogin, orgMembers, repoPermission, createDraftPr, linkedPullRequests, findPrForBranch,
+  getIssue, currentLogin, orgMembers, repoPermission, prFeedback, createDraftPr, linkedPullRequests, findPrForBranch,
   prsForBranch, prView, issueReopenInfo, readyPr, addReviewer,
   getChangeRequests, requestReviewForChangeRequest, replyToReviewThread, commentOnPr,
   checksForOpenPrs, GhUnavailableError,
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
   CLOSE_COMMENT_MAX,
 } from './github.js';
+import { commentRequest, markSeen, unseen } from './prfeedback.js';
 import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
@@ -963,6 +964,8 @@ export function beginNewCycle(task, why) {
     if (!['resolved', 'superseded'].includes(cr.status)) cr.status = 'superseded';
   }
   task.activeChangeRequest = null;
+  // A new cycle is made from the issue as it is now.
+  task.workComments = null;
   store.addLog(task, 'ciclo', [
     `new cycle: ${why}`,
     previous ? `PR #${previous.number} (${previous.state === 'MERGED' ? 'merged' : 'closed'}) stays in the history` : null,
@@ -3076,19 +3079,81 @@ export const reviewTrustHooks = {
     if ((await allowedLogins(listenedDeps(task, 'cr'))).has(String(login).toLowerCase())) return true;
     try {
       return ['admin', 'write'].includes(await repoPermission(login, task.project));
-    } catch {
-      return false;
+    } catch (e) {
+      store.addLog(task, 'cr', `could not check the access of ${login} (${e.message}); the review is looked at again on the next poll`);
+      return null;
     }
   },
 };
 
+/**
+ * The first read of a cycle is what the task is made from. A later one (test
+ * repair, QA, rework) gets those same comments only: what was written since is
+ * the person's call, and is asked about when the task is finished.
+ */
+export function startedFrom(task, comments, initial = false) {
+  const stamp = (c) => `${c.id}@${c.updatedAt ?? ''}`;
+  if (task.workComments) {
+    const known = new Set(task.workComments);
+    return comments.filter((c) => known.has(stamp(c)));
+  }
+  // No first read to go by (a task from before this, or one worked with the
+  // switch off) and this is not the run that starts a cycle: only what predates
+  // the baseline, and nothing is marked as seen.
+  if (!initial) {
+    return task.commentsBaseline ? comments.filter((c) => String(c.updatedAt ?? c.createdAt ?? '') <= task.commentsBaseline) : [];
+  }
+  task.workComments = comments.map(stamp);
+  task.commentsBaseline ??= new Date().toISOString();
+  task.seenComments = markSeen(task.seenComments, comments.map((c) => ({ ...c, kind: 'issue' })));
+  store.touch(task);
+  return comments;
+}
+
 /** The issue plus the comments of the people this project listens to, when it reads them. */
-async function listened(issue, task) {
+async function listened(issue, task, { initial = false } = {}) {
   if (!settings.readCommentsFor(task.project)) return issue;
   return withIssueComments(issue, {
     ...listenedDeps(task, 'comments'),
-    listComments: () => issueComments(task.issue, task.project),
+    listComments: async () => startedFrom(task, await issueComments(task.issue, task.project), initial),
   });
+}
+
+/** Seam for tests: what was said on the issue and its PR. */
+export const feedbackHooks = {
+  read: async (task) => {
+    const [issue, pr] = await Promise.all([issueComments(task.issue, task.project), prFeedback(task.prNumber, task.project)]);
+    return [...issue.map((c) => ({ ...c, kind: 'issue' })), ...pr];
+  },
+};
+
+/**
+ * Asks the person about new comments on a finished task: they are recorded as a
+ * change request that nothing starts until somebody activates it.
+ */
+export async function checkNewComments(task, headRefOid) {
+  if (!settings.readCommentsFor(task.project)) return 0;
+  const items = await feedbackHooks.read(task);
+  if (!task.commentsBaseline) {
+    // First look at a task from before this existed: what is there is old news.
+    task.commentsBaseline = new Date().toISOString();
+    task.seenComments = markSeen(task.seenComments, items);
+    store.touch(task);
+    return 0;
+  }
+  const fresh = unseen(items, task.seenComments, task.commentsBaseline);
+  if (!fresh.length) return 0;
+  const allowed = await allowedLogins(listenedDeps(task, 'cr'));
+  const { trusted, outside } = splitByTrust(fresh, allowed);
+  // With a lookup that failed, who is left out is not known to be an outsider:
+  // those stay unseen and are looked at again.
+  if (outside.length && !allowed.incomplete) {
+    store.addLog(task, 'cr', `${outside.length} new comment(s) ignored, their author is not on the list: ${[...new Set(outside.map((c) => c.author))].join(', ')}`);
+  }
+  task.seenComments = markSeen(task.seenComments, allowed.incomplete ? trusted : fresh);
+  if (trusted.length) registerChangeRequest(task, commentRequest(trusted, Date.now()), headRefOid);
+  else store.touch(task);
+  return trusted.length ? 1 : 0;
 }
 
 async function runPipelineBody(task, resumeFrom, steps, phases) {
@@ -3110,7 +3175,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     store.touch(task);
   };
 
-  const issue = await listened(await steps.getIssue(task.issue, task.project), task);
+  const issue = await listened(await steps.getIssue(task.issue, task.project), task, { initial: true });
   task.title = issue.title;
   task.labels = issue.labels;
 
@@ -9404,6 +9469,19 @@ export function setActiveChangeRequest(issue, reviewId) {
   return task.activeChangeRequest;
 }
 
+/** «No, leave it»: the request stays on record and stops asking. */
+export function dismissChangeRequest(issue, reviewId) {
+  const task = store.get(issue);
+  const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  if (!cr) throw new Error('Unknown change request');
+  if (!['pending', 'needs_attention', 'fixed'].includes(cr.status)) throw new Error('Only a request that is not being worked on can be ignored');
+  cr.status = 'superseded';
+  if (task.activeChangeRequest === reviewId) task.activeChangeRequest = null;
+  store.addLog(task, 'cr', `request by ${cr.author} ignored by you`);
+  store.touch(task);
+  return true;
+}
+
 /** True while some change request of this task is mid-flight. */
 const changeRequestBusy = (task) =>
   (task.changeRequests ?? []).some((c) => ['triaging', 'fixing', 'testing', 'drafting'].includes(c.status));
@@ -9428,9 +9506,11 @@ export function registerChangeRequest(task, found, headRefOid) {
   task.changeRequests = [...(task.changeRequests ?? []), cr];
   task.handledReviews = [...(task.handledReviews ?? []), found.reviewId];
   // An outsider's review is recorded and shown, but only a person picks it up.
-  if (!found.outsider && !task.activeChangeRequest && !changeRequestBusy(task)) task.activeChangeRequest = cr.reviewId;
+  if (!found.outsider && !found.needsPerson && !task.activeChangeRequest && !changeRequestBusy(task)) task.activeChangeRequest = cr.reviewId;
   if (found.outsider) store.addLog(task, 'cr', `the review by ${found.author} will not start on its own: no write access and not on your list. Activate it on the card if you want it done`);
-  store.addLog(task, 'cr', `@${found.author} requested changes: ${(found.comments ?? []).length} inline comment(s)`);
+  store.addLog(task, 'cr', found.source === 'comments'
+    ? `new comment(s) by ${found.author}: activate the request on the card if you want it done`
+    : `@${found.author} requested changes: ${(found.comments ?? []).length} inline comment(s)`);
   store.touch(task);
   return cr;
 }
@@ -9805,12 +9885,15 @@ async function resolveChangeRequestLocked(task, reviewId, { force }) {
   }
   if (posted.length) store.addLog(task, 'cr', `${posted.length} reply(ies) posted on PR #${task.prNumber}`);
 
-  const result = await requestReviewForChangeRequest(task.prNumber, cr, task.project);
+  // Comments are not a review: there is no thread to resolve and nobody to ask
+  // again. Nor can GitHub be asked for a review from an outsider.
+  const result = cr.source === 'comments' || cr.outsider ? null
+    : await requestReviewForChangeRequest(task.prNumber, cr, task.project);
   cr.status = 'resolved';
   cr.resolvedAt = new Date().toISOString();
   if (task.activeChangeRequest === reviewId) task.activeChangeRequest = null;
-  store.addLog(task, 'cr', `${result.resolved} thread(s) resolved and review requested again from @${result.reviewer}`);
-  if (result.failures.length) {
+  if (result) store.addLog(task, 'cr', `${result.resolved} thread(s) resolved and review requested again from @${result.reviewer}`);
+  if (result?.failures.length) {
     store.addLog(task, 'cr', `⚠️ could not resolve ${result.failures.length} thread(s): ${result.failures[0]}`);
   }
   store.touch(task);
@@ -9830,20 +9913,23 @@ export async function checkChangeRequests(task) {
   // The reviewer approved after all: nothing here needs attention any more.
   if (reviewDecision === 'APPROVED') {
     for (const cr of task.changeRequests ?? []) {
-      if (['fixed', 'needs_attention', 'pending'].includes(cr.status)) cr.status = 'superseded';
+      // What was only said in comments is not answered by an approval.
+      if (cr.source !== 'comments' && ['fixed', 'needs_attention', 'pending'].includes(cr.status)) cr.status = 'superseded';
     }
-    if (task.activeChangeRequest) task.activeChangeRequest = null;
+    if ((task.changeRequests ?? []).some((c) => c.reviewId === task.activeChangeRequest && c.source !== 'comments')) task.activeChangeRequest = null;
     store.touch(task);
   }
 
   const handled = new Set(task.handledReviews ?? []);
   const fresh = changeRequests.filter((c) => !handled.has(c.reviewId));
   for (const found of fresh) {
-    const outsider = !(await reviewTrustHooks.trusted(task, found.author));
+    const trusted = await reviewTrustHooks.trusted(task, found.author);
+    if (trusted === null) continue;
+    const outsider = !trusted;
     registerChangeRequest(task, outsider ? { ...found, outsider } : found, headRefOid);
   }
   if (fresh.length) startChangeRequest(keyOf(task));
-  return fresh.length;
+  return fresh.length + await checkNewComments(task, headRefOid);
 }
 
 // ---------------------------------------------------------------------------

@@ -41,7 +41,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, o
       </p>
 
       <div className="subpanel-body">
-        {(drafts.length > 0 || drafting) && (
+        {(drafts.length > 0 || cr.draftSummary || drafting) && (
           <div className="cr-drafts">
             <h4>
               <Icon name="pencil"/> {t.card.crPanel.drafted}
@@ -65,7 +65,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, o
               </div>
             )}
 
-            {drafts.length > 0 && (
+            {(drafts.length > 0 || cr.draftSummary) && cr.status !== 'resolved' && (
               <div className="cr-draft-actions">
                 <button type="button" className="btn btn-primary btn-md" disabled={cr.status !== 'fixed' || pending} onClick={() => onPublish(cr.reviewId)}>
                   <Icon name="check-circle"/> {fill(t.card.crPanel.publish, { author: cr.author })}
@@ -81,8 +81,8 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, o
 
         {cr.body ? <Markdown text={cr.body} /> : <p className="muted">{t.card.crPanel.noBody}</p>}
 
-        <h4 className="cr-comments-title">{fill(t.card.crPanel.inline, { n: (cr.comments ?? []).length })}</h4>
-        {(cr.comments ?? []).length === 0 && (
+        {cr.source !== 'comments' && <h4 className="cr-comments-title">{fill(t.card.crPanel.inline, { n: (cr.comments ?? []).length })}</h4>}
+        {cr.source !== 'comments' && (cr.comments ?? []).length === 0 && (
           <p className="muted">{t.card.crPanel.noInline}</p>
         )}
         {(cr.comments ?? []).map((c) => (
