@@ -42,6 +42,9 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         <span className={`tcc-cr-status tcc-cr-status-${info.tone}`}>
           {busy && <span className="spinner" />}{info.label}
         </span>
+        {cr.outsider && !active && (
+          <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.outsiderTitle}>{t.card.cr.outsider}</span>
+        )}
         <span className="tcc-cr-count">
           {plural((cr.comments ?? []).length, t.card.cr.comments)}
           {drafts > 0 && <> · {plural(drafts, t.card.cr.drafted)}</>}
@@ -61,7 +64,8 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
             the side panel, and only then do they reach the reviewer. */}
         {/* A manual task starts nothing by itself, so its change request needs
             a hand. Without this the card would sit pending for ever. */}
-        {cr.status === 'pending' ? (
+        {/* «Fix» starts the active request, so only that card may offer it. */}
+        {cr.status === 'pending' ? active && (
           <button type="button" className="btn btn-primary btn-sm" onClick={() => onStart()}
             title={t.card.cr.startTitle}>
             <Icon name="play" /> {t.card.cr.fix}

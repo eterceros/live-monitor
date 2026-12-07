@@ -181,6 +181,8 @@ export default {
     },
     toggleBusy: 'It cannot be changed while this change request is being worked on',
     toggleActive: 'It is the active change request',
+    outsider: 'not on your list',
+    outsiderTitle: 'It will not start on its own: its author has no write access and is not on your list. Activate it to have it done.',
     toggleInactive: 'Make this the active change request',
     openTitle: 'See the review body and its comments',
     comments: { one: '{n} comment', other: '{n} comments' },
