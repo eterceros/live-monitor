@@ -182,6 +182,8 @@ export default {
     },
     toggleBusy: 'Lässt sich nicht ändern, solange an dieser Änderungsanforderung gearbeitet wird',
     toggleActive: 'Das ist die aktive Änderungsanforderung',
+    ask: 'deine Wahl',
+    askTitle: 'Neue Kommentare. Nichts startet, bevor du diese Anfrage aktivierst.',
     outsider: 'nicht auf deiner Liste',
     outsiderTitle: 'Startet nicht von selbst: Der Autor hat keinen Schreibzugriff und steht nicht auf deiner Liste. Zum Bearbeiten aktivieren.',
     toggleInactive: 'Diese zur aktiven Änderungsanforderung machen',

@@ -182,6 +182,8 @@ export default {
     },
     toggleBusy: 'Impossible à changer tant que cette demande de modifications est en cours de traitement',
     toggleActive: 'C’est la demande de modifications active',
+    ask: 'à vous de voir',
+    askTitle: 'Nouveaux commentaires. Rien ne démarre tant que vous n’activez pas cette demande.',
     outsider: 'hors de votre liste',
     outsiderTitle: 'Ne démarre pas seul : son auteur n’a pas d’accès en écriture et n’est pas sur votre liste. Activez-le pour le traiter.',
     toggleInactive: 'Faire de celle-ci la demande de modifications active',

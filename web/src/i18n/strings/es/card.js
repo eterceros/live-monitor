@@ -186,6 +186,8 @@ export default {
     },
     toggleBusy: 'No se puede cambiar mientras se está trabajando este change request',
     toggleActive: 'Es el change request activo',
+    ask: '¿lo atiendo?',
+    askTitle: 'Son comentarios nuevos. Nada arranca hasta que actives esta petición.',
     outsider: 'autor sin permiso',
     outsiderTitle: 'No arranca solo: quien lo pidió no tiene permiso de escritura ni está en tu lista. Actívalo si quieres atenderlo.',
     toggleInactive: 'Hacer de este el change request activo',

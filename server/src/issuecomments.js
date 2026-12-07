@@ -90,7 +90,7 @@ export async function allowedLogins({ authors, login, orgMembers, log }) {
  * @param {{ authors: string[], listComments: () => Promise<object[]>, login: () => Promise<string>,
  *   orgMembers: (org: string) => Promise<string[]>, log: (text: string) => void }} deps
  */
-export async function withIssueComments(issue, { authors, listComments, login, orgMembers, log }) {
+export async function withIssueComments(issue, { authors, listComments, login, orgMembers, log, onRead }) {
   let comments;
   try {
     comments = await listComments();
@@ -98,6 +98,7 @@ export async function withIssueComments(issue, { authors, listComments, login, o
     log(`could not read the issue comments (${e.message}); working from the description only`);
     return issue;
   }
+  onRead?.(comments);
   if (!comments.length) return issue;
   const { trusted, outside } = splitByTrust(comments, await allowedLogins({ authors, login, orgMembers, log }));
   if (outside.length) {

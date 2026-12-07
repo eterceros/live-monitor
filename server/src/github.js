@@ -1,4 +1,5 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { withBoardMark } from './prfeedback.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { run } from './exec.js';
@@ -1059,7 +1060,7 @@ export async function replyToReviewThread(threadId, body, projectId) {
     'api', 'graphql',
     '-f', 'query=mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) { comment { url } } }',
     '-f', `thread=${threadId}`,
-    '-f', `body=${body}`,
+    '-f', `body=${withBoardMark(body)}`,
   ]);
   if (!r.ok) throw new Error(`could not reply to thread ${threadId}: ${r.stderr.trim().split('\n').pop()}`);
   try {
@@ -1078,7 +1079,7 @@ export async function commentOnPr(prNumber, body, projectId) {
   assertPublishable(body, `el comentario en el PR #${prNumber}`);
   const dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-'));
   const file = path.join(dir, 'comment.md');
-  writeFileSync(file, body, 'utf8');
+  writeFileSync(file, withBoardMark(body), 'utf8');
   try {
     const r = await ghFor(projectId, run, ['pr', 'comment', String(prNumber), '-R', repo(projectId), '--body-file', file]);
     if (!r.ok) throw new Error(`gh pr comment failed: ${r.stderr}`);
@@ -1299,6 +1300,36 @@ export async function issueComments(number, projectId) {
     createdAt: c.created_at ?? null,
     updatedAt: c.updated_at ?? null,
   }));
+}
+
+/**
+ * Everything said on a PR outside a changes-requested review: conversation,
+ * comments on lines, and reviews that only comment. Throws when any of it cannot
+ * be read, so a failure is never taken for silence.
+ */
+export async function prFeedback(prNumber, projectId) {
+  requireProject(projectId, 'prFeedback');
+  const list = async (path) => {
+    const r = await ghFor(projectId, ghRun, ['api', `repos/${repo(projectId)}/${path}`, '--paginate', '--slurp']);
+    if (!r.ok) throw new Error(`gh api ${path} failed: ${r.stderr}`);
+    return JSON.parse(r.stdout).flat();
+  };
+  const [conversation, inline, reviews] = await Promise.all([
+    list(`issues/${Number(prNumber)}/comments`),
+    list(`pulls/${Number(prNumber)}/comments`),
+    list(`pulls/${Number(prNumber)}/reviews`),
+  ]);
+  const asked = new Set(reviews.filter((r) => r.state === 'CHANGES_REQUESTED').map((r) => r.id));
+  const item = (kind, c, created = c.created_at) => ({
+    kind, id: c.id, body: c.body ?? '', url: c.html_url, author: c.user?.login ?? null, bot: c.user?.type === 'Bot',
+    createdAt: created ?? null, updatedAt: c.updated_at ?? created ?? null,
+    ...(c.path ? { path: c.path, line: c.line ?? c.original_line ?? null } : {}),
+  });
+  return [
+    ...conversation.map((c) => item('pr', c)),
+    ...inline.filter((c) => !asked.has(c.pull_request_review_id)).map((c) => item('line', c)),
+    ...reviews.filter((r) => r.state === 'COMMENTED').map((r) => item('review', r, r.submitted_at)),
+  ];
 }
 
 /** `admin`, `write`, `read` or `none`: what a login may do on the project's repository. */
