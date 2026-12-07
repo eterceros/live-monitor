@@ -307,6 +307,9 @@ test('the hourly timer runs `before` (the cooling in flight), the flush, the sna
         },
       });
       assert.ok(timer);
+      // The board's timer is unref'd. Here nothing else holds the loop, so without
+      // this the process ends before the first tick and the rest is cancelled.
+      timer.ref();
     });
   } finally {
     clearInterval(timer);
