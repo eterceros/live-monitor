@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import './isolate.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -151,4 +152,32 @@ test('un worktree fuera de la carpeta de worktrees no se mueve a la papelera', {
   await removeWorktree(w.machine, elsewhere);
   assert.equal(existsSync(elsewhere), false);
   assert.equal(existsSync(path.join(w.wtRoot, TRASH_DIR)), false, 'no se creó papelera: tomó el camino de siempre');
+});
+
+test('removeWorktree en Windows: un proceso olvidado dentro del worktree se termina y el borrado sigue', { skip: !WIN && 'solo Windows bloquea la carpeta' }, async (t) => {
+  const w = world();
+  const wt = w.add('feat-7');
+  const inside = path.join(wt, 'node_modules', 'cpu-features');
+  write(path.join(inside, 'f.js'));
+  const child = spawn(process.execPath, ['-e', "process.stdout.write('up'); setInterval(() => {}, 1000)"], { cwd: inside, stdio: ['ignore', 'pipe', 'ignore'] });
+  const gone = new Promise((r) => child.on('exit', r));
+  t.after(() => { child.kill(); });
+  await new Promise((r) => child.stdout.once('data', r));
+  const lines = [];
+  await removeWorktree(w.machine, wt, { onLine: (l) => lines.push(l) });
+  await gone;
+  assert.equal(existsSync(wt), false);
+  assert.ok(lines.some((l) => l.startsWith(`ending pid ${child.pid},`)), lines.join('\n'));
+  await reapTrash(w.wtRoot);
+});
+
+test('removeWorktree en Windows: si el proceso no muere, falla enseguida y lo nombra', { skip: !WIN && 'solo Windows usa la papelera' }, async (t) => {
+  const saved = { ...trashHooks };
+  t.after(() => restore(saved));
+  const w = world();
+  const wt = w.add('feat-8');
+  trashHooks.rename = async () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); };
+  trashHooks.endHolders = async () => [{ pid: 4242, what: 'node rebuild' }];
+  await assert.rejects(() => removeWorktree(w.machine, wt), /pid 4242 \(node rebuild\)/);
+  assert.ok(existsSync(wt));
 });

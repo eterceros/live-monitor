@@ -1,7 +1,7 @@
 import { machineFor, requireProject } from './machine.js';
 import { shared } from './inflight.js';
 import { assertPushIdentity } from './gh-account.js';
-import { canTrash, moveToTrash, reapTrash, clearHeavyDirs } from './trash.js';
+import { canTrash, moveToTrash, reapTrash, clearHeavyDirs, trashHooks } from './trash.js';
 
 /**
  * Git on a task's worktree. Every function takes the `Machine` the worktree
@@ -784,15 +784,24 @@ export async function removeWorktree(machine, wtPath, { onLine } = {}) {
     if (canTrash(machine)) {
       // Windows: rename it away (instant) and let the reaper delete it with
       // `rmdir /s /q`, out of the way (`trash.js`). Git forgets it on the prune.
-      const trashed = machine.worktreeRoot && machine.samePath(machine.path.dirname(wtPath), machine.worktreeRoot)
-        ? await moveToTrash(machine.worktreeRoot, wtPath) : null;
+      const movable = machine.worktreeRoot && machine.samePath(machine.path.dirname(wtPath), machine.worktreeRoot);
+      let trashed = movable ? await moveToTrash(machine.worktreeRoot, wtPath) : null;
+      if (!trashed) {
+        // Usually a process left inside, such as a hung install: end it and try
+        // again. One that will not die would only make the slow path fail later.
+        const left = await trashHooks.endHolders(wtPath, { onLine });
+        if (left.length) {
+          throw new Error(`${wtPath} is in use by a process that could not be ended: ${left.map((h) => `pid ${h.pid} (${h.what})`).join('; ')}`);
+        }
+        if (movable) trashed = await moveToTrash(machine.worktreeRoot, wtPath);
+      }
       if (trashed) {
         await machine.exec('git', ['worktree', 'prune'], { cwd: repo });
         onLine?.(`moved ${wtPath} to ${trashed}; deleting it in the background`);
         void reapTrash(machine.worktreeRoot);
         return;
       }
-      // Refused (a process holds it) or not under the worktree root: the heavy
+      // Still refused (a file is held) or not under the worktree root: the heavy
       // folders go with rmdir, which is faster than git, and git does the rest.
       await clearHeavyDirs(wtPath, { onLine });
     }
