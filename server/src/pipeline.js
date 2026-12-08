@@ -7285,7 +7285,10 @@ function parkTaskPending(task, { id, kind, source, phase, questions = null, prev
   const timer = timeoutMs ? setTimeout(() => expireTaskPending(task, `nobody answered in ${Math.round(timeoutMs / 60000)} minutes`, 'timeout'), timeoutMs) : null;
   timer?.unref?.();
   // Waiting for a person is not work: timed, so the statistics leave it out.
-  const waited = beginSpan(task, { kind: 'wait', name: 'person', within: openPhaseOf(task) });
+  // While other plan pieces keep working, the phase is not paused.
+  const pieces = (task.workPlan?.tasks ?? []).filter((p) => ['running', 'checking'].includes(p.status)).length;
+  const alone = pieces <= (source === 'claude' ? 1 : 0);
+  const waited = beginSpan(task, { kind: 'wait', name: 'person', within: alone ? openPhaseOf(task) : null });
   const answer = (value) => { endSpan(task, waited); resolve(value); };
   taskPending.set(ownerKeyOf(task), { resolve: answer, waited, timer, kind, source, decode, none });
   store.addLog(task, phase, kind === 'plan' ? '📝 plan ready: waiting for your approval' : `❓ the session asks: waiting for your answer${timeoutMs ? ` (${Math.round(timeoutMs / 60000)} min)` : ''}`);
