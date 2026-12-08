@@ -59,6 +59,7 @@ export default {
     label: 'Más acciones',
     pending: 'Más acciones (reinicio pendiente)',
     importProject: 'Importar proyecto',
+    leftovers: 'Sobras sin dueño',
     checkUpdates: 'Buscar actualizaciones',
   },
   ui: {

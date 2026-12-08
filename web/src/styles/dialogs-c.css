@@ -82,3 +82,19 @@
 @media (prefers-reduced-motion: reduce) {
   .plan-review .status-running .plan-glyph, .plan-review .status-checking .plan-glyph { animation: none; }
 }
+
+/* --- Leftovers --------------------------------------------------------- */
+.lo-note { margin: 0 0 12px; color: var(--muted); font-size: var(--fs-sm); }
+.lo-error { margin: 0 0 8px; color: var(--red); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.lo-group { margin: 14px 0 4px; font-size: var(--fs-ui); color: var(--text-2); }
+.lo-list { list-style: none; margin: 0; padding: 0; }
+.lo-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.lo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lo-name { font-weight: 600; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.lo-meta { color: var(--muted); font-size: var(--fs-xs); }
+.lo-path { overflow-wrap: anywhere; }
+.lo-flags { display: flex; flex-wrap: wrap; gap: 4px; }
+.lo-flag { font-size: var(--fs-xs); padding: 0 6px; border-radius: var(--r-sm); background: var(--surface-3); }
+.lo-flag-warn { color: var(--amber); }
+.lo-flag-danger { background: var(--tint-danger); color: var(--red); }
+.lo-understood { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); cursor: pointer; }

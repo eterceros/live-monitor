@@ -1,3 +1,4 @@
+import { startCleanupSweep } from './cleanup.js';
 import { EventEmitter } from 'node:events';
 import { config, configEvents } from './config.js';
 import { settings } from './settings.js';
@@ -872,6 +873,7 @@ export async function gitRefreshTick(refresh = refreshGitNow, viewed = viewedPro
 }
 
 export function startPolling() {
+  startCleanupSweep();
   let timer = null;
   let period = null;
   const arm = () => {

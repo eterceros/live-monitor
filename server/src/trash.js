@@ -3,6 +3,7 @@ import os from 'node:os';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { endHolders } from './holders.js';
 
 /**
  * Deleting a worktree on Windows, without making anyone wait for it.
@@ -28,6 +29,7 @@ export const TRASH_DIR = '.trash';
 export const trashHooks = {
   rename: (from, to) => fsp.rename(from, to),
   deleteTree: (dir) => deleteTree(dir),
+  endHolders: (dir, opts) => endHolders(dir, opts),
 };
 
 /** Folders that hold most of a worktree's weight and nothing anyone wants kept. */

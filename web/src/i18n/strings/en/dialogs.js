@@ -2,6 +2,42 @@
 // models window, the reviewer picker and the PR title window. Keep the same
 // keys and `{holes}` in es, en, fr and de.
 export default {
+  leftovers: {
+    title: 'Leftovers',
+    note: 'Resources no live task is using. Nothing is deleted on its own: each row is confirmed separately.',
+    loading: 'Taking inventory…',
+    empty: 'There are no leftovers.',
+    reload: 'Look again',
+    close: 'Close',
+    delete: 'Delete',
+    end: 'End',
+    confirmDelete: 'Delete this resource?',
+    confirmEnd: 'End this process?',
+    understood: 'I understand that data may be lost',
+    measuring: 'measuring…',
+    locked: 'locked: cannot be deleted',
+    missing: 'the folder no longer exists',
+    ofTask: 'finished task {project} #{issue}',
+    ofProject: 'project {project}',
+    unattributed: 'unattributed',
+    scanFailed: 'Could not check {machine}: {message}',
+    groups: {
+      finished: 'Finished tasks that keep a worktree',
+      worktree: 'Worktrees nobody owns',
+      process: 'Orphan processes',
+      container: 'Stopped containers',
+      volume: 'Unused volumes',
+      image: 'Unused images',
+    },
+    risks: {
+      dirty: 'has uncommitted changes',
+      unreachable_commits: 'has commits that are on no branch',
+      nested_worktrees: 'contains other worktrees',
+      processes: 'processes are running inside and will be ended',
+      volume_data: 'the volume data cannot be recovered',
+      unattributed: 'nothing says whose it is',
+    },
+  },
   closeIssue: {
     title: 'Close #{issue} without a PR',
     caption: 'Nothing is published until you press the button. The issue can be reopened.',

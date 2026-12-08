@@ -360,6 +360,10 @@ export class RunnerMachine {
         const secret = /API_KEY|AUTH_TOKEN/.test(k) && !(toProxy && k === 'ANTHROPIC_API_KEY');
         if (/^(CLAUDE|ANTHROPIC)_/.test(k) && !secret && v !== undefined) env[k] = v;
       }
+      // The task's own temp folder and docker label, only when they are that.
+      if (/^\/tmp\/lm-[0-9a-f]+$/.test(options.env?.TMPDIR ?? '')) {
+        for (const k of ['TMPDIR', 'TMP', 'TEMP', 'BOARD_TASK_LABEL']) env[k] = options.env[k];
+      }
       return new RemoteProcess(this.ws('/claude', { start: { args: options.args, cwd: options.cwd, env } }), options.signal);
     };
   }
@@ -443,6 +447,18 @@ class RemoteDaemons {
 
   async find(prefix, binNames = []) { return (await this.m._json('/daemon/find', { prefix, binNames })).value; }
   async kill(pid) { await this.m._json('/daemon/kill', { pid }); }
+
+  /** The processes still inside `dir` after ending them there. A runner not yet updated has no such route. */
+  async endInside(dir, { onLine } = {}) {
+    try {
+      const { lines = [], left = [] } = await this.m._json('/daemon/end-inside', { dir });
+      for (const line of lines) onLine?.(line);
+      return left;
+    } catch (e) {
+      onLine?.(`could not end the processes inside the worktree: ${e.message}`);
+      return [];
+    }
+  }
 }
 
 /**

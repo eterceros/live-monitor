@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { sessionOptions, dispatch, stamped, resultAnswers, statsOf } from './claude.js';
+import { captureTree, endCaptured } from './holders.js';
 import { clampEffort, thinkingModesFor, effortOptionsFor } from './effort.js';
 
 /**
@@ -34,6 +35,24 @@ import { clampEffort, thinkingModesFor, effortOptionsFor } from './effort.js';
  */
 
 export const DEFAULT_IDLE_MS = 15 * 60_000;
+
+/** Seams: a test with a made-up pid must never end a real process. */
+export const sessionHooks = { captureTree, endCaptured, graceMs: 1_000 };
+
+const ending = new Set();   // process trees of closed sessions still on their way out
+
+/**
+ * Closes a local session without orphaning what it started: the tree is read
+ * while the CLI is alive, the CLI is let go, and what is still there is ended.
+ */
+async function endTree(pid, shut) {
+  let tree = [];
+  try { tree = await sessionHooks.captureTree(pid); } catch (e) { console.warn(`[session] reading the process tree of ${pid}: ${e.message}`); }
+  shut();
+  if (!tree.length) return;
+  await new Promise((r) => setTimeout(r, sessionHooks.graceMs));
+  try { await sessionHooks.endCaptured(tree); } catch (e) { console.warn(`[session] ending the processes of ${pid}: ${e.message}`); }
+}
 
 /** A push queue the SDK can pull from. Ending it is how the process is told to exit. */
 function inputQueue() {
@@ -74,6 +93,8 @@ export class ChatSession {
   #runningEffort = null;    // the effort level the live process is running with (null: none sent)
   #runningThinking = null;  // the thinking the live process was OPENED with (null: none sent)
   #reopenPending = false;   // close the process once nothing of ours is in flight
+  #pid = null;              // the local CLI's pid; a runner looks after its own
+  #closed = new WeakSet();  // queries closed by us, whose late frames are nobody's
 
   /**
    * `resume` is where the conversation left off, `forkSession` makes the first
@@ -105,6 +126,9 @@ export class ChatSession {
     this.#queryFn = queryFn;
     this.mcpServers = mcpServers;
   }
+
+  /** Resolves once every closed session's processes are gone. */
+  static settled() { return Promise.all(ending); }
 
   /** True while a process is up. */
   get alive() { return this.#alive; }
@@ -268,8 +292,20 @@ export class ChatSession {
     this.#reopenPending = false;
     if (!this.#alive) return;
     this.#alive = false;
-    this.#input?.end();
-    try { this.#query?.close?.(); } catch { /* already gone */ }
+    const input = this.#input;
+    const q = this.#query;
+    const pid = this.#pid;
+    this.#pid = null;
+    if (q) this.#closed.add(q);
+    const shut = () => {
+      input?.end();
+      try { q?.close?.(); } catch { /* already gone */ }
+    };
+    if (pid) {
+      const done = endTree(pid, shut);
+      ending.add(done);
+      done.finally(() => ending.delete(done));
+    } else shut();
     // A turn in flight cannot finish any more; say so instead of hanging it.
     this.#settle('la sesión se cerró con el turno a medias');
     this.#selfTurn = false;
@@ -305,6 +341,9 @@ export class ChatSession {
     this.#forkPending = false;
     this.#runningEffort = options.effort ?? null;
     this.#runningThinking = options.thinking ?? null;
+    this.#pid = null;
+    // Not in `sdk.d.ts` (see `runClaude`); only a CLI spawned here reports it.
+    options.onProcessSpawned = (pid) => { this.#pid = pid; };
     this.#query = this.#queryFn({ prompt: this.#input, options });
     this.#alive = true;
     this.#pump(this.#query);
@@ -317,6 +356,7 @@ export class ChatSession {
     const idle = { onEvent: (ev) => this.onEvent?.(ev), machine: this.machine?.name ?? 'local', toolCounts: Object.create(null), requestedModel: this.model };
     try {
       for await (const message of q) {
+        if (this.#closed.has(q)) continue;
         const turn = this.#turn;
         if (turn && stamped(message, turn.uuid)) turn.active = true;
         const mine = message.type === 'result'
@@ -344,9 +384,12 @@ export class ChatSession {
         this.#reopenIfQuiet();
       }
     } catch (e) {
-      this.#settle(e.message);
+      if (!this.#closed.has(q)) this.#settle(e.message);
     } finally {
+      // `close` already said goodbye, and a newer process may own the turn now.
+      if (this.#closed.has(q)) return;
       if (this.#query === q) {
+        this.#pid = null;
         this.#alive = false;
         this.#query = null;
         this.#selfTurn = false;

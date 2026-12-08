@@ -2,6 +2,8 @@ import { store } from './store.js';
 import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';
 import { serviceEnv } from './stack-env.js';
+import { taskEnv, isTaskWorktree } from './taskenv.js';
+import { recordComposeProjects } from './taskdocker.js';
 import { configSectionFor } from './projects.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
@@ -298,11 +300,13 @@ export function startStack(issue) {
       await freeWorktree(task, machine, log, stack);
       // Where install, build and services run: the worktree, or a folder in it.
       const stackCwd = stack.cwd ? underWorktree(machine, task.worktreePath, stack.cwd) : task.worktreePath;
+      const owned = await ownEnv(task, machine);
       await installDependencies(task, machine, log, stack, stackCwd);
       if (buildCommand) {
         log(`building (${profile}) on ${machine.name}: ${buildCommand}`);
         const build = await machine.shell(buildCommand, {
           cwd: stackCwd,
+          env: owned,
           timeoutMs: (stack.buildTimeoutMinutes ?? 90) * 60 * 1000,
           onLine: (l) => log(l),
         });
@@ -340,10 +344,12 @@ export function startStack(issue) {
       task.stack.status = 'running';
       store.touch(task);
       log('stack ready ✅');
+      void recordComposeProjects(task, machine);
     } catch (e) {
       // Whatever this start already launched may own things outside its tree:
       // run the saved stop commands (never throwing) before the kill. A failed
       // cleanup keeps its records for the next Stop or Start.
+      if (task.stack) await recordComposeProjects(task, machine);
       if (!cleanupFailed && task.stack) await runPendingStops(task, log).catch(() => {});
       await stopProcesses(key);
       task.stack = { ...(task.stack ?? {}), status: 'error', error: e.message };
@@ -383,6 +389,14 @@ async function seedHtsDatabase(task, machine, log, stack) {
   return { hts: { HTS_DATABASE_URL: `./${rel}` } };
 }
 
+/** The task's temp folder (made here) and docker label; nothing outside a task worktree. */
+async function ownEnv(task, machine) {
+  if (!isTaskWorktree(machine, task.worktreePath)) return undefined;
+  const env = taskEnv(machine, task.worktreePath);
+  await machine.fs.mkdir(env.TMPDIR);
+  return env;
+}
+
 /**
  * Runs `installCommand` once per worktree. The marker lives in the worktree's
  * git dir (invisible to git, to `wipCommit` and to machine moves) and stores a
@@ -413,6 +427,7 @@ async function installDependencies(task, machine, log, stack, stackCwd) {
   log(`installing dependencies on ${machine.name}: ${stack.installCommand}`);
   const install = await machine.shell(stack.installCommand, {
     cwd: stackCwd,
+    env: await ownEnv(task, machine),
     timeoutMs: (stack.installTimeoutMinutes ?? 10) * 60 * 1000,
     onLine: (l) => log(l),
   });
@@ -421,7 +436,8 @@ async function installDependencies(task, machine, log, stack, stackCwd) {
 }
 
 async function launch(task, machine, name, spec, port, log, extra, stack, stackCwd = task.worktreePath) {
-  const env = serviceEnv(name, spec, port, extra);
+  // The project's own settings win over the task's.
+  const env = { ...await ownEnv(task, machine), ...serviceEnv(name, spec, port, extra) };
   const tag = (spec.label ?? name).toLowerCase();
   const cwd = spec.cwd ? underWorktree(machine, stackCwd, spec.cwd) : stackCwd;
   let bin;
@@ -580,6 +596,7 @@ export async function refreshStackHealth(task) {
  * `hfs-wt/<task>` can only be this board's doing.
  */
 async function freeWorktree(task, machine, log, stack) {
+  if (!task.worktreePath) return 0;
   const names = Object.values(stack?.services ?? {}).map((s) => String(s.binName ?? '').replace(/\.exe$/i, '')).filter(Boolean);
   if (!names.length) return 0;
   let found;
@@ -701,6 +718,8 @@ export async function stopStack(issue) {
     task.stack.error = null;
     store.touch(task);
     log('stopping the servers');
+    // While the containers still say which folder started them.
+    if (pendingStops(task.stack).length) await recordComposeProjects(task, machine);
     // A server may own things outside its own process tree (containers), and a
     // kill gives it no chance to clean them: each service's saved stop command
     // runs first, and also after a restart, when `children` is empty.
@@ -715,6 +734,7 @@ export async function stopStack(issue) {
       const error = `could not stop everything: ${failures.join('; ')}. Press «Stop stack» to try again.`;
       task.stack.status = 'error';
       task.stack.error = error;
+      task.stack.stopFailed = true;
       log(`⚠️ ${error}`);
       store.touch(task);
       throw new Error(error);

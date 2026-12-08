@@ -56,6 +56,7 @@ export default {
     label: 'Plus d’actions',
     pending: 'Plus d’actions (redémarrage en attente)',
     importProject: 'Importer un projet',
+    leftovers: 'Restes sans propriétaire',
     checkUpdates: 'Rechercher des mises à jour',
   },
   ui: {

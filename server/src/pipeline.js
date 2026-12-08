@@ -7977,7 +7977,7 @@ export function releasePrincipalForNudge(task, { startingTurns = starting, live 
 export async function closeTaskSessions(task) {
   let any = false;
   for (const chat of chatsOf(task)) any = closeLiveSession(ownerKeyOf(task), chat.id) || any;
-  if (any) await new Promise((r) => setTimeout(r, 1000));
+  if (any) await Promise.all([new Promise((r) => setTimeout(r, 1000)), ChatSession.settled()]);
 }
 
 // The board is stopped with Ctrl+C; the processes it spawned should not outlive it.

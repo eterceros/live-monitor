@@ -56,6 +56,7 @@ export default {
     label: 'More actions',
     pending: 'More actions (restart pending)',
     importProject: 'Import project',
+    leftovers: 'Leftovers',
     checkUpdates: 'Check for updates',
   },
   ui: {

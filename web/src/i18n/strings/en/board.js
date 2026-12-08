@@ -169,6 +169,8 @@ export default {
     planProgress: 'plan: {done} of {total} tasks',
     conflictMain: 'conflict with main',
     behind: { one: '{n} commit behind', other: '{n} commits behind' },
+    deleteFailed: 'Could not delete the worktree on {machine}:',
+    cleanupPending: 'Cleanup pending, will retry:',
     failedIn: 'Failed at {phase}:',
     emptyRepo: 'The repository is empty: it has no commits, and without a base branch worktrees cannot be created or PRs opened.',
     remoteHeads: 'Remote branches: {heads}.',

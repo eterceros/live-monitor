@@ -2,6 +2,42 @@
 // models window, the reviewer picker and the PR title window. Keep the same
 // keys and `{holes}` in es, en, fr and de.
 export default {
+  leftovers: {
+    title: 'Restes sans propriétaire',
+    note: 'Ressources qu’aucune tâche active n’utilise. Rien n’est supprimé tout seul : chaque ligne se confirme séparément.',
+    loading: 'Inventaire en cours…',
+    empty: 'Il n’y a aucun reste.',
+    reload: 'Vérifier à nouveau',
+    close: 'Fermer',
+    delete: 'Supprimer',
+    end: 'Arrêter',
+    confirmDelete: 'Supprimer cette ressource ?',
+    confirmEnd: 'Arrêter ce processus ?',
+    understood: 'Je comprends que des données peuvent être perdues',
+    measuring: 'mesure en cours…',
+    locked: 'verrouillé : suppression impossible',
+    missing: 'le dossier n’existe plus',
+    ofTask: 'tâche terminée {project} #{issue}',
+    ofProject: 'projet {project}',
+    unattributed: 'non attribué',
+    scanFailed: 'Impossible de vérifier {machine} : {message}',
+    groups: {
+      finished: 'Tâches terminées qui gardent un worktree',
+      worktree: 'Worktrees sans propriétaire',
+      process: 'Processus orphelins',
+      container: 'Conteneurs arrêtés',
+      volume: 'Volumes inutilisés',
+      image: 'Images inutilisées',
+    },
+    risks: {
+      dirty: 'a des modifications non validées',
+      unreachable_commits: 'a des commits qui ne sont sur aucune branche',
+      nested_worktrees: 'contient d’autres worktrees',
+      processes: 'des processus tournent dedans et seront arrêtés',
+      volume_data: 'les données du volume sont irrécupérables',
+      unattributed: 'rien n’indique à qui cela appartient',
+    },
+  },
   closeIssue: {
     title: 'Fermer #{issue} sans PR',
     caption: 'Rien n’est publié tant que tu n’appuies pas. L’issue peut être rouverte.',

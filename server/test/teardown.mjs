@@ -15,6 +15,8 @@
 // after every `after` hook) and early enough to always run. This file must only
 // import `node:*`: `data-dir.test.mjs` reads any relative import that reaches the
 // board's writers as a reason to demand an isolated data dir above it.
+// First, so every temp folder below lands inside the run's own.
+import './tmp-guard.mjs';
 import { rmSync, mkdtempSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';

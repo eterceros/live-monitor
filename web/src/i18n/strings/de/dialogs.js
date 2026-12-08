@@ -2,6 +2,42 @@
 // models window, the reviewer picker and the PR title window. Keep the same
 // keys and `{holes}` in es, en, fr and de.
 export default {
+  leftovers: {
+    title: 'Verwaiste Reste',
+    note: 'Ressourcen, die keine aktive Aufgabe nutzt. Nichts wird von selbst gelöscht: Jede Zeile wird einzeln bestätigt.',
+    loading: 'Bestand wird aufgenommen…',
+    empty: 'Es gibt keine Reste.',
+    reload: 'Erneut prüfen',
+    close: 'Schließen',
+    delete: 'Löschen',
+    end: 'Beenden',
+    confirmDelete: 'Diese Ressource löschen?',
+    confirmEnd: 'Diesen Prozess beenden?',
+    understood: 'Mir ist klar, dass Daten verloren gehen können',
+    measuring: 'wird gemessen…',
+    locked: 'gesperrt: kann nicht gelöscht werden',
+    missing: 'der Ordner existiert nicht mehr',
+    ofTask: 'erledigte Aufgabe {project} #{issue}',
+    ofProject: 'Projekt {project}',
+    unattributed: 'nicht zugeordnet',
+    scanFailed: '{machine} konnte nicht geprüft werden: {message}',
+    groups: {
+      finished: 'Erledigte Aufgaben mit Worktree',
+      worktree: 'Worktrees ohne Besitzer',
+      process: 'Verwaiste Prozesse',
+      container: 'Gestoppte Container',
+      volume: 'Ungenutzte Volumes',
+      image: 'Ungenutzte Images',
+    },
+    risks: {
+      dirty: 'hat nicht committete Änderungen',
+      unreachable_commits: 'hat Commits, die auf keinem Branch liegen',
+      nested_worktrees: 'enthält andere Worktrees',
+      processes: 'darin laufen Prozesse, die beendet werden',
+      volume_data: 'die Volume-Daten sind unwiederbringlich',
+      unattributed: 'niemand weiß, wem es gehört',
+    },
+  },
   closeIssue: {
     title: '#{issue} ohne PR schließen',
     caption: 'Nichts wird veröffentlicht, bis du klickst. Das Issue kann wieder geöffnet werden.',

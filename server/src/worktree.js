@@ -1,7 +1,7 @@
 import { machineFor, requireProject } from './machine.js';
 import { shared } from './inflight.js';
 import { assertPushIdentity } from './gh-account.js';
-import { canTrash, moveToTrash, reapTrash, clearHeavyDirs } from './trash.js';
+import { canTrash, moveToTrash, reapTrash, clearHeavyDirs, trashHooks } from './trash.js';
 
 /**
  * Git on a task's worktree. Every function takes the `Machine` the worktree
@@ -758,6 +758,24 @@ export async function pendingWork(machine, wtPath, branch, { base = DEFAULT_BASE
 }
 
 /**
+ * Ends what runs inside the worktree, on the machine it is on, and refuses the
+ * deletion while something is left: a survivor, or the person's own terminal.
+ */
+async function endProcessesInside(machine, wtPath, onLine) {
+  const left = machine.kind === 'runner'
+    ? await machine.daemon?.endInside?.(wtPath, { onLine }) ?? []
+    : await trashHooks.endHolders(wtPath, { onLine });
+  if (!left.length) return;
+  const named = (list) => list.map((h) => `pid ${h.pid} (${h.what})`).join('; ');
+  const stuck = left.filter((h) => !h.spared);
+  const yours = left.filter((h) => h.spared);
+  throw new Error([
+    stuck.length && `${wtPath} is in use by a process that could not be ended: ${named(stuck)}`,
+    yours.length && `${wtPath} is in use by your own terminal or editor, close it and delete again: ${named(yours)}`,
+  ].filter(Boolean).join('. '));
+}
+
+/**
  * Removes the linked worktree from disk (freeing its node_modules/build output)
  * and prunes the registration. The branch is kept — only the working copy goes.
  * --force because a built tree is never clean enough for plain `remove`.
@@ -780,19 +798,28 @@ export async function removeWorktree(machine, wtPath, { onLine } = {}) {
     return;
   }
 
-  if (await isProjectWorktree(machine, wtPath)) {
+  const ours = await isProjectWorktree(machine, wtPath);
+  // A working copy of some other repository. Not ours to delete.
+  if (!ours && await commonGitDir(machine, wtPath)) {
+    throw new Error(`${wtPath} belongs to another repository: delete it by hand if you really want to`);
+  }
+  if (machine.samePath(wtPath, repo)) throw new Error(`${wtPath} is the main checkout, not a worktree`);
+  // Nothing started for this worktree outlives it, such as a hung install.
+  await endProcessesInside(machine, wtPath, onLine);
+
+  if (ours) {
     if (canTrash(machine)) {
       // Windows: rename it away (instant) and let the reaper delete it with
       // `rmdir /s /q`, out of the way (`trash.js`). Git forgets it on the prune.
-      const trashed = machine.worktreeRoot && machine.samePath(machine.path.dirname(wtPath), machine.worktreeRoot)
-        ? await moveToTrash(machine.worktreeRoot, wtPath) : null;
+      const movable = machine.worktreeRoot && machine.samePath(machine.path.dirname(wtPath), machine.worktreeRoot);
+      const trashed = movable ? await moveToTrash(machine.worktreeRoot, wtPath) : null;
       if (trashed) {
         await machine.exec('git', ['worktree', 'prune'], { cwd: repo });
         onLine?.(`moved ${wtPath} to ${trashed}; deleting it in the background`);
         void reapTrash(machine.worktreeRoot);
         return;
       }
-      // Refused (a process holds it) or not under the worktree root: the heavy
+      // Still refused (a file is held) or not under the worktree root: the heavy
       // folders go with rmdir, which is faster than git, and git does the rest.
       await clearHeavyDirs(wtPath, { onLine });
     }
@@ -803,9 +830,6 @@ export async function removeWorktree(machine, wtPath, { onLine } = {}) {
     if (!r.ok && await isProjectWorktree(machine, wtPath)) {
       throw new Error(`git worktree remove failed: ${r.stderr}`);
     }
-  } else if (await commonGitDir(machine, wtPath)) {
-    // A working copy of some other repository. Not ours to delete.
-    throw new Error(`${wtPath} belongs to another repository: delete it by hand if you really want to`);
   }
 
   await machine.exec('git', ['worktree', 'prune'], { cwd: repo });

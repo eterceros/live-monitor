@@ -11,7 +11,7 @@
     "dev:server": "node server/src/index.js",
     "dev:web": "npm run dev --prefix web",
     "build": "npm run build --prefix web",
-    "test": "node --test server/test/*.test.mjs",
+    "test": "node --import ./server/test/tmp-guard.mjs --test server/test/*.test.mjs",
     "decisions:build": "node tools/decisions/extract.mjs",
     "decisions:check": "node tools/decisions/extract.mjs --check",
     "docs:stale": "node tools/docs/stale.mjs",

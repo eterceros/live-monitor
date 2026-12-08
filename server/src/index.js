@@ -55,6 +55,7 @@ import { chatsOf, chatById, isChatBusy, chatRunning } from './chats.js';
 import { planProgress } from './planexec.js';
 import { etaHistory, etaOf } from './eta.js';
 import { filesRouter } from './files.js';
+import { leftoversRouter } from './leftovers.js';
 import { browseRouter } from './browse.js';
 import { sendEvidence } from './qa.js';
 import {
@@ -144,6 +145,8 @@ app.use(express.json({ limit: '30mb' }));
 // state-changing call is refused with 409; the upgrade's own routes follow.
 app.use(upgradeGuard);
 app.use(upgradeRouter());
+// What no live task owns, listed and deleted one by one (`leftovers.js`).
+app.use(leftoversRouter());
 app.use(restartRouter());
 // The Claude login of each machine: the state (never a token) and the renewal
 // job. The job's routes are POSTs, so `upgradeGuard` above already refuses them

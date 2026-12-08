@@ -2,6 +2,42 @@
 // models window, the reviewer picker and the PR title window. Keep the same
 // keys and `{holes}` in es, en, fr and de.
 export default {
+  leftovers: {
+    title: 'Sobras sin dueño',
+    note: 'Recursos que ninguna tarea viva usa. Nada se borra solo: cada fila se confirma por separado.',
+    loading: 'Haciendo inventario…',
+    empty: 'No hay sobras.',
+    reload: 'Volver a mirar',
+    close: 'Cerrar',
+    delete: 'Borrar',
+    end: 'Terminar',
+    confirmDelete: '¿Borrar este recurso?',
+    confirmEnd: '¿Terminar este proceso?',
+    understood: 'Entiendo que puedo perder datos',
+    measuring: 'midiendo…',
+    locked: 'bloqueado: no se puede borrar',
+    missing: 'la carpeta ya no existe',
+    ofTask: 'tarea terminada {project} #{issue}',
+    ofProject: 'proyecto {project}',
+    unattributed: 'sin atribuir',
+    scanFailed: 'No se pudo revisar {machine}: {message}',
+    groups: {
+      finished: 'Tareas terminadas con worktree',
+      worktree: 'Worktrees sin dueño',
+      process: 'Procesos huérfanos',
+      container: 'Contenedores parados',
+      volume: 'Volúmenes sin uso',
+      image: 'Imágenes sin uso',
+    },
+    risks: {
+      dirty: 'tiene cambios sin confirmar',
+      unreachable_commits: 'tiene commits que no están en ninguna rama',
+      nested_worktrees: 'contiene otros worktrees',
+      processes: 'hay procesos dentro, que se terminarán',
+      volume_data: 'los datos del volumen no se recuperan',
+      unattributed: 'no se sabe de quién es',
+    },
+  },
   closeIssue: {
     title: 'Cerrar #{issue} sin PR',
     caption: 'Nada se publica hasta que pulses. El issue se puede reabrir.',
