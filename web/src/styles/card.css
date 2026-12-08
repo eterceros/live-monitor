@@ -38,7 +38,7 @@
 .tc-phases i.is-done, .tc-phases i.is-now { background: var(--mc, var(--muted)); }
 .tc-phases i.is-now { animation: tc-phase-now 1.6s ease-in-out infinite; }
 @keyframes tc-phase-now { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .tc-phases i.is-now { animation: none; opacity: .65; } }
+@media (prefers-reduced-motion: reduce) { .tc-phases i.is-now { animation: none; -webkit-mask: repeating-linear-gradient(90deg, black 0 4px, transparent 4px 7px); mask: repeating-linear-gradient(90deg, black 0 4px, transparent 4px 7px); } }
 .tc-eta { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tc-eta .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .tc-machine-chip {

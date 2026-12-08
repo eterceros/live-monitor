@@ -36,7 +36,7 @@ test('past the usual it says so and looks at the tasks that also ran long', () =
   const eta = etaOf(running('fixing', 30), [past(8), past(35), past(40), past(50)], { now });
   assert.equal(eta.over, true);
   assert.equal(left(eta), 10);
-  assert.equal(left(etaOf(running('fixing', 40), [], { now })), 20);
+  assert.equal(left(etaOf(running('fixing', 40), [], { now })), 6);
 });
 
 test('in the PR phase only the PR is left; waiting for a person has no figure', () => {
@@ -50,4 +50,17 @@ test('in the PR phase only the PR is left; waiting for a person has no figure', 
 test('only finished first-time tasks that reached the PR are history', () => {
   const t = (extra) => ({ state: 'done', timings: [{ kind: 'phase', name: 'pr', startedAt: ago(5), endedAt: ago(2), ms: 3 * MIN, meta: {} }], ...extra });
   assert.equal(etaHistory([t(), t({ metricsCycle: 2 }), t({ state: 'fixing' })]).length, 1);
+});
+
+test('a change request counts only its own work and has no PR phase', () => {
+  const task = running('triage', 1, { changeRequests: [{ status: 'triaging' }] });
+  task.timings.unshift({ kind: 'phase', name: 'fixing', startedAt: ago(60), endedAt: ago(38), ms: 22 * MIN, meta: {} });
+  const eta = etaOf(task, [], { qa: true, now });
+  assert.deepEqual(eta.phases, ['triage', 'fixing', 'testing']);
+  assert.equal(eta.over, false);
+  assert.equal(left(eta), 8);
+});
+
+test('browser QA adds its own time', () => {
+  assert.equal(left(etaOf(running('browser_qa', 10), [], { qa: true, now })), 27);
 });

@@ -105,7 +105,7 @@ export default {
     decisionWaits: 'Te espera una decisión',
     waitingChipTitle: 'Esperando tu decisión desde hace {min} min',
     etaLeft: 'faltan ~{time}',
-    etaOver: 'más de lo habitual',
+    etaOver: 'se alarga',
     etaTitle: 'Fase {phase}, {n} de {total}. Estimación hasta la PR',
     wallTitle: 'Tiempo de trabajo del agente en esta tarea',
     reopened: 'Reabierta',
