@@ -67,24 +67,37 @@ function AwaitingCell({ awaiting, activeProject, projectName, onJumpAwaiting }) 
   );
 }
 
-/** With more than one machine: one «active / limit» line each, in the colour its cards carry. */
+/** The slot ring: past 8 slots the gaps narrow, or it reads as a loading spinner. */
+function Slots({ used, total }) {
+  const t = useStrings().kpi;
+  return <SlotRing used={used} total={total} size={56} gapDeg={total > 8 ? 2 : 9} label={fill(t.slotsAria, { used, total })} />;
+}
+
+/** With more than one machine: the total, then one «active / limit» line each, in the colour its cards carry. */
 function MachineSlots({ perMachine, machines, ceiling, onSetMachineMax }) {
   const t = useStrings().kpi;
+  const used = perMachine.reduce((n, m) => n + m.active, 0);
+  const total = perMachine.reduce((n, m) => n + m.limit, 0);
   return (
     <div className="kpi-cell kpi-slots kpi-machines">
-      <span className="kpi-label">{t.slotsLabel}</span>
+      <Slots used={used} total={total} />
+      <span className="kpi-col">
+        <span className="kpi-label">{t.slotsLabel}</span>
+        <Figure value={used} unit={`/${total}`} />
+      </span>
       <ul className="kpi-machine-list">
         {perMachine.map((m) => (
           <li key={m.name} className={m.active >= m.limit ? 'kpi-machine is-full' : 'kpi-machine'}
             style={{ '--mc': machineColour(m.name, machines) }}>
             <span className="kpi-machine-dot" aria-hidden="true" />
             <span className="kpi-machine-name">{m.name}</span>
-            <b className="kpi-machine-n" aria-label={fill(t.slotsAria, { used: m.active, total: m.limit })}>{m.active}/{m.limit}</b>
+            <b className="kpi-machine-n" aria-label={fill(t.slotsAria, { used: m.active, total: m.limit })}>{m.active}<small>/{m.limit}</small></b>
             <span className="kpi-stepper">
               <button type="button" className="btn btn-icon kpi-step" aria-label={`${t.limitLower}: ${m.name}`} title={t.limitLower}
                 disabled={m.limit <= 1} onClick={() => onSetMachineMax(m.name, m.limit - 1)}>
                 <Icon name="minus" size={14} />
               </button>
+              <b className="kpi-limit-n">{m.limit}</b>
               <button type="button" className="btn btn-icon kpi-step" aria-label={`${t.limitRaise}: ${m.name}`} title={t.limitRaise}
                 disabled={m.limit >= ceiling} onClick={() => onSetMachineMax(m.name, m.limit + 1)}>
                 <Icon name="plus" size={14} />
@@ -103,7 +116,7 @@ function SlotsCell({ activeCount, maxActive, ceiling, onSetMax }) {
   const canRaise = maxActive < ceiling;
   return (
     <div className="kpi-cell kpi-slots">
-      <SlotRing used={activeCount} total={maxActive} label={fill(t.slotsAria, { used: activeCount, total: maxActive })} />
+      <Slots used={activeCount} total={maxActive} />
       <span className="kpi-col">
         <span className="kpi-label">{t.slotsLabel}</span>
         <Figure value={activeCount} unit={`/${maxActive}`} />
