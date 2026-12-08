@@ -53,6 +53,7 @@ import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
 import { chatsOf, chatById, isChatBusy, chatRunning } from './chats.js';
 import { planProgress } from './planexec.js';
+import { etaHistory, etaOf } from './eta.js';
 import { filesRouter } from './files.js';
 import { browseRouter } from './browse.js';
 import { sendEvidence } from './qa.js';
@@ -255,6 +256,15 @@ function timingSummary(t) {
   return { wallMs, runMs, activeMs, waitMs, ...workOf(t), spans: t.timings.length, open: t.timings.filter((s) => s.endedAt == null).length, dropped };
 }
 
+// Reading every finished task's spans is not free and changes only when one ends.
+let history = { at: 0, rows: [] };
+function timeLeftOf(t) {
+  if (!Array.isArray(t.timings) || !t.timings.some((s) => s.endedAt == null && s.kind === 'phase')) return null;
+  if (Date.now() - history.at > 60_000) history = { at: Date.now(), rows: etaHistory(store.all()) };
+  const planMs = ['running', 'asking'].includes(t.workPlan?.status) ? planProgress(t.workPlan).estimateMs : null;
+  return etaOf(t, history.rows, { qa: qaWanted(t), gaps: fixGapsWanted(t), planMs });
+}
+
 const publicTask = (t, known = machines()) => {
   const chats = publicChats(t);
   return {
@@ -270,6 +280,7 @@ const publicTask = (t, known = machines()) => {
     timingsDropped: undefined,
     nudged: undefined,
     timing: timingSummary(t),
+    eta: timeLeftOf(t),
     logLength: t.log.length,
     hasDemo: Boolean(t.demoSteps),
     // Whether the run ends by writing them. The panel's button ignores this.
