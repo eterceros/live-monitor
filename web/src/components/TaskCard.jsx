@@ -664,6 +664,12 @@ export default function TaskCard({
           <span><b>{fill(t.deleteFailed, { machine: task.deleteError.machine })} </b>{task.deleteError.message}</span>
         </p>
       )}
+      {task.cleanupError && (
+        <p className="tc-error-block tc-clamp" title={task.cleanupError}>
+          <Icon name="alert-triangle" />
+          <span><b>{t.cleanupPending} </b>{task.cleanupError}</span>
+        </p>
+      )}
       {task.errorCode === 'empty_repo' && task.state === 'error' && !rerunning && onBootstrapRepo && (
         <button type="button" className="btn btn-warn btn-sm tc-recover" onClick={() => onBootstrapRepo(task.issue, task.errorInfo?.base ?? 'main')}
           title={t.bootstrapTitle}>

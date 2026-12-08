@@ -1,5 +1,6 @@
+import { taskEnv, isTaskWorktree } from './taskenv.js';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -313,6 +314,14 @@ export function sessionOptions({
   // agent runs answers as that account (`gh-account.js`). Local sessions only:
   // a runner's CLI never receives this machine's tokens (`spawnClaude`).
   if (!machine || machine.kind === 'local') Object.assign(env, ghEnvAt(cwd));
+  // A session in a task's worktree gets that task's temp folder and docker
+  // label (`taskenv.js`). On a runner the folder is made by the runner.
+  if (isTaskWorktree(machine, cwd)) {
+    const own = taskEnv(machine, cwd);
+    for (const key of Object.keys(env)) if (Object.hasOwn(own, key.toUpperCase())) delete env[key];
+    Object.assign(env, own);
+    if (machine.kind === 'local') mkdirSync(own.TMPDIR, { recursive: true });
+  }
   if (overlay) {
     const carriesCredential = 'ANTHROPIC_API_KEY' in overlay || 'ANTHROPIC_AUTH_TOKEN' in overlay;
     const toLoopback = isLoopbackUrl(overlay.ANTHROPIC_BASE_URL);

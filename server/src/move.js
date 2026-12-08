@@ -10,6 +10,8 @@ import { chatsOf, openChats, chatById, chatRunning } from './chats.js';
 import { isServerLike } from './activity.js';
 import { projectSlug } from './subagents.js';
 import { stopStack, pendingStops } from './stack.js';
+import { recordComposeProjects } from './taskdocker.js';
+import { cleanupDeletedWorktree, usesDocker } from './cleanup.js';
 import {
   createWorktree, removeWorktree, isProjectWorktree, pendingWork, mergeInProgress, resolveRef, pushBranch,
   worktreePathFor, localBranchExists, dirtyPaths, fetchBranch, aheadBehind, fastForwardTo, wipCommit,
@@ -1185,6 +1187,9 @@ async function removePlaceNow(task, machineName) {
   const other = store.all().find((t) => t !== task && claims(t));
   if (other) throw httpError(409, `The worktree ${wt} also belongs to task #${other.issue}; it is not deleted`);
 
+  // Before anything is stopped: containers are the proof of what is the task's.
+  await recordComposeProjects(task, machine, wt);
+  const usedDocker = active && usesDocker(task.stack);
   if (active) {
     // The compose file lives inside the worktree; and Windows refuses to delete
     // a directory a live session is standing in.
@@ -1219,4 +1224,5 @@ async function removePlaceNow(task, machineName) {
   if (active) task.worktreePath = null;
   store.addLog(task, 'worktree', `worktree on ${machineName} deleted; the branch and the sessions are kept`);
   store.touch(task);
+  await cleanupDeletedWorktree(task, machineName, wt, { usedDocker });
 }

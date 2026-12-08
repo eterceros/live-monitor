@@ -8,6 +8,7 @@ import { gitBusyReason, movingReason, gitMutex } from './pipeline.js';
 import { removePlace } from './move.js';
 import { snapshot, classifyHolders } from './holders.js';
 import { removeWorktree, dirSize, RO } from './worktree.js';
+import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
 /**
  * What no live task owns: git worktrees nobody claims, finished tasks that kept
@@ -31,8 +32,7 @@ function within(machine, a, b) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${machine.path.sep}`) && !machine.path.isAbsolute(rel));
 }
 
-/** Compose's default project name for a folder. */
-export const composeName = (folder) => String(folder ?? '').toLowerCase().replace(/[^a-z0-9_-]/g, '').replace(/^[_-]+/, '');
+export { composeName };
 
 export function parseWorktreeList(text) {
   return String(text ?? '').split(/\r?\n\r?\n/).map((block) => {
@@ -241,8 +241,35 @@ export function createLeftovers(overrides = {}) {
   const idsOf = async (machine, args) => (await docker(machine, args)).split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const inspect = async (machine, args, ids) => (ids.length ? JSON.parse(await docker(machine, [...args, ...ids])) : []);
 
-  /** Who a docker object belongs to, from compose's labels: `{ live, project, task, by }`. */
+  /**
+   * The tasks a docker object is proven to belong to, by what deleting a
+   * worktree goes by (`taskdocker.js`): the worktree's label, or a compose
+   * project recorded while the task's containers existed.
+   */
+  function proven(machine, name, labels, pairs) {
+    const label = labels?.[DOCKER_LABEL];
+    const compose = labels?.['com.docker.compose.project'];
+    const dir = labels?.['com.docker.compose.project.working_dir'];
+    return deps.tasks().filter((task) => {
+      if (!label) return !dir && Boolean(compose) && Boolean(task.composeProjects?.[name]?.includes(compose));
+      const pair = pairs.find((p) => p.name === name && p.project.id === task.project);
+      const paths = [
+        (task.machine ?? 'local') === name ? task.worktreePath : null,
+        task.places?.[name]?.worktreePath,
+        // Still known once the worktree is deleted.
+        pair && task.branch ? pair.machine.path.join(pair.machine.worktreeRoot, task.branch.replaceAll('/', '-')) : null,
+      ];
+      return paths.some((p) => p && worktreeId(machine, p) === label);
+    });
+  }
+
+  /** Who a docker object belongs to, from its labels: `{ live, project, task, by }`. */
   function attribute(machine, name, labels, pairs, claims) {
+    const owners = proven(machine, name, labels, pairs);
+    if (owners.length) {
+      if (owners.some((t) => t.state !== 'done' || deps.busy(t))) return { live: true };
+      return { project: owners[0].project, task: taskRef(owners[0]), by: labels?.[DOCKER_LABEL] ? 'label' : 'record' };
+    }
     const dir = labels?.['com.docker.compose.project.working_dir'];
     const compose = labels?.['com.docker.compose.project'];
     const here = pairs.filter((p) => p.name === name);

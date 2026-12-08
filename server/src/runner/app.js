@@ -330,6 +330,7 @@ function serveClaude(ws, claudeCommand) {
     if (msg.start && !child) {
       const { args = [], cwd, env = {} } = msg.start;
       try {
+        if (/^\/tmp\/lm-[0-9a-f]+$/.test(env.TMPDIR ?? '')) mkdirSync(env.TMPDIR, { recursive: true, mode: 0o700 });
         child = spawn(claudeCommand, args, {
           cwd,
           env: { ...process.env, ...env },

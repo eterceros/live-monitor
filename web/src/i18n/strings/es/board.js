@@ -172,6 +172,7 @@ export default {
     conflictMain: 'conflicto con main',
     behind: { one: '{n} commit por detrás', other: '{n} commits por detrás' },
     deleteFailed: 'No se pudo borrar el worktree en {machine}:',
+    cleanupPending: 'Limpieza pendiente, se reintentará:',
     failedIn: 'Falló en {phase}:',
     emptyRepo: 'El repositorio está vacío: no tiene ningún commit, y sin una rama base no se pueden crear worktrees ni abrir PRs.',
     remoteHeads: 'Ramas del remoto: {heads}.',
