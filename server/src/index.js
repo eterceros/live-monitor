@@ -73,7 +73,7 @@ import { startSnapshotTimer, snapshotTimerActive } from './snapshots.js';
 import { usageState, usageEvents, usageRouter, usageHooks, startUsageProbe } from './usage.js';
 import { installCrashGuard } from './crashguard.js';
 import { runnerEvents } from './runner-client.js';
-import { summarize, aggregate } from './metrics.js';
+import { summarize, workOf, aggregate } from './metrics.js';
 import { boardSpans } from './boardtimings.js';
 import { silenceKnownWarnings } from './sdkwarnings.js';
 import { superuserOn } from './superuser.js';
@@ -252,7 +252,7 @@ const publicChats = (t) => {
 function timingSummary(t) {
   if (!Array.isArray(t.timings) || !t.timings.length) return null;
   const { wallMs, runMs, activeMs, waitMs, dropped } = summarize(t);
-  return { wallMs, runMs, activeMs, waitMs, spans: t.timings.length, open: t.timings.filter((s) => s.endedAt == null).length, dropped };
+  return { wallMs, runMs, activeMs, waitMs, ...workOf(t), spans: t.timings.length, open: t.timings.filter((s) => s.endedAt == null).length, dropped };
 }
 
 const publicTask = (t, known = machines()) => {

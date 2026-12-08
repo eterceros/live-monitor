@@ -102,7 +102,7 @@ export default {
     waitTitle: 'Eine Sitzung fragt seit {min} Min.; wenn du nicht antwortest, entscheidet Claude allein',
     decisionWaits: 'Eine Entscheidung wartet auf dich',
     waitingChipTitle: 'Wartet seit {min} Min. auf deine Entscheidung',
-    wallTitle: 'Gesamtzeit der Aufgabe seit dem Start',
+    wallTitle: 'Arbeitszeit des Agenten an dieser Aufgabe',
     reopened: 'Wieder geöffnet',
     reopenedTitle: 'Das Issue wurde nach einem gemergten PR wieder geöffnet; das Board startet einen neuen Zyklus auf demselben Branch',
     unassignedTitle: 'Das Issue gehört dir auf GitHub nicht mehr. Wenn die laufende Runde endet, wird die Aufgabe ausgeblendet; wird es dir wieder zugewiesen, kommt sie von selbst zurück',

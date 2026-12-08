@@ -114,22 +114,41 @@ export function percentile(sorted, p) {
   return sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
 }
 
+const middle = (list) => {
+  const sorted = [...list].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  if (!sorted.length) return null;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
 /**
- * Wall-clock durations of the newest `n` finished tasks that have timing data.
- * `considered` is how many `done` tasks there were to look at, for «n de 20».
+ * The agent's work on the newest `n` finished tasks that have it: its median and
+ * p90, the median per phase, the median cost, and how many went through without
+ * rework or a failure. `considered` is how many `done` tasks there were.
  */
 export function recentDurations(tasks, n = 20) {
   const done = (tasks ?? []).filter((t) => t?.state === 'done');
-  const withTiming = done.filter((t) => t.timing?.wallMs != null);
+  const withTiming = done.filter((t) => t.timing?.workMs > 0);
   const newest = withTiming.sort((a, b) => completedAt(b) - completedAt(a)).slice(0, n);
-  const values = newest.map((t) => t.timing.wallMs).reverse();
+  const values = newest.map((t) => t.timing.workMs).reverse();
   const sorted = [...values].sort((a, b) => a - b);
-  let median = null;
-  if (sorted.length) {
-    const mid = sorted.length >> 1;
-    median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  }
-  return { values, n: values.length, considered: done.length, median, p90: percentile(sorted, 0.9) };
+  const names = [...new Set(newest.flatMap((t) => Object.keys(t.timing.byPhase ?? {})))];
+  const phases = names
+    .map((name) => {
+      const ms = newest.map((t) => t.timing.byPhase?.[name]).filter((v) => v > 0);
+      return { name, n: ms.length, median: middle(ms) };
+    })
+    .filter((p) => p.median >= 1000)
+    .sort((a, b) => b.median - a.median);
+  const costs = newest.map((t) => t.timing.costUsd).filter(Number.isFinite);
+  return {
+    values, n: values.length, considered: done.length, median: middle(sorted), p90: percentile(sorted, 0.9),
+    phases,
+    cost: { n: costs.length, median: middle(costs) },
+    clean: newest.filter((t) => !t.timing.reworked && !t.timing.failed).length,
+    reworked: newest.filter((t) => t.timing.reworked).length,
+    failed: newest.filter((t) => t.timing.failed).length,
+  };
 }
 
 /** True when `completedAt` came from a real event, not the `createdAt` last resort. */

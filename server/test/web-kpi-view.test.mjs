@@ -87,7 +87,7 @@ test('percentile: nearest rank', () => {
 
 test('recentDurations: skips tasks without timing, orders by completion, keeps newest n', () => {
   const mk = (issue, doneAt, wallMs, extra = {}) => ({
-    issue, state: 'done', doneAt, timing: wallMs == null ? null : { wallMs }, ...extra,
+    issue, state: 'done', doneAt, timing: wallMs == null ? null : { workMs: wallMs }, ...extra,
   });
   const tasks = [
     mk(1, '2026-10-03T10:00:00Z', 300),
@@ -95,7 +95,7 @@ test('recentDurations: skips tasks without timing, orders by completion, keeps n
     mk(3, '2026-10-02T10:00:00Z', null),
     mk(4, '2026-10-04T10:00:00Z', 400),
     mk(5, '2026-10-05T10:00:00Z', 500),
-    { issue: 6, state: 'fixing', timing: { wallMs: 9 } },
+    { issue: 6, state: 'fixing', timing: { workMs: 9 } },
   ];
   const r = kpi.recentDurations(tasks, 3);
   assert.deepEqual(r.values, [300, 400, 500]);
@@ -105,6 +105,18 @@ test('recentDurations: skips tasks without timing, orders by completion, keeps n
   assert.equal(r.p90, 500);
   assert.deepEqual(kpi.recentDurations([]).values, []);
   assert.equal(kpi.recentDurations([]).median, null);
+});
+
+test('recentDurations: phases, cost and how many went through first time', () => {
+  const mk = (issue, extra) => ({ issue, state: 'done', doneAt: `2026-10-0${issue}T10:00:00Z`, timing: { workMs: 5000, ...extra } });
+  const r = kpi.recentDurations([
+    mk(1, { byPhase: { fixing: 4000, assigned: 3 }, costUsd: 2 }),
+    mk(2, { byPhase: { fixing: 6000 }, reworked: true }),
+    mk(3, { failed: true, costUsd: 4 }),
+  ]);
+  assert.deepEqual(r.phases, [{ name: 'fixing', n: 2, median: 5000 }]);
+  assert.deepEqual(r.cost, { n: 2, median: 3 });
+  assert.deepEqual([r.clean, r.reworked, r.failed], [1, 1, 1]);
 });
 
 test('completedByDay: local-day buckets around midnight, endings, createdAt-only ignored', () => {

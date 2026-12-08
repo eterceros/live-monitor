@@ -49,6 +49,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.kp-phases { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin: 0; font-size: var(--fs-xs); }
+.kp-phases dt { color: var(--muted); }
+.kp-phases dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
+
 .kp-muted { margin: 0; font-size: var(--fs-xs); line-height: 1.4; color: var(--muted); }
 
 .kp-alert,

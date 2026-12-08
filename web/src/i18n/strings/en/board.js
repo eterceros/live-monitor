@@ -102,7 +102,7 @@ export default {
     waitTitle: 'A session has been asking for {min} min; if you do not answer, Claude decides on its own',
     decisionWaits: 'A decision is waiting for you',
     waitingChipTitle: 'Waiting for your decision for {min} min',
-    wallTitle: 'Total time of the task since it started',
+    wallTitle: 'Time the agent has worked on this task',
     reopened: 'Reopened',
     reopenedTitle: 'The issue was reopened after a merged PR; the board starts a new cycle on the same branch',
     unassignedTitle: 'The issue is no longer yours on GitHub. When the current round ends, the task is hidden; if it is reassigned to you, it comes back by itself',

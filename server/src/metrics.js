@@ -310,6 +310,31 @@ export function summarize(task) {
   };
 }
 
+/**
+ * What the agent did for a task, over every cycle: time in phases minus the
+ * pauses inside them (so no queue, quota park or waiting for a person), the same
+ * per phase, what the sessions cost, and whether it needed rework or failed.
+ */
+export function workOf(task) {
+  const spans = Array.isArray(task?.timings) ? task.timings : [];
+  const now = metricsHooks.now();
+  const phases = spans.filter((s) => s.kind === 'phase');
+  const inside = spans.filter((s) => s.kind === 'wait' && s.meta?.within);
+  const byPhase = {};
+  for (const [name, g] of Object.entries(groupBy(phases, now))) {
+    byPhase[name] = Math.max(0, g.ms - unionMs(inside.filter((s) => s.meta.within === name), now, NaN, NaN));
+  }
+  const costs = spans.filter((s) => s.kind === 'session' && Number.isFinite(s.meta?.costUsd)).map((s) => s.meta.costUsd);
+  const worked = ['triaging', 'fixing', 'testing', 'drafting', 'fixed', 'resolved', 'needs_attention'];
+  return {
+    workMs: Object.values(byPhase).reduce((a, b) => a + b, 0),
+    byPhase,
+    costUsd: costs.length ? costs.reduce((a, b) => a + b, 0) : null,
+    reworked: (task?.metricsCycle ?? 1) > 1 || (task?.changeRequests ?? []).some((c) => worked.includes(c.status)),
+    failed: phases.some((s) => s.outcome === 'error'),
+  };
+}
+
 /** Nearest-rank percentile (p in 0..1) of a list of numbers; null when empty. */
 export function percentile(values, p) {
   if (!values.length) return null;
