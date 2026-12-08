@@ -134,3 +134,23 @@ test('the leftovers list names the finished task a recorded or labelled volume b
   const { items } = await api.list();
   assert.deepEqual(items.map((i) => [i.name, i.task?.issue ?? null]), [['app-18080_db', 12], ['labelled', 12], ['perf_pgdata', null]]);
 });
+
+test('an image rebuilt from cache counts from when it was tagged', async (t) => {
+  const image = (Id, LastTagTime) => ({
+    Id, Created: OLD, Metadata: { LastTagTime }, Config: { Labels: { 'com.docker.compose.project': 'app-18080' } },
+  });
+  const images = [image('rebuilt', NEW), image('stale', OLD)];
+  const removed = [];
+  const real = dockerHooks.exec;
+  t.after(() => { dockerHooks.exec = real; });
+  dockerHooks.exec = async (_machine, args) => {
+    const ok = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '' });
+    const [a, b] = args;
+    if (b === 'ls') return ok(a === 'image' && args.at(-1).endsWith('=app-18080') ? images.map((i) => i.Id).join(String.fromCharCode(10)) : '');
+    if (b === 'inspect') return ok(JSON.stringify(images.filter((i) => args.includes(i.Id))));
+    if (a === 'image') removed.push(args.join(' '));
+    return ok();
+  };
+  assert.deepEqual(await removeTaskDocker(task, machine, wt, { projects: ['app-18080'] }), []);
+  assert.deepEqual(removed, ['image rm rebuilt']);
+});
