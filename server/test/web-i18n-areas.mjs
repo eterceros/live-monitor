@@ -38,7 +38,8 @@ export const AREAS = {
     'restartOutcome.js'],
   dialogs: ['components/CloseIssueDialog.jsx', 'components/CreateTaskDialog.jsx',
     'components/ModelsDialog.jsx', 'components/ReviewerDialog.jsx', 'components/PrTitleDialog.jsx',
-    'components/InstallDepsDialog.jsx', 'components/MachinesTable.jsx'],
+    'components/InstallDepsDialog.jsx', 'components/MachinesTable.jsx',
+    'components/LeftoversDialog.jsx'],
   viewer: ['viewer/'],
 };
 

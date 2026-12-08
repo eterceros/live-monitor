@@ -158,6 +158,9 @@ export const api = {
   // Restricted: the project stays registered but is hidden from the picker's
   // default list. Removing it only unregisters; its data stays on disk.
   setProjectRestricted: (id, restricted) => send(`/api/projects/${encodeURIComponent(id)}/restricted`, { restricted: !!restricted }),
+  leftovers: () => get('/api/leftovers'),
+  leftoverSize: (id) => send('/api/leftovers/size', { id }),
+  deleteLeftover: (id, force) => send('/api/leftovers/delete', { id, force }),
   removeProject: (id) => send(`/api/projects/${encodeURIComponent(id)}`, undefined, 'DELETE'),
   // The GitHub accounts `gh` has a session for, and the one a project works
   // as (`null`: the active account). The answer may carry `warnings`.

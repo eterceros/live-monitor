@@ -2,12 +2,14 @@ import React, { useCallback, useState } from 'react';
 import Icon from '../Icon.jsx';
 import RestartControl from '../RestartControl.jsx';
 import ImportProjectDialog from '../ImportProjectDialog.jsx';
+import LeftoversDialog from '../LeftoversDialog.jsx';
 import Popover, { usePopover } from '../ui/Popover.jsx';
 import { useStrings } from '../../i18n/useStrings.js';
 
 /**
  * The bar's rarely used actions behind one «···» button: import a project,
- * look for updates, restart the board.
+ * look for updates, list the leftovers,
+ * restart the board.
  *
  * `RestartControl` is mounted outside the popover on purpose: the popover drops
  * its panel when it closes, and a restart that is waiting for busy work (its
@@ -26,6 +28,7 @@ export default function MoreMenu({ checkingUpdates, updatesDisabled, onCheckUpda
   const pop = usePopover();
   const { close } = pop;
   const [importing, setImporting] = useState(false);
+  const [leftovers, setLeftovers] = useState(false);
   const [slot, setSlot] = useState(null);
   const [restartPending, setRestartPending] = useState(false);
   const onEngaged = useCallback((v) => setRestartPending(v), []);
@@ -50,11 +53,16 @@ export default function MoreMenu({ checkingUpdates, updatesDisabled, onCheckUpda
             </span>
             <span className="mm-text">{t.topbar.more.checkUpdates}</span>
           </button>
+          <button type="button" className="mm-item" onClick={() => { close(); setLeftovers(true); }}>
+            <span className="mm-icon" aria-hidden="true"><Icon name="trash" /></span>
+            <span className="mm-text">{t.topbar.more.leftovers}</span>
+          </button>
           <div className="mm-sep" role="separator" />
         </div>
       </Popover>
       {/* Always mounted and never disabled: a restart is askable at any moment. */}
       <RestartControl variant="menu" slot={pop.open ? slot : null} onPicked={close} onEngagedChange={onEngaged} />
+      {leftovers && <LeftoversDialog onClose={() => setLeftovers(false)} />}
       {importing && <ImportProjectDialog defaultAssignee={defaultAssignee} onClose={() => setImporting(false)} onImported={(p) => { setImporting(false); onImported?.(p); }} />}
     </>
   );
