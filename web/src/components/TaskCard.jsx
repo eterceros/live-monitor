@@ -26,7 +26,7 @@ import { readHoverDelay, onHoverDelayChange } from '../cardHover.js';
 import { nextTap, TAP_SLOP_PX, TAP_IGNORE } from '../doubleTap.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { machineColour } from '../machineColor.js';
-import { EtaText, PhaseStrip } from './CardProgress.jsx';
+import CardProgress from './CardProgress.jsx';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 
 /** «ya estaba cubierto» / «descartada» / «duplicada de #N», or null when the
@@ -429,11 +429,10 @@ export default function TaskCard({
     <span className="tc-ask" role="img" aria-label={t.decisionWaits} title={t.decisionWaits}><Icon name="help-circle" /></span>
   );
   const cls = ['tc', `tc-${info.tone}`, compact && 'tc-compact', expanded && 'is-expanded', waiting && 'tc-waiting',
-    task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', 'tc-machine', busy && task.eta && 'tc-has-eta'].filter(Boolean).join(' ');
+    task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', 'tc-machine'].filter(Boolean).join(' ');
 
   return (
     <article id={cid} className={cls} style={{ '--mc': machineColour(machine, machines) }} onPointerEnter={armHover} onPointerMove={(e) => { armHover(e); onTapMove(e); }} onPointerLeave={onCardLeave} onPointerCancel={(e) => { onCardLeave(e); onTapCancel(e); }} onPointerDown={onTapDown} onPointerUp={onTapUp}>
-      {busy && task.eta && <PhaseStrip eta={task.eta} />}
       <div className="tc-head">
         <a className="tc-issue" href={task.url} target="_blank" rel="noreferrer" title={t.openIssue}>{highlightNumberRange(String(task.issue), task, parsed) ? <mark className="hit">#{task.issue}</mark> : `#${task.issue}`}</a>
         {movingLive ? (
@@ -463,6 +462,7 @@ export default function TaskCard({
 
       <p className="tc-title"><Highlighted text={task.title} parsed={parsed} /></p>
       {branch && <code className="tc-branch" title={branch}>{branch}</code>}
+      {busy && task.eta && <CardProgress eta={task.eta} />}
 
       {rich && (
         <div className="tc-chips">
@@ -472,7 +472,6 @@ export default function TaskCard({
           {busy && task.timing?.workMs != null && (
             <Chip tone="live" icon="timer" title={t.wallTitle}>{formatMs(task.timing.workMs)}</Chip>
           )}
-          {busy && task.eta && <EtaText eta={task.eta} />}
           {task.reopenedAt && !task.prNumber && (
             /* A secondary badge, not a replacement for the status pill above:
                the pill still says what the task is doing (assigned, fixing…),

@@ -3,18 +3,8 @@ import { formatMs } from '../metricsView.js';
 import { fill } from '../i18n/index.js';
 import { useStrings } from '../i18n/useStrings.js';
 
-/** The card's top strip split by phase. Decorative: `EtaText` says the same in words. */
-export function PhaseStrip({ eta }) {
-  return (
-    <span className="tc-phases" aria-hidden="true">
-      {eta.phases.map((p, i) => (
-        <i key={p} className={i < eta.current ? 'is-done' : i === eta.current ? 'is-now' : undefined} />
-      ))}
-    </span>
-  );
-}
-
-export function EtaText({ eta }) {
+/** A running task's progress: the phase and the time left in words, over a bar with one segment per phase. */
+export default function CardProgress({ eta }) {
   const t = useStrings();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -28,14 +18,33 @@ export function EtaText({ eta }) {
   const over = eta.over || (ms != null && ms <= 0);
   const left = ms > 0 ? formatMs(Math.max(1, Math.round(ms / 60_000)) * 60_000) : null;
   const names = t.kpi.median.phaseNames;
+  const phase = eta.current < 0 ? names.worktree : names[eta.phases[eta.current]];
+  // A change request already has its PR: what is left there is not "until the PR".
+  const toPr = eta.phases.includes('pr');
   const title = eta.current < 0
-    ? names.worktree
-    : fill(t.board.card.etaTitle, { phase: names[eta.phases[eta.current]], n: eta.current + 1, total: eta.phases.length });
+    ? phase
+    : fill(toPr ? t.board.card.etaTitle : t.board.card.etaTitleNoPr, { phase, n: eta.current + 1, total: eta.phases.length });
   return (
-    <span className="tc-eta" title={title}>
-      {left && fill(t.board.card.etaLeft, { time: left })}
-      {over && <>{left && ' · '}{t.board.card.etaOver}</>}
-      <span className="sr-only"> {title}</span>
-    </span>
+    <div className={over ? 'tc-prog is-over' : 'tc-prog'} title={title}>
+      <div className="tc-prog-row">
+        <span className="tc-prog-phase">
+          <b>{phase}</b>
+          {eta.current >= 0 && ` · ${fill(t.board.card.etaStep, { n: eta.current + 1, total: eta.phases.length })}`}
+        </span>
+        {(left || over) && (
+          <span className="tc-prog-time">
+            {over
+              ? <em>{t.board.card.etaOver}</em>
+              : <small>{toPr ? t.board.card.etaToPr : t.board.card.etaToEnd}</small>}
+            {left && <b>≈ {left}</b>}
+          </span>
+        )}
+      </div>
+      <span className="tc-prog-bar" aria-hidden="true">
+        {eta.phases.map((p, i) => (
+          <i key={p} className={i < eta.current ? 'is-done' : i === eta.current ? 'is-now' : undefined} />
+        ))}
+      </span>
+    </div>
   );
 }
