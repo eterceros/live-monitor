@@ -182,7 +182,7 @@ export default function ManageProjectsDialog({
         <>
           <span className="modal-caption pm-note">{m.note}</span>
           <span className="modal-spacer" />
-          <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{m.close}</button>
+          <button type="button" className="btn btn-ghost btn-md" data-primary onClick={onClose}>{m.close}</button>
         </>
       )}
     >

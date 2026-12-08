@@ -102,7 +102,7 @@ export default function ReviewerDialog({
         : <p>{fill(d.ask, { name })}</p>}
       {!settings && suggested && (
         <p>
-          <button className="btn btn-primary btn-md" onClick={() => pick(suggested)}>{fill(d.askSuggested, { login: suggested })}</button>
+          <button className="btn btn-primary btn-md" data-primary={q ? undefined : true} onClick={() => pick(suggested)}>{fill(d.askSuggested, { login: suggested })}</button>
         </p>
       )}
       <input
@@ -117,7 +117,7 @@ export default function ReviewerDialog({
       <ul className="dlg-b-results">
         {results.map((u) => (
           <li key={u.login}>
-            <button className="btn btn-md dlg-b-pick" onClick={() => pick(u.login)}>
+            <button className="btn btn-md dlg-b-pick" data-primary={q && results.length === 1 ? true : undefined} onClick={() => pick(u.login)}>
               <strong>{u.login}</strong>{u.name ? ` · ${u.name}` : ''}
               {!settings && isAuthorOf(u, excludeLogin) ? <span className="modal-caption"> ({AUTHOR_NOTE})</span> : null}
             </button>

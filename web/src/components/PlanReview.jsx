@@ -106,20 +106,20 @@ export default function PlanReview({
       ].filter(Boolean).join(' · ');
 
   return (
-    <Dialog title={title} icon={review ? 'note' : 'clipboard'} onDismiss={onDismiss} wide className="plan-review"
+    <Dialog title={title} icon={review ? 'note' : 'clipboard'} onDismiss={onDismiss} wide className="plan-review" passive
       footer={review ? (
         revising ? (
           <>
             <button type="button" className="btn btn-ghost btn-md" onClick={() => { dictation.abort(); setRevising(false); }} disabled={busy}>{t.chat.plan.back}</button>
             <span className="modal-spacer" />
-            <button type="button" className="btn btn-warn btn-md" disabled={!feedback.trim() || busy} onClick={() => { dictation.abort(); onRevise(feedback.trim()); }}>{t.chat.plan.sendChanges}</button>
+            <button type="button" className="btn btn-warn btn-md" data-primary disabled={!feedback.trim() || busy} onClick={() => { dictation.abort(); onRevise(feedback.trim()); }}>{t.chat.plan.sendChanges}</button>
           </>
         ) : (
           <>
             <span className="modal-caption">{t.chat.plan.approveCaption}</span>
             <span className="modal-spacer" />
             <button type="button" className="btn btn-ghost btn-md" onClick={() => setRevising(true)} disabled={busy}>{t.chat.plan.askChanges}</button>
-            <button type="button" className="btn btn-primary btn-md" disabled={!selected.size || busy} onClick={() => onApprove([...selected])}>
+            <button type="button" className="btn btn-primary btn-md" data-primary disabled={!selected.size || busy} onClick={() => onApprove([...selected])}>
               <Icon name="check" /> {selected.size === tasks.length ? t.chat.plan.approveAll : fill(t.chat.plan.approveSome, { n: selected.size, total: tasks.length })}
             </button>
           </>
@@ -129,7 +129,7 @@ export default function PlanReview({
           <span className="modal-caption">{plan.status === 'done' ? t.chat.plan.doneCaption : t.chat.plan.runningCaption}</span>
           <span className="modal-spacer" />
           {running && onStop && <button type="button" className="btn btn-danger btn-md" onClick={onStop} disabled={busy}><Icon name="stop" /> {t.chat.plan.stop}</button>}
-          {!running && plan.status !== 'done' && onContinue && <button type="button" className="btn btn-primary btn-md" onClick={onContinue} disabled={busy}>{t.chat.plan.continue}</button>}
+          {!running && plan.status !== 'done' && onContinue && <button type="button" className="btn btn-primary btn-md" data-primary onClick={onContinue} disabled={busy}>{t.chat.plan.continue}</button>}
         </>
       )}>
       {changes && (

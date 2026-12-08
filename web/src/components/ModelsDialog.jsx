@@ -69,7 +69,7 @@ export default function ModelsDialog({ onClose }) {
   return (
     <Dialog
       title={d.title} icon="brain" className="models-dialog" onDismiss={onClose}
-      footer={<><span className="modal-spacer" /><button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button></>}
+      footer={<><span className="modal-spacer" /><button type="button" className="btn btn-ghost btn-md" data-primary onClick={onClose}>{t.common.close}</button></>}
     >
       <p className="modal-caption" aria-live="polite">
         {error ? fill(d.saveFailed, { error }) : saving ? d.saving : d.caption}

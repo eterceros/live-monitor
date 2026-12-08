@@ -56,7 +56,7 @@ export default function RequiredPluginsDialog({ onClose }) {
   return (
     <Dialog title={t.topbar.settings.pluginsRequired} icon="puzzle" className="plugins-dialog pl-dialog" onDismiss={onClose}
       hint={<><Kbd>Esc</Kbd> {/* i18n-ok: the key name */}{t.topbar.pluginsDialog.escCloses}</>}
-      footer={<button type="button" className="btn btn-md" onClick={onClose}>{t.common.close}</button>}>
+      footer={<button type="button" className="btn btn-md" data-primary={list ? undefined : true} onClick={onClose}>{t.common.close}</button>}>
       {error ? (
         <p className="pl-note pl-note-error" role="alert"><Icon name="x-circle" className="pl-note-icon" /><span>{fill(t.topbar.pluginsDialog.saveFailed, { error })}</span></p>
       ) : saving ? (
@@ -91,8 +91,8 @@ export default function RequiredPluginsDialog({ onClose }) {
               <input id={inputId} type="text" className="pl-input" value={draft} placeholder={t.topbar.pluginsDialog.inputPlaceholder} spellCheck={false} autoComplete="off"
                 aria-invalid={invalid ? 'true' : 'false'} aria-describedby={invalid ? invalidId : undefined}
                 onChange={(e) => { setDraft(e.target.value); if (invalid) setInvalid(null); }}
-                onKeyDown={(e) => { if (e.key === 'Enter' /* i18n-ok: a key name */) add(); }} />
-              <button type="button" className="btn btn-primary btn-md" disabled={saving || !draft.trim()} onClick={add}>
+                autoFocus />
+              <button type="button" className="btn btn-primary btn-md" data-primary disabled={saving || !draft.trim()} onClick={add}>
                 <Icon name="plus" />{t.topbar.pluginsDialog.add}
               </button>
             </div>

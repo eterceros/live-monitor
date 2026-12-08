@@ -62,7 +62,7 @@ function RestartingDialog({ stuck }) {
       {stuck && <p className="restart-error">{t.stuck}</p>}
       {stuck && (
         <div className="restart-stuck-actions">
-          <button type="button" className="btn btn-primary btn-md" onClick={() => window.location.reload()}>{t.reload}</button>
+          <button type="button" className="btn btn-primary btn-md" data-primary onClick={() => window.location.reload()}>{t.reload}</button>
         </div>
       )}
     </Dialog>
@@ -258,12 +258,12 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
             <button type="button" className="btn btn-ghost btn-md" disabled={posting} onClick={close}>{all.common.cancel}</button>
             <span className="modal-spacer" />
             {idle ? (
-              <button type="button" className="btn btn-primary btn-md" disabled={posting} onClick={() => request(true)}>
+              <button type="button" className="btn btn-primary btn-md" data-primary disabled={posting} onClick={() => request(true)}>
                 {posting ? t.restarting : t.restart}
               </button>
             ) : (
               <>
-                <button type="button" className="btn btn-primary btn-md" disabled={posting} onClick={() => request(false)}>{t.waitForThem}</button>
+                <button type="button" className="btn btn-primary btn-md" data-primary disabled={posting} onClick={() => request(false)}>{t.waitForThem}</button>
                 <button type="button" className="btn btn-danger btn-md" disabled={posting} onClick={() => request(true)}>{t.forceNow}</button>
               </>
             )}

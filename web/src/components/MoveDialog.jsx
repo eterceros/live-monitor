@@ -310,7 +310,7 @@ export default function MoveDialog({ task, machines = [], machineStatus = {}, in
         <>
           <button className="btn btn-ghost btn-md" onClick={onClose}>{t.leave}</button>
           <span className="modal-spacer" />
-          <button className="btn btn-primary btn-md" disabled={!canMove} onClick={submit}>{posting ? t.moving : t.move}</button>
+          <button className="btn btn-primary btn-md" data-primary disabled={!canMove} onClick={submit}>{posting ? t.moving : t.move}</button>
         </>
       )}
     >

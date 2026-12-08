@@ -192,11 +192,11 @@ export default function ImportProjectDialog({ onClose, onImported, defaultAssign
           <span className="modal-caption">{t.topbar.importProject.footerNote}</span>
           <span className="modal-spacer" />
           {imported ? (
-            <button className="btn btn-primary btn-md" onClick={() => onImported(imported)}>{t.topbar.importProject.understood}</button>
+            <button className="btn btn-primary btn-md" data-primary onClick={() => onImported(imported)}>{t.topbar.importProject.understood}</button>
           ) : (
             <>
               <button className="btn btn-ghost btn-md" onClick={onClose} disabled={busy}>{t.topbar.importProject.leave}</button>
-              <button className="btn btn-primary btn-md" disabled={!path || busy} onClick={submit}>
+              <button className="btn btn-primary btn-md" data-primary disabled={!path || busy} onClick={submit}>
                 {busy ? t.topbar.importProject.submitting : t.topbar.importProject.submit}
               </button>
             </>
@@ -211,7 +211,6 @@ export default function ImportProjectDialog({ onClose, onImported, defaultAssign
         autoFocus spellCheck={false}
         value={repoPath}
         onChange={(e) => setRepoPath(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' /* i18n-ok: a key name */) submit(); }}
         placeholder={t.topbar.importProject.pathPlaceholder}
       />
       <p className="import-hint">{t.topbar.importProject.pathHint}</p>
