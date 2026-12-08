@@ -41,7 +41,7 @@ const holes = (p, s) => (s.match(/\{(\w+)\}/g) ?? [])
 // Values a language may share with Spanish, with the reason. The list is exact:
 // a stale entry fails too.
 const SAME_AS_ES = {
-  en: [
+  en: ['kpi.median.phaseNames.demo', 'kpi.median.phaseNames.pr', 
     'common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr',
     'common.languageNames.de', // a language names itself the same way everywhere
     'common.no', // "No" is the same word
@@ -49,8 +49,8 @@ const SAME_AS_ES = {
     'topbar.manage.accountLabel', // «@{login} — {email}»: a login and an address, no words
     'chat.panel.superuser', // «Admin»: the same short label in every language
   ],
-  fr: ['common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel', 'chat.panel.superuser'],
-  de: ['common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel', 'chat.panel.superuser'],
+  fr: ['kpi.median.phaseNames.pr', 'common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel', 'chat.panel.superuser'],
+  de: ['kpi.median.phaseNames.demo', 'kpi.median.phaseNames.pr', 'common.languageNames.es', 'common.languageNames.en', 'common.languageNames.fr', 'common.languageNames.de', 'topbar.settings.hoverSeconds', 'topbar.manage.accountLabel', 'chat.panel.superuser'],
 };
 
 let fakeLang;

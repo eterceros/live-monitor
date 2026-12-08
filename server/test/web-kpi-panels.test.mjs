@@ -54,9 +54,9 @@ test('a hold says nothing is left to press', () => {
   assert.match(quotaPanel, /meter\?\.hold/);
 });
 
-test('MedianPanel carries the reopened-task note', () => {
+test('MedianPanel says what is counted', () => {
   assert.match(medianPanel, /t\.reopened/);
-  assert.equal(E('kpi.median.reopened'), 'Una tarea reabierta cuenta solo su último ciclo.');
+  assert.equal(E('kpi.median.reopened'), 'Solo el tiempo en que el agente trabaja: sin cola, sin pausas por cuota, sin esperar tu respuesta ni tu revisión. Incluye los retrabajos.');
   assert.match(medianPanel, /n < Math\.min\(considered, RECENT\)/);
   assert.match(medianPanel, /const RECENT = 20;/);
 });
