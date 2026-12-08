@@ -35,6 +35,12 @@ const ids = async (machine, args) => [...new Set((await docker(machine, args)).s
 const inspect = async (machine, args, list) => (list.length ? JSON.parse(await docker(machine, [...args, ...list])) : []);
 const containers = async (machine) => inspect(machine, ['inspect', '--type', 'container'], await ids(machine, ['ps', '-aq', '--no-trunc']));
 
+/**
+ * An image rebuilt from cache keeps the date of its first build: when it was
+ * tagged is when this build made it.
+ */
+const imageDate = (o) => (Date.parse(o.Metadata?.LastTagTime) > Date.parse(o.Created) ? o.Metadata.LastTagTime : o.Created);
+
 const folderName = (machine, wt) => composeName(machine.path.basename(wt));
 
 function within(machine, dir, root) {
@@ -121,7 +127,7 @@ export async function removeTaskDocker(task, machine, wt, { projects = [], log =
   const kinds = [
     { kind: 'volume', list: ['volume', 'ls', '-q'], look: ['volume', 'inspect'], ref: (o) => o.Name, name: (o) => o.Name, created: (o) => o.CreatedAt, labels: (o) => o.Labels },
     { kind: 'network', list: ['network', 'ls', '-q'], look: ['network', 'inspect'], ref: (o) => o.Id, name: (o) => o.Name, created: (o) => o.Created, labels: (o) => o.Labels },
-    { kind: 'image', list: ['image', 'ls', '-q', '--no-trunc'], look: ['image', 'inspect'], ref: (o) => o.Id, name: (o) => o.RepoTags?.[0] ?? o.Id, created: (o) => o.Created, labels: (o) => o.Config?.Labels },
+    { kind: 'image', list: ['image', 'ls', '-q', '--no-trunc'], look: ['image', 'inspect'], ref: (o) => o.Id, name: (o) => o.RepoTags?.[0] ?? o.Id, created: imageDate, labels: (o) => o.Config?.Labels },
   ];
   for (const k of kinds) {
     for (const f of filters) {
