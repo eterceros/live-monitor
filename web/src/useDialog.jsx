@@ -19,8 +19,9 @@ import { useStrings } from './i18n/useStrings.js';
  * `notice`), so no caller is left awaiting a dialog nobody can see.
  * `icon` (dialog and options) is an Icon.jsx name or a literal emoji; `cancel`
  * and `notice`'s `ok` may be a string or `{ icon, label }`.
- * `focus: 'cancel'` starts `ask` on the cancel button instead of the first
- * option, for confirmations a stray Enter must not accept.
+ * `ask` starts on its first option, which Enter accepts. `passive: true` is for
+ * one the board opens by itself: nothing is focused, so a stray Enter does
+ * nothing.
  */
 const DialogContext = createContext(null);
 
@@ -30,10 +31,13 @@ export function DialogProvider({ children }) {
   // The dialog on screen, read synchronously: two opens in one tick must still
   // resolve the first, which a state read would not see yet.
   const cur = useRef(null);
+  // Each opening mounts afresh, so a replacing dialog gets its own focus.
+  const seq = useRef(0);
 
   const open = useCallback((next) => {
     const prev = cur.current;
     cur.current = next;
+    next.id = ++seq.current;
     prev?.resolve(prev.kind === 'ask' ? null : true);
     setCurrent(next);
   }, []);
@@ -50,11 +54,11 @@ export function DialogProvider({ children }) {
   return (
     <DialogContext.Provider value={value}>
       {children}
-      {current?.kind === 'ask' && <AskDialog {...current.props} onPick={(v) => settle(v)} onCancel={() => settle(null)} />}
+      {current?.kind === 'ask' && <AskDialog key={current.id} {...current.props} onPick={(v) => settle(v)} onCancel={() => settle(null)} />}
       {current?.kind === 'notice' && (
-        <Dialog title={current.props.title ?? t.app.dialog.notice} icon={current.props.icon ?? 'info'} onDismiss={() => settle(true)}
+        <Dialog key={current.id} title={current.props.title ?? t.app.dialog.notice} icon={current.props.icon ?? 'info'} onDismiss={() => settle(true)}
           hint={<><Kbd>Esc</Kbd> {t.app.dialog.escCloses}{/* i18n-ok: the key's name */}</>}
-          footer={<button type="button" className="btn btn-primary btn-md" autoFocus onClick={() => settle(true)}>{okLabel(current.props.ok, t.app.dialog.understood)}</button>}>
+          footer={<button type="button" className="btn btn-primary btn-md" data-primary autoFocus onClick={() => settle(true)}>{okLabel(current.props.ok, t.app.dialog.understood)}</button>}>
           <p className="modal-text">{current.props.text}</p>
         </Dialog>
       )}
@@ -68,22 +72,22 @@ function okLabel(ok, fallback) {
   return <>{icon && <><Icon name={icon} />{' '}</>}{label ?? fallback}</>;
 }
 
-function AskDialog({ title, icon = 'help-circle', text = null, options = [], cancel: cancelOpt = null, focus = 'option', onPick, onCancel }) {
+function AskDialog({ title, icon = 'help-circle', text = null, options = [], cancel: cancelOpt = null, passive = false, onPick, onCancel }) {
   const t = useStrings();
   const cancel = cancelOpt ?? t.common.cancel;
   const cancelIcon = typeof cancel === 'object' && cancel ? cancel.icon : null;
   const cancelLabel = typeof cancel === 'object' && cancel ? cancel.label : cancel;
   const danger = options.some((o) => o.tone === 'danger');
   return (
-    <Dialog title={title} icon={icon} onDismiss={onCancel} tone={danger ? 'danger' : 'default'}
+    <Dialog title={title} icon={icon} onDismiss={onCancel} tone={danger ? 'danger' : 'default'} passive={passive}
       hint={<><Kbd>Esc</Kbd> {t.app.dialog.escCancels}{/* i18n-ok: the key's name */}</>}
       footer={(
         <>
-          <button type="button" className="btn btn-md" autoFocus={focus === 'cancel'} onClick={onCancel}>{cancelIcon && <><Icon name={cancelIcon} />{' '}</>}{cancelLabel}</button>
+          <button type="button" className="btn btn-md" onClick={onCancel}>{cancelIcon && <><Icon name={cancelIcon} />{' '}</>}{cancelLabel}</button>
           <span className="modal-spacer" />
           {options.map((o, i) => (
             <button type="button" key={o.label} className={`btn btn-${o.tone === 'danger' ? 'danger-solid' : o.tone === 'warn' ? 'warn' : 'primary'} btn-md`}
-              autoFocus={focus !== 'cancel' && i === 0} onClick={() => onPick(o.value ?? o.label)}>
+              data-primary={i === 0 ? true : undefined} autoFocus={!passive && i === 0} onClick={() => onPick(o.value ?? o.label)}>
               {o.icon && <><Icon name={o.icon} />{' '}</>}{o.label}
             </button>
           ))}

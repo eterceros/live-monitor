@@ -78,7 +78,7 @@ export default function MetricsDialog({ project, onClose }) {
   return (
     <Dialog
       title={tm.title} icon="timer" className="metrics-dialog" onDismiss={onClose}
-      footer={<><span className="modal-spacer" /><button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button></>}
+      footer={<><span className="modal-spacer" /><button type="button" className="btn btn-ghost btn-md" data-primary onClick={onClose}>{t.common.close}</button></>}
     >
       {error && <p className="modal-caption">{fill(tm.loadFailed, { error })}</p>}
       {!agg && !error && <p className="modal-caption">{t.common.loading}</p>}

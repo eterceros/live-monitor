@@ -68,3 +68,10 @@
   .modal-foot .btn { width: 100%; justify-content: center; }
   .dlg-hint { margin-right: 0; }
 }
+
+/* The button Enter will press: ringed while it has the focus, and while the
+   focus is on the window itself or a field (see Dialog.jsx). */
+.modal:focus, .modal:focus-visible { outline: none; }
+.modal [data-primary]:focus,
+.modal:not(.dlg-passive):focus [data-primary]:enabled,
+.modal:not(.dlg-passive):has(input:focus) [data-primary]:enabled { outline: 2px solid var(--accent); outline-offset: 2px; }

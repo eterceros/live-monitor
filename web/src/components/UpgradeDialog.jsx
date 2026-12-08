@@ -486,7 +486,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
         icon={result.state === 'done' ? 'check-circle' : 'alert-triangle'}
         wide className="upgrade-dialog upgrade-dialog-result"
         onDismiss={acknowledge}
-        footer={<><span className="modal-spacer" /><button className="btn btn-primary btn-md" onClick={acknowledge}>{all.common.close}</button></>}
+        footer={<><span className="modal-spacer" /><button className="btn btn-primary btn-md" data-primary onClick={acknowledge}>{all.common.close}</button></>}
       >
         <section className="upgrade-section"><ResultSummary job={result} /></section>
         <section className="upgrade-section">
@@ -509,7 +509,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
         onDismiss={confirming ? null : onClose}
         footer={(
           <>
-            <button className="btn btn-ghost btn-md" onClick={onClose}>{all.common.close}</button>
+            <button className="btn btn-ghost btn-md" data-primary onClick={onClose}>{all.common.close}</button>
             <span className="modal-spacer" />
             {waiting && <button className="btn btn-danger btn-md" disabled={posting} onClick={cancel}>{t.cancelUpgrade}</button>}
             {waiting && <button className="btn btn-warn btn-md" disabled={posting} onClick={() => request({ now: true })}>{t.updateNow}</button>}
@@ -550,13 +550,13 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
           <span className="modal-spacer" />
           {hasReasons ? (
             <>
-              <button className="btn btn-primary btn-md" disabled={!canRequest} onClick={() => request()}>
+              <button className="btn btn-primary btn-md" data-primary disabled={!canRequest} onClick={() => request()}>
                 {posting ? t.sending : t.schedule}
               </button>
               <button className="btn btn-warn btn-md" disabled={!canRequest} onClick={() => request({ now: true })}>{t.updateNow}</button>
             </>
           ) : (
-            <button className="btn btn-primary btn-md" disabled={!canRequest} onClick={() => request()}>
+            <button className="btn btn-primary btn-md" data-primary disabled={!canRequest} onClick={() => request()}>
               {posting ? t.sending : t.update}
             </button>
           )}

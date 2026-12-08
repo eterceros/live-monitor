@@ -287,14 +287,14 @@ export default function App() {
   // load; `seen` is written as it shows so no other device offers it again,
   // and «Más tarde» clears it again so the snooze can expire into a new offer.
   // The offer itself, shared by the automatic path and the «Buscar actualizaciones» button.
-  const offerUpgrade = (sdk) => {
+  const offerUpgrade = (sdk, { unasked = false } = {}) => {
     const latest = sdk.latest;
     const setPrefs = (patch) => writeUpgrade((u) => (u ? { ...u, settings: { ...(u.settings ?? {}), ...patch } } : u));
     setPrefs({ seen: latest });
     api.markUpgradeSeen(latest).catch((e) => console.warn('upgrade notice:', e.message)); // i18n-ok: console diagnostic
     setOfferOpen(true);
     ask({
-      title: t.app.offer.title, icon: 'arrow-up',
+      title: t.app.offer.title, icon: 'arrow-up', passive: unasked,
       text: fill(t.app.offer.text, { current: sdk.current, latest, cli: sdk.cli ? fill(t.app.offer.pairedCli, { cli: sdk.cli }) : '' }),
       options: [
         { value: 'now', label: t.app.offer.now, description: t.app.offer.nowHint },
@@ -322,7 +322,7 @@ export default function App() {
     // (and «Más tarde» would snooze the offer for a day).
     if (upgradeDialog || moveDialog || taskDialog || offerOpen) return;
     upgradeOffered.current = true;
-    offerUpgrade(upgrade.sdk);
+    offerUpgrade(upgrade.sdk, { unasked: true });
   }, [upgrade, upgradeDialog, moveDialog, taskDialog, offerOpen]);
 
   // «Buscar actualizaciones»: a fresh check, and a click means «now» — the offer
@@ -764,7 +764,7 @@ export default function App() {
         title: t.app.reviewer.noneTitle, icon: 'user',
         text: fill(t.app.reviewer.removeText, { login: current, project: projects.find((p) => p.id === project)?.name ?? project }),
         options: [{ value: true, label: t.app.reviewer.remove, tone: 'warn', description: t.app.reviewer.noneHint }],
-        cancel: t.app.reviewer.leave, focus: 'cancel',
+        cancel: t.app.reviewer.leave,
       });
       if (!ok) return;
     }
@@ -777,7 +777,7 @@ export default function App() {
         title: t.app.reviewer.askTitle, icon: 'user',
         text: fill(t.app.reviewer.removeText, { login: current, project: projects.find((p) => p.id === project)?.name ?? project }),
         options: [{ value: true, label: t.app.reviewer.remove, tone: 'warn', description: t.app.reviewer.askHint }],
-        cancel: t.app.reviewer.leave, focus: 'cancel',
+        cancel: t.app.reviewer.leave,
       });
       if (!ok) return;
     }
@@ -846,7 +846,7 @@ export default function App() {
       title: fill(t.app.stopTask.title, { issue }), icon: 'stop',
       text: fill(t.app.stopTask.text, { phase }),
       options: [{ value: true, label: t.app.stopTask.confirm, tone: 'danger', icon: 'stop', description: t.app.stopTask.confirmHint }],
-      cancel: t.app.stopTask.keep, focus: 'cancel',
+      cancel: t.app.stopTask.keep,
     });
     if (go) api.stopTask(project, issue).catch(say);
   };
@@ -887,7 +887,7 @@ export default function App() {
       const go = await ask({
         title: fill(t.app.start.title, { issue }), icon: 'rocket', text,
         options: [{ value: true, icon: 'rocket', label: t.app.start.confirm, ...(priorWork ? { tone: 'warn' } : {}) }],
-        cancel: t.app.start.leave, focus: 'cancel',
+        cancel: t.app.start.leave,
       });
       if (!go) return;
       const r = await api.startTask(task.project, issue);
@@ -1144,7 +1144,7 @@ export default function App() {
               title: fill(t.app.bootstrap.title, { issue }), icon: 'sprout',
               text: fill(t.app.bootstrap.text, { base, repo }),
               options: [{ value: true, label: t.app.bootstrap.confirm, tone: 'warn' }],
-              cancel: t.app.reviewer.leave, focus: 'cancel',
+              cancel: t.app.reviewer.leave,
             });
             if (go) api.bootstrapRepo(activeProject, issue).catch(say);
           }}
@@ -1153,7 +1153,7 @@ export default function App() {
               title: fill(t.app.base.title, { issue }), icon: 'sprout',
               text: fill(t.app.base.text, { project: activeProject, base: baseBranch }),
               options: [{ value: true, label: t.app.base.confirm, tone: 'warn' }],
-              cancel: t.app.reviewer.leave, focus: 'cancel',
+              cancel: t.app.reviewer.leave,
             });
             if (!go) return;
             api.changeBaseBranch(activeProject, { baseBranch, issue }).then((r) => {

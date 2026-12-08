@@ -63,7 +63,7 @@ export default function PrTitleDialog({ task, onClose }) {
           <span className="modal-caption">{t.caption}</span>
           <span className="modal-spacer" />
           <button className="btn btn-ghost btn-md" onClick={onClose} disabled={posting}>{t.leave}</button>
-          <button className="btn btn-primary btn-md" disabled={empty || over || posting} onClick={submit}>
+          <button className="btn btn-primary btn-md" data-primary disabled={empty || over || posting} onClick={submit}>
             {posting ? t.publishing : t.publish}
           </button>
         </>

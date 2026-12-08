@@ -36,7 +36,7 @@ export default function PublishConfirm({ questions, source = 'board', who = '', 
 
   return (
     <Dialog title={title} tone="danger" role="alertdialog" header={header} onDismiss={onDismiss}
-      dismissLabel={t.chat.publish.dismiss} className="pub-dialog"
+      dismissLabel={t.chat.publish.dismiss} className="pub-dialog" passive
       hint={<span className="pub-hint"><Kbd>Esc</Kbd>{/* i18n-ok: the key's name */} <span>{PUBLISH_COPY.escHint}</span></span>}>
       <div className="pub-body">
         <p id="pub-question" className="pub-question">{q.question}</p>

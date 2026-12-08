@@ -171,7 +171,7 @@ function ChoiceDialog({
   const title = [source === 'board' ? t.chat.asker.board : t.chat.asker.claude, who].filter(Boolean).join(' · ');
 
   return (
-    <Dialog title={title} icon="help-circle" onDismiss={onDismiss} wide className="qdialog"
+    <Dialog title={title} icon="help-circle" onDismiss={onDismiss} wide className="qdialog" passive
       footer={(
         <>
           {onSkip && source !== 'board' && (
@@ -188,8 +188,8 @@ function ChoiceDialog({
           )}
           <span className="modal-spacer" />
           {questions.length > 1 && <button className="btn btn-ghost btn-md" onClick={() => setTab((t) => Math.max(0, t - 1))} disabled={tab === 0}>{t.chat.question.previous}</button>}
-          {!last && <button className="btn btn-primary btn-md" onClick={() => setTab((t) => t + 1)} disabled={!answered(q)}>{t.chat.question.next} <Icon name="chevron-right" /></button>}
-          {last && <button className="btn btn-primary btn-md" onClick={submit} disabled={!allAnswered || busy}>{busy ? t.chat.question.submitting : t.chat.question.submit}</button>}
+          {!last && <button className="btn btn-primary btn-md" data-primary onClick={() => setTab((t) => t + 1)} disabled={!answered(q)}>{t.chat.question.next} <Icon name="chevron-right" /></button>}
+          {last && <button className="btn btn-primary btn-md" data-primary onClick={submit} disabled={!allAnswered || busy}>{busy ? t.chat.question.submitting : t.chat.question.submit}</button>}
         </>
       )}>
       {questions.length > 1 && (
