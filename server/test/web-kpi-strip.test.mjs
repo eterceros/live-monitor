@@ -66,3 +66,10 @@ test('kpi.css: phone breakpoint, scroll-snap, no hex colours', () => {
   assert.doesNotMatch(noComments, /#[0-9a-fA-F]{3,8}\b/);
   assert.doesNotMatch(noComments, /!important/);
 });
+
+test('the running-tasks figure is the hero of the strip, with a total over the machines', () => {
+  const css = readFileSync(new URL('../../web/src/styles/kpi.css', import.meta.url), 'utf8');
+  const jsx = readFileSync(new URL('../../web/src/components/kpi/KpiStrip.jsx', import.meta.url), 'utf8');
+  assert.match(css, /\.kpi-slots \.kpi-fig \{ font-size: var\(--fs-3xl\)/);
+  assert.match(jsx, /<Figure value=\{used\}/);
+});
