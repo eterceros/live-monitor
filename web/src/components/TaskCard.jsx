@@ -467,8 +467,8 @@ export default function TaskCard({
           {waitingSince != null && !park && pending?.kind !== 'question' && (
             <Chip tone="warn" icon="hourglass" title={fill(t.waitingChipTitle, { min: waitingSince })}>{waitingSince} min</Chip> /* i18n-ok: a bare unit */
           )}
-          {busy && task.timing?.wallMs != null && (
-            <Chip tone="live" icon="timer" title={t.wallTitle}>{formatMs(task.timing.wallMs)}</Chip>
+          {busy && task.timing?.workMs != null && (
+            <Chip tone="live" icon="timer" title={t.wallTitle}>{formatMs(task.timing.workMs)}</Chip>
           )}
           {task.reopenedAt && !task.prNumber && (
             /* A secondary badge, not a replacement for the status pill above:

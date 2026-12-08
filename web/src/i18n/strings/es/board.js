@@ -104,7 +104,7 @@ export default {
     waitTitle: 'Una sesión pregunta desde hace {min} min; si no contestas, Claude decide solo',
     decisionWaits: 'Te espera una decisión',
     waitingChipTitle: 'Esperando tu decisión desde hace {min} min',
-    wallTitle: 'Tiempo total de la tarea desde que arrancó',
+    wallTitle: 'Tiempo de trabajo del agente en esta tarea',
     reopened: 'Reabierta',
     reopenedTitle: 'El issue se reabrió tras un PR mergeado; el tablero empieza un ciclo nuevo sobre la misma rama',
     unassignedTitle: 'El issue ya no es tuyo en GitHub. Cuando la vuelta en curso termine, la tarea se oculta; si te lo reasignan, vuelve sola',

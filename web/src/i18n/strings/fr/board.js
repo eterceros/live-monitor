@@ -102,7 +102,7 @@ export default {
     waitTitle: 'Une session pose une question depuis {min} min ; si tu ne réponds pas, Claude décide seul',
     decisionWaits: 'Une décision t’attend',
     waitingChipTitle: 'En attente de ta décision depuis {min} min',
-    wallTitle: 'Temps total de la tâche depuis son démarrage',
+    wallTitle: 'Temps de travail de l’agent sur cette tâche',
     reopened: 'Rouverte',
     reopenedTitle: 'L’issue a été rouverte après une PR fusionnée ; le tableau démarre un nouveau cycle sur la même branche',
     unassignedTitle: 'L’issue n’est plus à toi sur GitHub. Quand le tour en cours se termine, la tâche est masquée ; si elle t’est réassignée, elle revient toute seule',
