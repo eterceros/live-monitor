@@ -209,7 +209,7 @@ export default function CloseIssueDialog({ task, onClose }) {
           <button className="btn btn-ghost btn-md" onClick={onClose} disabled={publishing}>{t.leave}</button>
           {/* `warn`, not `danger`: red is for irreversible local destruction,
               and a closed issue reopens with one click. */}
-          <button className="btn btn-warn btn-md" disabled={blocked} onClick={() => submit(false)}>
+          <button className="btn btn-warn btn-md" data-primary disabled={blocked} onClick={() => submit(false)}>
             {publishing ? t.closing : <><Icon name="lock"/> {t.closeBtn}</>}
           </button>
         </>

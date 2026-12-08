@@ -132,7 +132,7 @@ export default function InstallDepsDialog({ project, name, focusMachine = null, 
           <span className="modal-caption pm-note">{d.neverDeletes}</span>
           <span className="modal-spacer" />
           <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button>
-          <button type="button" className="btn btn-primary btn-md" disabled={saving || !(changed || alreadyAllowed)} onClick={confirm}>
+          <button type="button" className="btn btn-primary btn-md" disabled={saving || !(changed || alreadyAllowed)} data-primary onClick={confirm}>
             {saving ? d.saving : d.confirm}
           </button>
         </>

@@ -70,14 +70,14 @@ export default function CreateTaskDialog({ owner, chatId, onClose }) {
   const footer = phase === 'done' ? (
     <>
       <span className="modal-spacer" />
-      <button type="button" className="btn btn-primary btn-md" onClick={onClose}>{t.common.close}</button>
+      <button type="button" className="btn btn-primary btn-md" data-primary onClick={onClose}>{t.common.close}</button>
     </>
   ) : (
     <>
       <span className="modal-spacer" />
       <button type="button" className="btn btn-ghost btn-md" onClick={onClose} disabled={phase === 'creating'}>{t.common.cancel}</button>
       {phase === 'ready' && !title && !body && error && <button type="button" className="btn btn-md" onClick={draft}>{t.common.retry}</button>}
-      <button type="button" className="btn btn-primary btn-md" onClick={confirm} disabled={!canConfirm}>
+      <button type="button" className="btn btn-primary btn-md" data-primary onClick={confirm} disabled={!canConfirm}>
         {phase === 'creating' ? d.creating : d.confirm}
       </button>
     </>

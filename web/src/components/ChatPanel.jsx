@@ -136,7 +136,7 @@ export default function ChatPanel({
   const { ask, notice } = useDialog();
   const CONFIRM_MODEL_SWITCH = {
     title: t.chat.panel.modelSwitch.title, icon: 'brain', text: t.chat.panel.modelSwitch.text,
-    options: [{ value: true, label: t.chat.panel.modelSwitch.confirm }], cancel: t.chat.panel.modelSwitch.cancel, focus: 'cancel',
+    options: [{ value: true, label: t.chat.panel.modelSwitch.confirm }], cancel: t.chat.panel.modelSwitch.cancel,
   };
   const say = (e) => notice(typeof e === 'string' ? e : e.message);
   // The dialog for what this chat waits on, dismissable on this device: the
@@ -223,7 +223,7 @@ export default function ChatPanel({
     const go = await ask({
       title: fill(t.chat.panel.clearChatTitle, { title: c.title }), icon: 'trash',
       text: [plural(c.messageCount ?? 0, t.chat.panel.clearChatText), isTaskMain(c) ? t.chat.panel.clearChatMain : null].filter(Boolean).join(' '),
-      options: [{ value: true, label: t.chat.panel.clearChat, tone: 'danger' }], cancel: t.chat.panel.keep, focus: 'cancel',
+      options: [{ value: true, label: t.chat.panel.clearChat, tone: 'danger' }], cancel: t.chat.panel.keep,
     });
     if (!go) return false;
     try {

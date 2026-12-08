@@ -1,0 +1,59 @@
+import { test, expect } from '@playwright/test';
+
+test.beforeEach(async ({ page }) => { await page.goto('/test/browser/dialogKeys.html'); });
+
+const opener = (page, name) => page.getByRole('button', { name, exact: true });
+
+test('Enter accepts a confirmation, ringed, and focus returns to the opener', async ({ page }) => {
+  await opener(page, 'ask').press('Enter');
+  const primary = page.getByRole('button', { name: 'Delete' });
+  await expect(primary).toBeFocused();
+  await expect(primary).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#log')).toHaveText('yes');
+  await expect(opener(page, 'ask')).toBeFocused();
+});
+
+test('a held Enter does not confirm; Tab stays inside; Enter on Cancel cancels', async ({ page }) => {
+  await opener(page, 'ask').focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.locator('#log')).toHaveText('');
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(() => Boolean(document.activeElement.closest('.modal')))).toBe(true);
+  }
+  await page.locator('.modal-foot button').first().press('Enter');
+  await expect(page.locator('#log')).toHaveText('null');
+});
+
+test('an unasked confirmation ignores Enter; Escape still closes it', async ({ page }) => {
+  await opener(page, 'unasked').click();
+  await expect(page.getByRole('dialog')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#log')).toHaveText('null');
+});
+
+test('Enter in an input submits; in a textarea only Ctrl+Enter does', async ({ page }) => {
+  await opener(page, 'form').click();
+  await page.getByLabel('body').press('Enter');
+  await expect(page.getByLabel('body')).toHaveValue('\n');
+  await page.getByLabel('name').dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true });
+  await expect(page.locator('#log')).toHaveText('');
+  await page.getByLabel('name').press('Enter');
+  await expect(page.locator('#log')).toHaveText('sent');
+  await opener(page, 'form').click();
+  await page.getByLabel('body').press('Control+Enter');
+  await expect(page.locator('#log')).toHaveText('sent,sent');
+});
+
+test('the publish gate starts on No', async ({ page }) => {
+  await opener(page, 'publish').click();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#log')).toHaveText('No');
+});

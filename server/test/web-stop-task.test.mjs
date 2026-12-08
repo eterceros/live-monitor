@@ -18,9 +18,9 @@ test('api.stopTask posts to the stop route; api.setPlanChangeApproval sends {mod
   assert.match(api, /setPlanChangeApproval: \(project, issue, mode\) => send\(`\$\{T\(project, issue\)\}\/plan-change-approval`, \{ mode \}\)/);
 });
 
-test('App asks before stopping, starting on «Dejarla seguir», and wires the card and the task chat', () => {
+test('App asks before stopping, and wires the card and the task chat', () => {
   assert.equal(es.app.stopTask.keep, 'Dejarla seguir');
-  assert.match(app, /cancel: t\.app\.stopTask\.keep, focus: 'cancel'/);
+  assert.match(app, /cancel: t\.app\.stopTask\.keep,/);
   assert.match(app, /if \(go\) api\.stopTask\(project, issue\)\.catch\(say\)/);
   assert.match(app, /onStopTask=\{\(issue\) => stopTask\(activeProject, issue\)\}/);
   assert.match(app, /onStopTask=\{chatTask\.kind === 'project' \? null : \(issue\) => stopTask\(chatTask\.project, issue\)\}/);

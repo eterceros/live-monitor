@@ -129,12 +129,12 @@ export default function LoginDialog({ machine, onClose, onFinished = null }) {
       <button className="btn btn-ghost btn-md" disabled={posting} onClick={onClose}>{t.common.cancel}</button>
       <span className="modal-spacer" />
       {idle ? (
-        <button className="btn btn-primary btn-md" disabled={posting} onClick={() => start(false)}>
+        <button className="btn btn-primary btn-md" data-primary disabled={posting} onClick={() => start(false)}>
           {posting ? t.topbar.loginDialog.starting : t.topbar.login.renew}
         </button>
       ) : (
         <>
-          <button className="btn btn-primary btn-md" disabled={posting} onClick={() => start(false)}>{t.topbar.loginDialog.waitButton}</button>
+          <button className="btn btn-primary btn-md" data-primary disabled={posting} onClick={() => start(false)}>{t.topbar.loginDialog.waitButton}</button>
           <button className="btn btn-danger btn-md" disabled={posting} onClick={() => start(true)}>{t.topbar.loginDialog.forceButton}</button>
         </>
       )}
@@ -147,7 +147,7 @@ export default function LoginDialog({ machine, onClose, onFinished = null }) {
   ) : (
     <>
       <span className="modal-spacer" />
-      <button className="btn btn-primary btn-md" onClick={onClose}>{t.common.close}</button>
+      <button className="btn btn-primary btn-md" data-primary onClick={onClose}>{t.common.close}</button>
     </>
   );
 
@@ -202,9 +202,8 @@ export default function LoginDialog({ machine, onClose, onFinished = null }) {
               <input className="dlg-b-field"
                 type="text" autoComplete="off" spellCheck={false} placeholder={t.topbar.loginDialog.codePlaceholder}
                 value={code} onChange={(e) => setCode(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' /* i18n-ok: a key name */) sendCode(); }}
               />
-              <button className="btn btn-primary btn-md" disabled={posting || !code.trim()} onClick={sendCode}>{t.topbar.loginDialog.sendCode}</button>
+              <button className="btn btn-primary btn-md" data-primary disabled={posting || !code.trim()} onClick={sendCode}>{t.topbar.loginDialog.sendCode}</button>
               </div>
             </details>
           )}
