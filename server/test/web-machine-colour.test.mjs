@@ -39,7 +39,7 @@ test('every machine colour exists in both themes and none is a state colour', ()
 
 test('the card shows its machine always, as a bar on top and a chip of its colour', () => {
   const card = read('components', 'TaskCard.jsx');
-  assert.match(card, /busy && 'tc-live', 'tc-machine'\]/);
+  assert.match(card, /busy && 'tc-live', 'tc-machine', /);
   assert.match(card, /className=\{cls\} style=\{\{ '--mc': machineColour\(machine, machines\) \}\}/);
   assert.match(card, /<span className="tc-machine-chip" title=\{fill\(t\.runsOn, \{ machine \}\)\}>/);
   assert.doesNotMatch(card, /machine !== 'local' \|\| otherPlaces\.length > 0/, 'shown for the local machine too');
