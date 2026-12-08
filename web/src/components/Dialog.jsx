@@ -6,6 +6,8 @@ import { useStrings } from '../i18n/useStrings.js';
 // Open dialogs, oldest first: the keys belong to the topmost one only.
 const openDialogs = [];
 
+/** How long after opening an Enter is still taken for the one that opened it. */
+const OPENING_MS = 300;
 // What Enter already activates by itself.
 const OWN_ENTER = 'button, a[href], select, summary, [role="button"], [role="tab"], [role="radio"], [role="checkbox"], [role="menuitem"], input[type="button"], input[type="submit"]';  // i18n-ok: a CSS selector
 const TABBABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';  // i18n-ok: a CSS selector
@@ -79,12 +81,15 @@ export default function Dialog({
     return () => window.removeEventListener('keydown', onKey);
   }, [onDismiss]);
   useEffect(() => {
-    // A held or composing Enter is stopped before any control or handler sees it,
-    // so the press that opened the dialog cannot also answer it.
+    // A held or composing Enter, or one right on top of the opening, is stopped
+    // before any control or handler sees it, so the press that opened the dialog
+    // (or its double) cannot also answer it.
+    const openedAt = performance.now();
     const guard = (e) => {
       if (e.key !== 'Enter' /* i18n-ok: a key name */ || openDialogs[openDialogs.length - 1] !== token.current) return;
       const composing = e.isComposing || e.keyCode === 229;
-      if (!composing && (!e.repeat || e.target.tagName === 'TEXTAREA')) return;
+      const early = performance.now() - openedAt < OPENING_MS;
+      if (!composing && !early && (!e.repeat || e.target.tagName === 'TEXTAREA')) return;
       if (!composing) e.preventDefault();
       e.stopPropagation();
     };
@@ -98,6 +103,9 @@ export default function Dialog({
       if (at.closest?.(OWN_ENTER)) return;
       const chord = e.ctrlKey || e.metaKey;
       if (!chord && (passive || at.tagName === 'TEXTAREA')) return;
+      // A dialog that appeared on its own takes a chord only from inside its own
+      // fields: the one typed to send a chat message must not approve a plan.
+      if (passive && (at === el || at === document.body)) return;
       const primary = el.querySelector('[data-primary]');
       if (!primary || primary.disabled) return;
       e.preventDefault();
