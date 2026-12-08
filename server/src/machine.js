@@ -10,6 +10,7 @@ import { DEFAULT_PROJECT_ID } from './keys.js';
 import { projectOf } from './projects.js';
 import { RunnerMachine } from './runner-client.js';
 import { createZenProxy } from './zen-proxy.js';
+import { endHolders } from './holders.js';
 
 /** The process starter behind `handle.kill`'s taskkill; a seam so a test can observe it. */
 export const procTools = { spawn: (...args) => spawn(...args) };
@@ -310,6 +311,9 @@ class LocalDaemons {
     }
     return found;
   }
+
+  /** Ends what runs inside `dir`; see `endHolders` in `holders.js`. */
+  endInside(dir, opts) { return endHolders(dir, opts); }
 
   /** Ends a process tree by pid — the only way to reach one we did not spawn. */
   async kill(pid) {

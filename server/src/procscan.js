@@ -26,7 +26,7 @@ import path from 'node:path';
 const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
 const readLink = (file) => { try { return readlinkSync(file); } catch { return null; } };
 
-/** Every process `/proc` lets this user see: `{ pid, ppid, comm, exe, cwd, argv }`. */
+/** Every process `/proc` lets this user see: `{ pid, ppid, start, comm, exe, cwd, argv }`. */
 export function listProcesses(procRoot = '/proc') {
   let names;
   try { names = readdirSync(procRoot); } catch { return []; }
@@ -39,9 +39,11 @@ export function listProcesses(procRoot = '/proc') {
     // `pid (comm) state ppid …`: comm may hold spaces and parentheses.
     const close = stat.lastIndexOf(')');
     const comm = stat.slice(stat.indexOf('(') + 1, close);
-    const ppid = Number(stat.slice(close + 2).split(' ')[1]);
+    const fields = stat.slice(close + 2).split(' ');
+    const ppid = Number(fields[1]);
+    const start = Number(fields[19]) || 0;
     const argv = (readText(path.join(dir, 'cmdline')) ?? '').split('\0').filter(Boolean);
-    out.push({ pid: Number(name), ppid, comm, exe: readLink(path.join(dir, 'exe')), cwd: readLink(path.join(dir, 'cwd')), argv });
+    out.push({ pid: Number(name), ppid, start, comm, exe: readLink(path.join(dir, 'exe')), cwd: readLink(path.join(dir, 'cwd')), argv });
   }
   return out;
 }

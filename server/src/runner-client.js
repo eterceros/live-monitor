@@ -443,6 +443,18 @@ class RemoteDaemons {
 
   async find(prefix, binNames = []) { return (await this.m._json('/daemon/find', { prefix, binNames })).value; }
   async kill(pid) { await this.m._json('/daemon/kill', { pid }); }
+
+  /** The processes still inside `dir` after ending them there. A runner not yet updated has no such route. */
+  async endInside(dir, { onLine } = {}) {
+    try {
+      const { lines = [], left = [] } = await this.m._json('/daemon/end-inside', { dir });
+      for (const line of lines) onLine?.(line);
+      return left;
+    } catch (e) {
+      onLine?.(`could not end the processes inside the worktree: ${e.message}`);
+      return [];
+    }
+  }
 }
 
 /**

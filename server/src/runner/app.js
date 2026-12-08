@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { LocalMachine } from '../machine.js';
+import { captureTree, endCaptured } from '../holders.js';
 import { PROJECT_WORKTREE_DIR } from '../keys.js';
 import { readOwnUnit, unitFromCgroup } from '../systemd.js';
 
@@ -190,6 +191,13 @@ export function createRunner({
   app.post('/daemon/find', async (req, res) => res.json({ value: await machine.daemon.find(req.body?.prefix, req.body?.binNames ?? []) }));
   app.post('/daemon/kill', async (req, res) => { await machine.daemon.kill(Number(req.body?.pid)); res.json({ value: true }); });
 
+  app.post('/daemon/end-inside', async (req, res) => {
+    const lines = [];
+    const dir = String(req.body?.dir ?? '');
+    const left = path.isAbsolute(dir) ? await machine.daemon.endInside(dir, { onLine: (l) => lines.push(l) }) : [];
+    res.json({ lines, left });
+  });
+
   const server = createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
@@ -300,6 +308,21 @@ function serveDaemon(ws, machine) {
  */
 function serveClaude(ws, claudeCommand) {
   let child = null;
+  let tree = [];   // the CLI and what hangs below it, as last seen while it was alive
+  const running = () => child.exitCode === null && child.signalCode === null;
+  /** Looks at the tree first, then acts: once the CLI is gone its children cannot be found. */
+  const afterLooking = async (act) => {
+    if (running()) {
+      const seen = await captureTree(child.pid).catch(() => []);
+      if (seen.length) tree = seen;
+    }
+    act();
+  };
+  const endTree = () => { endCaptured(tree).catch((e) => console.warn(`[runner] ending a session's processes: ${e.message}`)); };
+  const stop = (name) => afterLooking(() => {
+    try { child.kill(name); } catch { /* gone */ }
+    setTimeout(endTree, 1_000).unref();
+  });
   const send = (obj) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj)); };
   ws.on('message', (raw) => {
     let msg;
@@ -322,18 +345,18 @@ function serveClaude(ws, claudeCommand) {
       child.stdout.on('data', (b) => send({ stdout: b.toString('utf8') }));
       child.stderr.on('data', (b) => send({ stderr: b.toString('utf8') }));
       child.on('error', (e) => send({ error: e.message }));
+      child.on('exit', endTree);
       child.on('exit', (code, signal) => { send({ exit: { code, signal } }); ws.close(); });
     } else if (child && typeof msg.stdin === 'string') {
       child.stdin.write(msg.stdin);
     } else if (child && msg.end) {
-      child.stdin.end();
+      // Not ended here: the CLI may still be working. Its children go when it does.
+      afterLooking(() => child.stdin.end());
     } else if (child && msg.kill) {
-      try { child.kill(msg.kill === true ? 'SIGTERM' : msg.kill); } catch { /* gone */ }
+      stop(msg.kill === true ? 'SIGTERM' : msg.kill);
     }
   });
   ws.on('close', () => {
-    if (child && child.exitCode === null) {
-      try { child.kill('SIGTERM'); } catch { /* gone */ }
-    }
+    if (child && running()) stop('SIGTERM');
   });
 }
