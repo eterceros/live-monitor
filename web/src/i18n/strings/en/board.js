@@ -173,6 +173,8 @@ export default {
     conflictMain: 'conflict with main',
     behind: { one: '{n} commit behind', other: '{n} commits behind' },
     deleteFailed: 'Could not delete the worktree on {machine}:',
+    deleteInUse: 'Not deleted: close your terminal or editor on {machine} and delete again.',
+    deleteDetails: 'Details',
     cleanupPending: 'Cleanup pending, will retry:',
     failedIn: 'Failed at {phase}:',
     emptyRepo: 'The repository is empty: it has no commits, and without a base branch worktrees cannot be created or PRs opened.',

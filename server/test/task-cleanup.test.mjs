@@ -154,3 +154,96 @@ test('an image rebuilt from cache counts from when it was tagged', async (t) => 
   assert.deepEqual(await removeTaskDocker(task, machine, wt, { projects: ['app-18080'] }), []);
   assert.deepEqual(removed, ['image rm rebuilt']);
 });
+
+const SEC = '2026-02-01T10:00:00Z';
+const run = (Id, Mounts, extra = {}) => ({ Id, Name: `/${Id}`, Created: '2026-02-01T10:00:00.5Z', Config: { Labels: {} }, Mounts, ...extra });
+const bind = (Source) => ({ Type: 'bind', Source });
+const named = (Name) => ({ Type: 'volume', Name });
+const loose = (Name, CreatedAt = SEC) => ({ Name, CreatedAt, Labels: null });
+
+/** Like `fake`, with a plain `volume ls` too. */
+function plain(t, { containers, volumes, fail = () => false }) {
+  const removed = [];
+  const real = dockerHooks.exec;
+  const touch = store.touch;
+  t.after(() => { dockerHooks.exec = real; store.touch = touch; });
+  store.touch = () => {};
+  dockerHooks.exec = async (_machine, args) => {
+    const ok = (stdout = '') => ({ ok: true, code: 0, stdout, stderr: '' });
+    const [a, b] = args;
+    if (a === 'ps') return ok(containers.map((c) => c.Id).join('\n'));
+    if (a === 'inspect') return ok(JSON.stringify(containers.filter((c) => args.includes(c.Id))));
+    if (b === 'ls') return ok(a === 'volume' && !args.includes('--filter') ? volumes.map((v) => v.Name).join('\n') : '');
+    if (b === 'inspect') return ok(JSON.stringify(volumes.filter((v) => args.includes(v.Name))));
+    if (fail(args)) return { ok: false, code: 1, stdout: '', stderr: 'volume is in use' };
+    removed.push(args.join(' '));
+    return ok();
+  };
+  return removed;
+}
+
+test('a plain container bind-mounting only this worktree is the task\'s', async (t) => {
+  const removed = plain(t, {
+    volumes: [],
+    containers: [
+      run('mine', [bind(path.join(wt, 'src')), bind(path.resolve('/home/cache'))]),
+      run('older', [bind(wt)], { Created: OLD }),
+      run('sibling', [bind(`${wt}-2`)]),
+      run('both', [bind(wt), bind(`${wt}-2`)]),
+      run('all', [bind(root)]),
+      run('labelled', [bind(wt)], { Config: { Labels: { [DOCKER_LABEL]: 'other' } } }),
+      run('composed', [bind(wt)], { Config: { Labels: { 'com.docker.compose.project': 'x', 'com.docker.compose.project.working_dir': path.resolve('/elsewhere') } } }),
+    ],
+  });
+  await removeTaskDocker({ ...task }, machine, wt);
+  assert.deepEqual(removed, ['rm -f -v mine']);
+});
+
+test('Docker Desktop\'s spelling of a Windows bind source is understood', async (t) => {
+  const win = { ...machine, platform: 'win32', path: path.win32 };
+  const removed = plain(t, {
+    volumes: [],
+    containers: [
+      run('vm', [bind('/run/desktop/mnt/host/c/w/fix-12-slug')]),
+      run('mac', [bind('/host_mnt/c/W/Fix-12-slug/src')]),
+      run('no', [bind('/run/desktop/mnt/host/d/w/fix-12-slug')]),
+    ],
+  });
+  await removeTaskDocker({ ...task }, win, 'C:\\w\\fix-12-slug');
+  assert.deepEqual(removed, ['rm -f -v vm', 'rm -f -v mac']);
+});
+
+test('only a volume born with a task container and used by nobody else is removed', async (t) => {
+  const removed = plain(t, {
+    containers: [
+      run('mine', ['born', 'earlier', 'later', 'shared', 'tagged'].map(named), { Config: { Labels: { [DOCKER_LABEL]: worktreeId(machine, wt) } } }),
+      run('theirs', [named('shared')]),
+    ],
+    volumes: [
+      loose('born'), loose('shared'), loose('unmounted'),
+      loose('earlier', '2026-02-01T09:59:59Z'), loose('later', '2026-02-01T10:05:00Z'),
+      { Name: 'tagged', CreatedAt: SEC, Labels: { 'com.docker.compose.project': 'perf' } },
+    ],
+  });
+  const own = { ...task };
+  assert.deepEqual(await removeTaskDocker(own, machine, wt), []);
+  assert.deepEqual(removed, ['rm -f -v mine', 'volume rm born']);
+  assert.deepEqual(own.dockerVolumes.local, []);
+});
+
+test('a recorded volume outlives its container in the record, unless made again', async (t) => {
+  const own = { ...task };
+  const mine = run('mine', [named('a'), named('b')], { Config: { Labels: { [DOCKER_LABEL]: worktreeId(machine, wt) } } });
+  plain(t, { containers: [mine], volumes: [loose('a'), loose('b')] });
+  await recordComposeProjects(own, machine, wt);
+  assert.deepEqual(own.dockerVolumes.local.map((v) => v.name), ['a', 'b']);
+
+  const volumes = [loose('a'), loose('b', NEW.replace('02-01', '03-01'))];
+  const removed = plain(t, { containers: [], volumes, fail: () => true });
+  assert.equal((await removeTaskDocker(own, machine, wt)).length, 1);
+  assert.deepEqual(own.dockerVolumes.local.map((v) => v.name), ['a']);
+  assert.deepEqual(removed, []);
+  const later = plain(t, { containers: [], volumes });
+  await removeTaskDocker(own, machine, wt);
+  assert.deepEqual(later, ['volume rm a']);
+});

@@ -181,3 +181,13 @@ test('removeWorktree en Windows: si el proceso no muere, falla enseguida y lo no
   await assert.rejects(() => removeWorktree(w.machine, wt), /pid 4242 \(node rebuild\)/);
   assert.ok(existsSync(wt));
 });
+
+test('removeWorktree: your own terminal inside is marked, so the card can lead with the action', async (t) => {
+  const saved = { ...trashHooks };
+  t.after(() => restore(saved));
+  const w = world();
+  const wt = w.add('feat-9');
+  trashHooks.endHolders = async () => [{ pid: 7, what: 'pwsh', spared: true }];
+  await assert.rejects(() => removeWorktree(w.machine, wt), { code: 'worktree_in_use', message: /close it and delete again: pid 7/ });
+  assert.ok(existsSync(wt));
+});

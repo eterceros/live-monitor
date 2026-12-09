@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -54,7 +55,11 @@ test('skill create-issue: the project names the default assignee, not the skill'
 // The board is a project of itself: its sessions load everything under `.claude/skills/`. Reference
 // skills written for another repo (the AIDLC ones live under `.agents/reference/skills/`) must not
 // sit there, or a fix session would obey rules that are false for this repo.
+//
+// Only what git tracks (committed or staged) counts: that is what a task worktree gets. A skill
+// someone keeps untracked in their own checkout is their machine's setup, not the repo's.
 test('.claude/skills solo contiene las skills del tablero', () => {
-  const listed = fs.readdirSync(SKILLS, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  const tracked = execFileSync('git', ['ls-files', '-z', '--', '.claude/skills'], { cwd: REPO, encoding: 'utf8' });
+  const listed = [...new Set(tracked.split('\0').filter(Boolean).map((file) => file.split('/')[2]))].sort();
   assert.deepEqual(listed, [...NAMES].sort());
 });

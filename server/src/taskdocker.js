@@ -6,7 +6,12 @@ import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
  * guess:
  *
  * - a container is the task's when compose says it was started from a folder
- *   inside the worktree, or it carries the worktree's label;
+ *   inside the worktree, or it carries the worktree's label, or (outside
+ *   compose) it was created after the task and bind-mounts the worktree and no
+ *   other task's;
+ * - a volume with no labels is the task's when it came into being with one of
+ *   those containers (`docker run -v name:/path`) and no other container
+ *   mounts it. Being mounted is not enough: that one may be anybody's data;
  * - a volume, network or image is the task's when it carries the label, or
  *   belongs to a compose project whose name is the task's own (it holds the
  *   worktree's folder name or a port the board gave the task), that no other
@@ -17,6 +22,8 @@ import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
 const COMPOSE_PROJECT = 'com.docker.compose.project';
 const WORKING_DIR = 'com.docker.compose.project.working_dir';
+/** Docker makes a missing volume while it creates the container: seconds apart. */
+const BORN_WITH_MS = 10_000;
 
 /** Test seam. Under `node --test` the real docker is never called. */
 export const dockerHooks = {
@@ -48,28 +55,73 @@ function within(machine, dir, root) {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${machine.path.sep}`) && !machine.path.isAbsolute(rel));
 }
 
-function ownsContainer(machine, wt, c) {
+/** A bind source as the machine writes paths: Docker Desktop shows `C:\x` as its VM sees it. */
+function hostPath(machine, source) {
+  const m = machine.platform === 'win32' && /^\/(?:run\/desktop\/mnt\/host|host_mnt)\/([a-z])(\/.*)?$/i.exec(source);
+  return m ? `${m[1]}:${m[2] ?? '/'}` : source;
+}
+
+function bindsOnlyThisWorktree(machine, wt, c) {
+  const sources = (c.Mounts ?? []).filter((m) => m.Type === 'bind' && m.Source).map((m) => hostPath(machine, m.Source));
+  const root = machine.path.dirname(wt);
+  return sources.some((s) => within(machine, s, wt))
+    // The worktrees' root, or another worktree in it: not this task's alone.
+    && sources.every((s) => within(machine, s, wt) || !within(machine, s, root));
+}
+
+function ownsContainer(task, machine, wt, c) {
   const labels = c.Config?.Labels ?? {};
-  return labels[DOCKER_LABEL] === worktreeId(machine, wt)
-    || Boolean(labels[WORKING_DIR]) && within(machine, labels[WORKING_DIR], wt);
+  if (labels[DOCKER_LABEL] === worktreeId(machine, wt)) return true;
+  if (labels[WORKING_DIR]) return within(machine, labels[WORKING_DIR], wt);
+  return !labels[DOCKER_LABEL] && !labels[COMPOSE_PROJECT]
+    && Date.parse(c.Created) >= Date.parse(task.createdAt ?? '')
+    && bindsOnlyThisWorktree(machine, wt, c);
+}
+
+const mounted = (c) => (c.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => m.Name);
+const volumeNames = (machine) => ids(machine, ['volume', 'ls', '-q']);
+
+/**
+ * Writes down the volumes born with the task's containers, while the containers
+ * are there to prove it. The date tells a later volume of the same name apart.
+ */
+async function recordVolumes(task, machine, mine) {
+  const wanted = new Set(mine.flatMap(mounted));
+  if (!wanted.size) return;
+  const there = (await volumeNames(machine)).filter((name) => wanted.has(name));
+  const born = (await inspect(machine, ['volume', 'inspect'], there))
+    .filter((v) => !Object.keys(v.Labels ?? {}).length && mine.some((c) => {
+      // A volume's date has no fraction of a second.
+      const after = Date.parse(v.CreatedAt) - Math.floor(Date.parse(c.Created) / 1000) * 1000;
+      return mounted(c).includes(v.Name) && after >= 0 && after <= BORN_WITH_MS;
+    }));
+  if (!born.length) return;
+  const known = task.dockerVolumes?.[machine.name] ?? [];
+  task.dockerVolumes ??= {};
+  task.dockerVolumes[machine.name] = [
+    ...known.filter((k) => !born.some((v) => v.Name === k.name)),
+    ...born.map((v) => ({ name: v.Name, created: v.CreatedAt })),
+  ];
+  store.touch(task);
 }
 
 const isTaskName = (name, folder, ports) => [folder, ...ports.map(String)].filter(Boolean)
   .some((token) => new RegExp(`(^|[^a-z0-9])${token}($|[^a-z0-9])`).test(name));
 
 /**
- * Notes the compose projects the task's containers belong to, while there are
- * containers to prove it: after a `down` only the volumes are left, and those
- * name no folder. Never throws.
+ * Notes the compose projects the task's containers belong to and the volumes
+ * born with them, while there are containers to prove it: after a `down` only
+ * the volumes are left, and those name no folder. Never throws.
  */
 export async function recordComposeProjects(task, machine, wt = task.worktreePath) {
   if (!wt) return;
   try {
     const folder = folderName(machine, wt);
     const ports = Object.values(task.stack?.services ?? {}).map((s) => s.port).filter(Boolean);
-    const found = (await containers(machine))
-      .filter((c) => ownsContainer(machine, wt, c))
-      .map((c) => c.Config.Labels[COMPOSE_PROJECT])
+    const mine = (await containers(machine)).filter((c) => ownsContainer(task, machine, wt, c));
+    await recordVolumes(task, machine, mine);
+    const found = mine
+      .map((c) => c.Config?.Labels?.[COMPOSE_PROJECT])
       .filter((name) => name && isTaskName(name, folder, ports));
     if (!found.length) return;
     task.composeProjects ??= {};
@@ -106,7 +158,9 @@ export async function removeTaskDocker(task, machine, wt, { projects = [], log =
   };
 
   const all = await containers(machine);
-  const mine = all.filter((c) => ownsContainer(machine, wt, c));
+  const mine = all.filter((c) => ownsContainer(task, machine, wt, c));
+  // Before the containers go: afterwards nothing ties those volumes to the task.
+  await recordVolumes(task, machine, mine);
   // `-v` takes only the anonymous volumes of that container.
   for (const c of mine) await remove(['rm', '-f', '-v'], c.Id, `container ${String(c.Name).replace(/^\//, '')}`);
 
@@ -136,6 +190,23 @@ export async function removeTaskDocker(task, machine, wt, { projects = [], log =
         if (f.is(k.labels(o)) && f.fresh(k.created(o))) await remove([k.kind, 'rm'], k.ref(o), `${k.kind} ${k.name(o)}`);
       }
     }
+  }
+
+  const recorded = task.dockerVolumes?.[machine.name] ?? [];
+  if (recorded.length) {
+    const present = new Set(await volumeNames(machine));
+    const found = await inspect(machine, ['volume', 'inspect'], recorded.map((r) => r.name).filter((n) => present.has(n)));
+    const elsewhere = new Set(all.filter((c) => !mine.includes(c)).flatMap(mounted));
+    const kept = [];
+    for (const r of recorded) {
+      const same = found.some((v) => v.Name === r.name && v.CreatedAt === r.created);
+      if (!same || elsewhere.has(r.name)) continue;
+      const before = failures.length;
+      await remove(['volume', 'rm'], r.name, `volume ${r.name}`);
+      if (failures.length > before) kept.push(r);
+    }
+    task.dockerVolumes[machine.name] = kept;
+    store.touch(task);
   }
   return failures;
 }
