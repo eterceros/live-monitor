@@ -173,6 +173,8 @@ export default {
     conflictMain: 'conflit avec main',
     behind: { one: '{n} commit de retard', other: '{n} commits de retard' },
     deleteFailed: 'Impossible de supprimer le worktree sur {machine} :',
+    deleteInUse: 'Non supprimé : fermez votre terminal ou éditeur sur {machine}, puis supprimez à nouveau.',
+    deleteDetails: 'Détails',
     cleanupPending: 'Nettoyage en attente, nouvel essai prévu :',
     failedIn: 'Échec à l’étape {phase} :',
     emptyRepo: 'Le dépôt est vide : il n’a aucun commit, et sans branche de base on ne peut ni créer de worktrees ni ouvrir de PR.',

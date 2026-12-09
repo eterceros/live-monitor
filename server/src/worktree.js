@@ -769,10 +769,13 @@ async function endProcessesInside(machine, wtPath, onLine) {
   const named = (list) => list.map((h) => `pid ${h.pid} (${h.what})`).join('; ');
   const stuck = left.filter((h) => !h.spared);
   const yours = left.filter((h) => h.spared);
-  throw new Error([
+  const error = new Error([
     stuck.length && `${wtPath} is in use by a process that could not be ended: ${named(stuck)}`,
     yours.length && `${wtPath} is in use by your own terminal or editor, close it and delete again: ${named(yours)}`,
   ].filter(Boolean).join('. '));
+  // The card leads with what to do: the message is too long to carry it there.
+  if (yours.length) error.code = 'worktree_in_use';
+  throw error;
 }
 
 /**

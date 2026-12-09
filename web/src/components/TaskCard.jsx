@@ -657,7 +657,20 @@ export default function TaskCard({
           </span>
         </p>
       )}
-      {task.deleteError && (
+      {task.deleteError?.code === 'worktree_in_use' && (
+        /* What to do is never clamped; the path and the pids open on demand. */
+        <div className="tc-error-block">
+          <Icon name="alert-triangle" />
+          <div>
+            <b>{fill(t.deleteInUse, { machine: task.deleteError.machine })}</b>
+            <details>
+              <summary>{t.deleteDetails}</summary>
+              {task.deleteError.message}
+            </details>
+          </div>
+        </div>
+      )}
+      {task.deleteError && task.deleteError.code !== 'worktree_in_use' && (
         <p className="tc-error-block tc-clamp" title={task.deleteError.message}>
           <Icon name="alert-triangle" />
           <span><b>{fill(t.deleteFailed, { machine: task.deleteError.machine })} </b>{task.deleteError.message}</span>

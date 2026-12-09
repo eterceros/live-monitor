@@ -73,3 +73,13 @@ test('a failed triage with the install still running shows a waiting note on the
   assert.match(card, /task\.waitingOn === 'install' && <p className="tc-line tc-line-muted"><Icon name="hourglass" \/> \{t\.waitingInstall\}<\/p>/);
   assert.equal((card.match(/waitingOn/g) ?? []).length, 1, 'read once, no local declared for it');
 });
+
+test('a worktree held by your terminal: the action is unclamped, the details fold under it', () => {
+  const card = readFileSync(path.join(WEB, 'src', 'components', 'TaskCard.jsx'), 'utf8');
+  pin('board.card.deleteInUse', 'No se borró: cierra tu terminal o editor en {machine} y vuelve a borrar.');
+  const from = card.indexOf("task.deleteError?.code === 'worktree_in_use'");
+  const block = card.slice(from, card.indexOf("task.deleteError.code !== 'worktree_in_use'"));
+  assert.match(block, /<b>\{fill\(t\.deleteInUse, [\s\S]*?<\/b>\s*<details>/);
+  assert.match(block, /<summary>\{t\.deleteDetails\}<\/summary>\s*\{task\.deleteError\.message\}/);
+  assert.ok(!block.includes('tc-clamp'));
+});

@@ -1208,7 +1208,7 @@ async function removePlaceNow(task, machineName) {
     await removeWorktree(machine, wt, { onLine: (l) => store.addLog(task, 'worktree', l) });
   } catch (e) {
     // The button only shows a passing notice: the card and the log keep it.
-    task.deleteError = { machine: machineName, message: e.message, at: new Date().toISOString() };
+    task.deleteError = { machine: machineName, message: e.message, code: e.code ?? null, at: new Date().toISOString() };
     store.addLog(task, 'worktree', `⚠️ could not delete the worktree on ${machineName}: ${e.message}`);
     store.touch(task);
     throw e;

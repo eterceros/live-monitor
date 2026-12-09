@@ -42,7 +42,10 @@ async function settle(task, entry) {
     failures.push(`temp folder: ${e.message}`);
   }
   try {
-    failures.push(...await removeTaskDocker(task, machine, entry.worktree, { projects: entry.projects, log }));
+    const left = await removeTaskDocker(task, machine, entry.worktree, { projects: entry.projects, log });
+    // A volume of its own that could not be removed is shown on the card.
+    if (task.dockerVolumes?.[entry.machine]?.length) entry.docker = true;
+    failures.push(...left);
   } catch (e) {
     // No docker installed, and nothing says this task ever used it.
     if (!(e.exit === -1 && !entry.docker)) failures.push(`docker: ${e.message}`);
@@ -87,9 +90,10 @@ export async function runCleanup(task, { force = false, now = Date.now() } = {})
 /** Called once a worktree is gone. `usedDocker` makes a failure visible on the card. */
 export async function cleanupDeletedWorktree(task, machineName, worktree, { usedDocker = false } = {}) {
   const projects = task.composeProjects?.[machineName] ?? [];
+  const volumes = task.dockerVolumes?.[machineName]?.length ?? 0;
   task.owedCleanup = [
     ...(task.owedCleanup ?? []).filter((e) => !(e.machine === machineName && e.worktree === worktree)),
-    { machine: machineName, worktree, projects, docker: usedDocker || projects.length > 0, at: Date.now() },
+    { machine: machineName, worktree, projects, docker: usedDocker || projects.length > 0 || volumes > 0, at: Date.now() },
   ];
   await runCleanup(task, { force: true });
 }

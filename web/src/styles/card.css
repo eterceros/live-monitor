@@ -170,6 +170,8 @@
 }
 .tc-error-block > .icon, .tc-error-block > svg { flex: none; margin-top: 2px; color: var(--red); }
 .tc-error-block b { font-weight: 600; }
+.tc-error-block > div { min-width: 0; }
+.tc-error-block summary { cursor: pointer; color: var(--text-2); padding: 3px 0; }
 .tc-error-block.tc-clamp > span {
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }

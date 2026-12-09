@@ -173,6 +173,8 @@ export default {
     conflictMain: 'Konflikt mit main',
     behind: { one: '{n} Commit zurück', other: '{n} Commits zurück' },
     deleteFailed: 'Worktree auf {machine} konnte nicht gelöscht werden:',
+    deleteInUse: 'Nicht gelöscht: Terminal oder Editor auf {machine} schließen und erneut löschen.',
+    deleteDetails: 'Details',
     cleanupPending: 'Aufräumen ausstehend, wird wiederholt:',
     failedIn: 'Fehlgeschlagen bei {phase}:',
     emptyRepo: 'Das Repository ist leer: Es hat keinen Commit, und ohne Basis-Branch lassen sich weder Worktrees anlegen noch PRs öffnen.',
