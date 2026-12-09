@@ -26,6 +26,7 @@ import { readHoverDelay, onHoverDelayChange } from '../cardHover.js';
 import { nextTap, TAP_SLOP_PX, TAP_IGNORE } from '../doubleTap.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { machineColour } from '../machineColor.js';
+import { waitingRequest } from '../awaiting.js';
 import CardProgress from './CardProgress.jsx';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 
@@ -156,7 +157,7 @@ const HOVER_LEAVE_MS = 150;
 export default function TaskCard({
   task, compact, parsed, inflightKeys, onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onBootstrapRepo, onChangeBase, onDeleteWorktree,
   onCreateWorktree, onStartStack, onStopStack, onStart, onToggleManual,
-  onOpenCr, onToggleActiveCr, onDraftCr, onStartCr, onSetMode, onMergeMain, onPush, onMergeHelp,
+  onOpenCr, onToggleActiveCr, onDraftCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp,
   machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
   onSetPlanChangeApproval = null, onStopTask = null,
@@ -426,7 +427,8 @@ export default function TaskCard({
   const waitTitle = fill(isPublishQuestion(pending?.questions) ? t.waitTitlePublish : t.waitTitle, { min: waitingSince });
   const pillTone = { busy: 'live', warn: 'warn', ok: 'ok', error: 'danger', idle: 'idle', done: 'neutral' }[info.tone] ?? 'neutral';
   const askDot = waiting && (
-    <span className="tc-ask" role="img" aria-label={t.decisionWaits} title={t.decisionWaits}><Icon name="help-circle" /></span>
+    <button type="button" className="tc-ask" aria-label={t.decisionWaits} title={t.decisionWaits}
+      onClick={(e) => { e.stopPropagation(); onAwaiting(task.issue); }}><Icon name="help-circle" /></button>
   );
   const cls = ['tc', `tc-${info.tone}`, compact && 'tc-compact', expanded && 'is-expanded', waiting && 'tc-waiting',
     task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', 'tc-machine'].filter(Boolean).join(' ');
@@ -611,6 +613,12 @@ export default function TaskCard({
       )}
       {rich && prewarm?.endedAt && prewarm.ok === null && <p className="tc-line tc-line-muted">{t.prewarmInterrupted}</p>}
       {rich && task.waitingOn === 'install' && <p className="tc-line tc-line-muted"><Icon name="hourglass" /> {t.waitingInstall}</p>}
+      {!expanded && waiting && waitingRequest(task) && (
+        <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
+          onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, waitingRequest(task).reviewId); }}>
+          <Icon name="note" /> {fill(t.requestWaits, { author: waitingRequest(task).author })}
+        </button>
+      )}
       {rich && canCloseIssue && task.closable && (
         /* A turn in the chat concluded that nothing needs changing. It is a
            suggestion, not a verdict: the line only points at the button, and

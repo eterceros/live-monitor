@@ -186,6 +186,7 @@ export default {
     },
     toggleBusy: 'No se puede cambiar mientras se está trabajando este change request',
     toggleActive: 'Es el change request activo',
+    answered: 'respondido',
     ignore: 'Ignorar',
     ignoreTitle: 'No hacer nada con esto: deja de pedirte una decisión.',
     ask: '¿lo atiendo?',
@@ -209,6 +210,8 @@ export default {
     ready: 'Listo para revisión',
   },
   crPanel: {
+    attend: 'Atender',
+    answered: 'Ya respondiste a esto: no espera por ti. Puedes atenderlo o ignorarlo.',
     title: 'Change request de @{author}',
     viewOnGithub: 'Ver en GitHub',
     noPr: 'sin PR',

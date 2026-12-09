@@ -13,7 +13,7 @@ import { formatDateTime } from '../i18n/format.js';
  * agent writes them, but nothing reaches the reviewer until you have seen the
  * words that will carry your name.
  */
-export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, onDiscard, onPublish, pending = false }) {
+export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, onStart, onIgnore, onDraft, onDiscard, onPublish, pending = false }) {
   const t = useStrings();
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) return null;
@@ -41,6 +41,17 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, o
       </p>
 
       <div className="subpanel-body">
+        {cr.answeredAt && <p className="muted">{t.card.crPanel.answered}</p>}
+        {(cr.source === 'comments' || cr.outsider) && cr.status === 'pending' && (
+          <div className="cr-draft-actions">
+            {task.activeChangeRequest === cr.reviewId ? (
+              <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>
+            ) : (
+              <button type="button" className="btn btn-primary btn-md" onClick={() => onAttend(cr.reviewId)}>{t.card.crPanel.attend}</button>
+            )}
+            <button type="button" className="btn btn-md" title={t.card.cr.ignoreTitle} onClick={() => onIgnore(cr.reviewId)}>{t.card.cr.ignore}</button>
+          </div>
+        )}
         {(drafts.length > 0 || cr.draftSummary || drafting) && (
           <div className="cr-drafts">
             <h4>

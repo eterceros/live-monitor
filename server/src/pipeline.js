@@ -39,7 +39,7 @@ import {
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
   CLOSE_COMMENT_MAX,
 } from './github.js';
-import { commentRequest, markSeen, unseen } from './prfeedback.js';
+import { commentRequest, hasBoardMark, markSeen, unseen } from './prfeedback.js';
 import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
@@ -3121,6 +3121,7 @@ async function listened(issue, task, { initial = false } = {}) {
 
 /** Seam for tests: what was said on the issue and its PR. */
 export const feedbackHooks = {
+  login: null,
   read: async (task) => {
     const [issue, pr] = await Promise.all([issueComments(task.issue, task.project), prFeedback(task.prNumber, task.project)]);
     return [...issue.map((c) => ({ ...c, kind: 'issue' })), ...pr];
@@ -3142,6 +3143,13 @@ export async function checkNewComments(task, headRefOid) {
     return 0;
   }
   const fresh = unseen(items, task.seenComments, task.commentsBaseline);
+  const asks = (c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && c.reviewId !== task.activeChangeRequest;
+  const waiting = (task.changeRequests ?? []).filter(asks);
+  if (!fresh.length && !waiting.length) return 0;
+  // Your own account, or the board speaking for you. Unknown when the lookup fails.
+  const me = String(await (feedbackHooks.login ? feedbackHooks.login() : listenedDeps(task, 'cr').login()).catch(() => null) ?? '').toLowerCase();
+  const mine = (c) => !c.bot && (hasBoardMark(c.body) || (Boolean(me) && String(c.author).toLowerCase() === me));
+  settleAnswered(task, waiting, items.filter(mine), me);
   if (!fresh.length) return 0;
   const allowed = await allowedLogins(listenedDeps(task, 'cr'));
   const { trusted, outside } = splitByTrust(fresh, allowed);
@@ -3151,9 +3159,40 @@ export async function checkNewComments(task, headRefOid) {
     store.addLog(task, 'cr', `${outside.length} new comment(s) ignored, their author is not on the list: ${[...new Set(outside.map((c) => c.author))].join(', ')}`);
   }
   task.seenComments = markSeen(task.seenComments, allowed.incomplete ? trusted : fresh);
-  if (trusted.length) registerChangeRequest(task, commentRequest(trusted, Date.now()), headRefOid);
-  else store.touch(task);
-  return trusted.length ? 1 : 0;
+  // Next to somebody else's comment, or with a request open, yours is the
+  // answer and not another request. Alone, it is asked about like any other.
+  const theirs = trusted.filter((c) => !mine(c));
+  const last = theirs.at(-1)?.createdAt ?? '';
+  const asked = waiting.length ? trusted.filter((c) => !mine(c))
+    : theirs.length ? trusted.filter((c) => !mine(c) || String(c.createdAt) < last)
+      : trusted;
+  if (!asked.length) {
+    store.touch(task);
+    return 0;
+  }
+  const request = commentRequest(asked, Date.now());
+  registerChangeRequest(task, request, headRefOid);
+  settleAnswered(task, (task.changeRequests ?? []).filter((c) => c.reviewId === request.reviewId && asks(c)), items.filter(mine), me);
+  return 1;
+}
+
+/**
+ * Marks as answered the waiting requests you replied to afterwards, and a
+ * request that was itself your reply to an earlier one.
+ */
+function settleAnswered(task, waiting, replies, me) {
+  let changed = false;
+  for (const cr of waiting) {
+    const reply = replies.find((c) => String(c.createdAt) > String(cr.submittedAt));
+    const echo = me && String(cr.author).toLowerCase() === me && (task.changeRequests ?? [])
+      .some((o) => o !== cr && o.needsPerson && String(o.submittedAt) < String(cr.submittedAt)
+        && String(o.author).toLowerCase() !== me);
+    if (!reply && !echo) continue;
+    cr.answeredAt = reply?.createdAt ?? cr.submittedAt;
+    store.addLog(task, 'cr', `request by ${cr.author}: you already answered, it no longer waits for you`);
+    changed = true;
+  }
+  if (changed) store.touch(task);
 }
 
 async function runPipelineBody(task, resumeFrom, steps, phases) {

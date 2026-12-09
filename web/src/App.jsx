@@ -12,6 +12,7 @@ import LogPanel from './components/LogPanel.jsx';
 import TimelinePanel from './components/TimelinePanel.jsx';
 import MetricsDialog from './components/MetricsDialog.jsx';
 import ChangeRequestPanel from './components/ChangeRequestPanel.jsx';
+import { awaitingTarget } from './awaiting.js';
 import TaskTabs from './components/TaskTabs.jsx';
 import Topbar from './components/topbar/Topbar.jsx';
 import KpiStrip from './components/kpi/KpiStrip.jsx';
@@ -958,25 +959,29 @@ export default function App() {
   );
 
   // The click of the «esperan tu decisión» button: goes to the first task that waits.
-  const jumpToAwaiting = () => {
-    const first = awaiting[0];
+  const openAwaiting = (task) => {
     // React batches a handler's state changes, so the project moves
     // first and whatever opens goes last: the last one wins and the
     // dialog stays open over the project just switched to. The other
     // way round, `selectProject` would close it again.
-    selectProject(first.project);
-    const key = { project: first.project, issue: first.issue };
-    if (first.pending?.kind === 'question') setTaskDialog({ ...key, kind: 'answer' });
-    else if (first.state === 'plan_ready') setTaskDialog({ ...key, kind: 'plan' });
-    else if ((first.chats ?? []).some((c) => c.pending)) openChat(first.project, first.issue, (first.chats ?? []).find((c) => c.pending)?.id ?? null);
-    else {
-      // A project just changed has not painted its cards yet, so the
-      // jump waits for them, exactly as `locate` waits in `Board`.
-      const id = cardId(first.project, first.issue);
-      const go = () => document.getElementById(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      if (first.project === activeProject) go(); else setTimeout(go, 50);
+    if (task.project !== activeProject) selectProject(task.project);
+    const key = { project: task.project, issue: task.issue };
+    // The card too, so what is being decided is in view behind it. A project
+    // just changed has not painted its cards yet, so the jump waits for them,
+    // exactly as `locate` waits in `Board`.
+    const id = cardId(task.project, task.issue);
+    const go = () => document.getElementById(id)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (task.project === activeProject) go(); else setTimeout(go, 50);
+    const target = awaitingTarget(task);
+    if (target.kind === 'answer' || target.kind === 'plan') setTaskDialog({ ...key, kind: target.kind });
+    else if (target.kind === 'chat') openChat(task.project, task.issue, target.chatId);
+    else if (target.kind === 'cr') { setCrView({ ...key, reviewId: target.reviewId }); side.expand(); }
+    else if (target.kind === 'close') {
+      setTaskDialog({ ...key, kind: 'close' });
+      if (!task.hasClosingDraft || task.closing?.status === 'failed') api.draftClose(task.project, task.issue).catch(say);
     }
   };
+  const jumpToAwaiting = () => { if (awaiting[0]) openAwaiting(awaiting[0]); };
 
   const refreshUsage = () => api.refreshUsage()
     .then((r) => { if (r?.usage !== undefined) setUsage(r.usage ?? null); })
@@ -990,7 +995,7 @@ export default function App() {
   const qaTask = visible.find((t) => t.issue === qaIssue) ?? null;
   const logTask = visible.find((t) => t.issue === logIssue) ?? null;
   const timelineTask = visible.find((t) => t.issue === timelineIssue) ?? null;
-  const crTask = crView ? visible.find((t) => t.issue === crView.issue) ?? null : null;
+  const crTask = crView ? visible.find((t) => t.issue === crView.issue && (!crView.project || t.project === crView.project)) ?? null : null;
   const sideOpen = chatTask || demoTask || qaTask || logTask || timelineTask || crTask;
 
   // Board search. Filters ONLY the board's columns; panels and dialogs keep
@@ -1191,6 +1196,10 @@ export default function App() {
           onSetPlanChangeApproval={(issue, mode) => api.setPlanChangeApproval(activeProject, issue, mode).catch(say)}
           onSetMode={(issue, mode) => api.setMode(activeProject, issue, mode).catch(say)}
           onStartCr={(issue) => api.startCr(activeProject, issue).catch(say)}
+          onAwaiting={(issue) => {
+            const task = visible.find((x) => x.issue === issue);
+            if (task) openAwaiting(task);
+          }}
           onMergeMain={(issue) => inflight.current.run(actionKey('merge', activeProject, issue), () => conPendientes(() => api.mergeMain(activeProject, issue)))}
           onPush={(issue) => inflight.current.run(actionKey('push', activeProject, issue), () => api.push(activeProject, issue).catch(say))}
           onMergeHelp={async (issue) => {
@@ -1452,6 +1461,9 @@ export default function App() {
               task={crTask}
               reviewId={crView.reviewId}
               onClose={() => setCrView(null)}
+              onAttend={(reviewId) => api.setActiveCr(crTask.project, crTask.issue, reviewId, true).catch(say)}
+              onStart={() => api.startCr(crTask.project, crTask.issue).catch(say)}
+              onIgnore={(reviewId) => api.dismissChangeRequest(crTask.project, crTask.issue, reviewId).then(() => setCrView(null)).catch(say)}
               onDraft={(reviewId) => api.draftCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
               onDiscard={(reviewId) => api.discardCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
               pending={pending.has(actionKey('publish', crTask.project, `${crTask.issue}:${crView.reviewId}`))}

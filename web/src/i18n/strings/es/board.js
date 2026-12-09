@@ -110,6 +110,7 @@ export default {
     etaOver: 'se alarga',
     etaTitle: 'Fase {phase}, {n} de {total}. Estimación hasta la PR',
     etaTitleNoPr: 'Fase {phase}, {n} de {total}. Estimación hasta terminar',
+    requestWaits: '@{author} espera tu decisión · Abrir',
     wallTitle: 'Tiempo de trabajo del agente en esta tarea',
     reopened: 'Reabierta',
     reopenedTitle: 'El issue se reabrió tras un PR mergeado; el tablero empieza un ciclo nuevo sobre la misma rama',

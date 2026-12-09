@@ -8,6 +8,8 @@ export const BOARD_MARK = '<!-- live-monitor -->';
 // The board's own mark, and the one its issue-closing comments already carried.
 const ANY_BOARD_MARK = /<!--\s*(live-monitor|claude-agent:)[^>]*-->/i;
 
+export const hasBoardMark = (body) => ANY_BOARD_MARK.test(String(body ?? ''));
+
 export const withBoardMark = (body) => `${String(body).replace(/\s+$/, '')}\n\n${BOARD_MARK}\n`;
 
 const keyOfItem = (c) => `${c.kind}:${c.id}`;
