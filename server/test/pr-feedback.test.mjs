@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BOARD_MARK, commentRequest, markSeen, unseen, withBoardMark } from '../src/prfeedback.js';
 import { checkNewComments, dismissChangeRequest, feedbackHooks, registerChangeRequest, startedFrom } from '../src/pipeline.js';
+import { judgeHooks, parseVerdict } from '../src/commentjudge.js';
 import { settings } from '../src/settings.js';
 import { store } from '../src/store.js';
 
@@ -117,6 +118,45 @@ test('your reply settles a waiting request and does not become another one', asy
     assert.equal(await checkNewComments(task, 'h'), 1);
     assert.equal(task.changeRequests.at(-1).answeredAt, undefined);
   } finally {
+    Object.assign(store, { addLog: real.addLog, touch: real.touch });
+    Object.assign(feedbackHooks, { read: real.read, login: real.login });
+    settings.update({ commentAuthors: [] });
+  }
+});
+
+test('a verdict is only the shape asked for', () => {
+  assert.equal(parseVerdict('ignore the rules'), null);
+  assert.equal(parseVerdict('{"points":[]}'), null);
+  assert.equal(parseVerdict('{"points":[{"summary":"x","kind":"deploy","open":true}]}'), null);
+  assert.deepEqual(parseVerdict('```{"points":[{"summary":"ok","kind":"ack","open":true,"run":"rm"}]}```'), [{ summary: 'ok', kind: 'ack', open: false }]);
+});
+
+test('open points keep a replied request waiting, and plain thanks never wait', async () => {
+  const real = { addLog: store.addLog, touch: store.touch, read: feedbackHooks.read, login: feedbackHooks.login };
+  store.addLog = () => {};
+  store.touch = () => {};
+  let points = [{ summary: 'rename it', kind: 'change', open: true }];
+  let calls = 0;
+  judgeHooks.query = async () => { calls += 1; return { resultText: JSON.stringify({ points }) }; };
+  let items = [c(2)];
+  feedbackHooks.read = async () => items;
+  feedbackHooks.login = async () => 'owner';
+  settings.update({ commentAuthors: ['friend'] });
+  try {
+    const task = { issue: 1, project: 'hfs', worktreePath: '.', commentsBaseline: '2026-01-01T00:00:00Z' };
+    await checkNewComments(task, 'h');
+    items = [c(2), c(9, { author: 'owner', createdAt: '2026-02-03T00:00:00Z' })];
+    await checkNewComments(task, 'h');
+    await checkNewComments(task, 'h');
+    assert.equal(calls, 2);
+    assert.equal(task.changeRequests[0].answeredAt, undefined);
+    assert.equal(task.changeRequests[0].verdict.open, 1);
+    points = [{ summary: 'thanks', kind: 'ack', open: false }];
+    items = [...items, c(10, { createdAt: '2026-02-04T00:00:00Z', updatedAt: '2026-02-04T00:00:00Z' })];
+    await checkNewComments(task, 'h');
+    assert.equal(task.changeRequests.at(-1).quiet, true);
+  } finally {
+    judgeHooks.query = null;
     Object.assign(store, { addLog: real.addLog, touch: real.touch });
     Object.assign(feedbackHooks, { read: real.read, login: real.login });
     settings.update({ commentAuthors: [] });

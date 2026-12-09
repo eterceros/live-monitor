@@ -304,6 +304,8 @@ export function sessionOptions({
   // Board-owned plugins (`plugins/<name>/`) to load, by name. Resolved here to
   // the path on the machine the CLI runs on; absent means none.
   boardPlugins,
+  // No MCP server from settings, plugins or the account: only `mcpServers`.
+  strictMcpConfig = false,
   // A design session: the only one that declares the VS Code entrypoint, which
   // is what makes the CLI load the `Artifact` tool (undocumented; see ADR-0082).
   design = false,
@@ -390,6 +392,7 @@ export function sessionOptions({
   // Extra tools for one session — the Playwright browser for Browser QA. The
   // CLI starts them, so they run wherever the CLI runs: next to the app.
   if (mcpServers) options.mcpServers = mcpServers;
+  if (strictMcpConfig) options.strictMcpConfig = true;
   // The built-in tools the session has at all; `[]` leaves it none. Unlike a
   // `canUseTool` deny, this holds in plan mode too, where read-only tools run
   // without asking. Checked with `!== undefined`: an empty list is the point.
@@ -816,7 +819,7 @@ export async function runClaude({
   permissionMode, canUseTool, planModeInstructions, settings, tools, env, trackQuota = true,
   effort, thinking, fastMode, fallbackModel, settingSources, available, onWarning,
   boardPlugins,
-  metrics, design,
+  metrics, design, strictMcpConfig,
 }) {
   // The pipeline run this session belongs to, if any («Detener»). A run the
   // person stopped opens nothing more — also while the cut itself waits (on
@@ -831,7 +834,7 @@ export async function runClaude({
   const options = sessionOptions({
     machine, cwd, model, resume, forkSession, maxTurns, hooks, mcpServers,
     permissionMode, canUseTool, planModeInstructions, settings, tools, env,
-    effort, thinking, fastMode, fallbackModel, settingSources, available, onWarning, boardPlugins, design,
+    effort, thinking, fastMode, fallbackModel, settingSources, available, onWarning, boardPlugins, design, strictMcpConfig,
   });
   // The pid of the CLI the SDK spawns locally. The option is not in `sdk.d.ts`
   // (AGENTS.md); without it `cliPid` stays null and the cap only closes the query.
