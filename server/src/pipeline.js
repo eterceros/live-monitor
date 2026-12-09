@@ -100,6 +100,7 @@ import { configFor, projectOf, baseBranchOf, projectDesignOf, rememberReviewer, 
 import { identityProblems } from './gh-account.js';
 import { projectContextFor } from './project-context.js';
 import { tuningFor } from './tuning.js';
+import { judgeComments } from './commentjudge.js';
 import { normalizeEffort, clampEffort, thinkingModesFor, THINKING_BUDGET } from './effort.js';
 import { QUEUE_STALE_MS, adminMcpServers, adminRunTool, adminQuestion, adminShellOf, readAdminDecision, runAdminOn, superuserGrant, superuserOn } from './superuser.js';
 import { GAPS_TAG, gapsContract, readGaps, gapsToFixBrief, chatSummary, shouldIterate, resolvableGaps } from './gaps.js';
@@ -3132,7 +3133,56 @@ export const feedbackHooks = {
  * Asks the person about new comments on a finished task: they are recorded as a
  * change request that nothing starts until somebody activates it.
  */
+// One look at a task at a time: reading what was said can take a model a while.
+const checkingComments = new Set();
+
 export async function checkNewComments(task, headRefOid) {
+  const key = ownerKeyOf(task);
+  if (checkingComments.has(key)) return 0;
+  checkingComments.add(key);
+  try {
+    return await readNewComments(task, headRefOid);
+  } finally {
+    checkingComments.delete(key);
+  }
+}
+
+// With no verdict (no worktree, a machine that is gone, no quota) the rules decide.
+const judge = async (task, asked, replies) => {
+  try {
+    return await judgeComments({
+      machine: machineOf(task),
+      cwd: task.worktreePath,
+      hooks: mergeHooks(ghGateHooks(task, 'cr'), noGitHubWriteHooks(task, 'cr')),
+      asked,
+      replies,
+    });
+  } catch {
+    return null;
+  }
+};
+
+/** Keeps what the model read on the request. */
+function applyVerdict(cr, verdict) {
+  cr.verdict = verdict ? { points: verdict.points, open: verdict.open, thanksOnly: verdict.thanksOnly } : null;
+  cr.unread = !verdict;
+}
+
+/** «Already answered» and «still waiting»: your word over the rules and the model. */
+export function setRequestWaiting(issue, reviewId, waiting) {
+  const task = store.get(issue);
+  const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  if (!cr) throw new Error('Unknown change request');
+  if (cr.source !== 'comments' || cr.status !== 'pending') throw new Error('Only a pending request made of comments');
+  cr.pinned = true;
+  cr.quiet = false;
+  cr.answeredAt = waiting ? null : new Date().toISOString();
+  store.addLog(task, 'cr', `request by ${cr.author}: you marked it as ${waiting ? 'still waiting' : 'answered'}`);
+  store.touch(task);
+  return true;
+}
+
+async function readNewComments(task, headRefOid) {
   if (!settings.readCommentsFor(task.project)) return 0;
   const items = await feedbackHooks.read(task);
   if (!task.commentsBaseline) {
@@ -3151,7 +3201,7 @@ export async function checkNewComments(task, headRefOid) {
   const me = String(await (feedbackHooks.login ? feedbackHooks.login() : listenedDeps(task, 'cr').login()).catch(() => null) ?? '').toLowerCase();
   const mine = (c) => Boolean(me) && String(c.author).toLowerCase() === me;
   const replies = items.filter((c) => mine(c) && !c.bot && !hasBoardMark(c.body));
-  settleAnswered(task, waiting, replies, me);
+  await settleAnswered(task, waiting, replies, me);
   if (!fresh.length) return 0;
   const allowed = await allowedLogins(listenedDeps(task, 'cr'));
   const { trusted, outside } = splitByTrust(fresh, allowed);
@@ -3177,7 +3227,18 @@ export async function checkNewComments(task, headRefOid) {
   // The last thing written in it, edits included: a reply has to be newer.
   request.askedAfter = asked.map((c) => String(c.updatedAt ?? c.createdAt)).sort().at(-1);
   registerChangeRequest(task, request, headRefOid);
-  settleAnswered(task, (task.changeRequests ?? []).filter((c) => c.reviewId === request.reviewId && asks(c)), replies, me);
+  const added = (task.changeRequests ?? []).filter((c) => c.reviewId === request.reviewId && asks(c));
+  await settleAnswered(task, added, replies, me);
+  // Not replied to yet: what it asks for, so that plain thanks do not call you.
+  for (const cr of added) {
+    if (cr.answeredAt || cr.verdict || cr.unread) continue;
+    applyVerdict(cr, await judge(task, cr.body, []));
+    if (cr.verdict?.thanksOnly) {
+      cr.quiet = true;
+      store.addLog(task, 'cr', `comments by ${cr.author} ask for nothing: kept on the card, not waiting for you`);
+    }
+    store.touch(task);
+  }
   return 1;
 }
 
@@ -3186,18 +3247,29 @@ export async function checkNewComments(task, headRefOid) {
  * formal review is not settled by a comment, and your own request is not
  * answered by you saying more.
  */
-function settleAnswered(task, waiting, replies, me) {
+async function settleAnswered(task, waiting, replies, me) {
   if (!me) return;
   const own = (c) => String(c.author).toLowerCase() === me;
   let changed = false;
   for (const cr of waiting) {
-    if (cr.source !== 'comments') continue;
-    const reply = own(cr) ? null : replies.find((c) => String(c.createdAt) > String(cr.askedAfter ?? cr.submittedAt));
+    if (cr.source !== 'comments' || cr.pinned) continue;
+    const after = own(cr) ? [] : replies.filter((c) => String(c.createdAt) > String(cr.askedAfter ?? cr.submittedAt));
+    const reply = after.at(-1);
     // Recorded before replies were recognised: your answer to somebody became
     // a request of its own.
     const echo = !cr.askedAfter && own(cr) && (task.changeRequests ?? [])
       .some((o) => o.needsPerson && o.status === 'pending' && !own(o) && String(o.submittedAt) < String(cr.submittedAt));
     if (!reply && !echo) continue;
+    if (reply) {
+      // The same replies are read once. With points left open, it keeps waiting.
+      const seen = after.map((c) => `${c.id}@${c.updatedAt ?? c.createdAt}`).join(' ');
+      if (cr.judged === seen) continue;
+      const verdict = await judge(task, cr.body, after.map((c) => c.body));
+      cr.judged = seen;
+      applyVerdict(cr, verdict);
+      changed = true;
+      if (verdict?.open > 0) continue;
+    }
     cr.answeredAt = reply?.createdAt ?? cr.submittedAt;
     store.addLog(task, 'cr', `request by ${cr.author}: you already answered, it no longer waits for you`);
     changed = true;

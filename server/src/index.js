@@ -9,7 +9,7 @@ import { settings } from './settings.js';
 import { startPolling, startPoll, cancelPoll, pollStatus, pollEvents } from './poller.js';
 import { viewedProjects, handleViewMessage, drop as dropViewer } from './viewers.js';
 import {
-  tick, retry, markReady, sendChat, deleteWorktree, activeCount, dismissChangeRequest, generateDemoSteps,
+  tick, retry, markReady, sendChat, deleteWorktree, activeCount, dismissChangeRequest, setRequestWaiting, generateDemoSteps,
   forceStart, detectExistingWork, ensureWorktree, interruptChat, setChatModel, chatEffectiveEffort, setMode,
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
@@ -469,7 +469,7 @@ function hasStackOf(t) {
 }
 
 const waitingOnYou = (t) => ['waiting_approval', 'ready'].includes(t.state) && (t.changeRequests ?? [])
-  .some((c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && c.reviewId !== t.activeChangeRequest);
+  .some((c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== t.activeChangeRequest);
 
 function awaitingYou(t) {
   const reasons = [];
@@ -1465,6 +1465,14 @@ app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/active',
 app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/dismiss', withTask((task, req, res) => {
   try {
     res.json({ dismissed: dismissChangeRequest(keyOf(task), Number(req.params.reviewId)) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+}));
+
+app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/waiting', withTask((task, req, res) => {
+  try {
+    res.json({ done: setRequestWaiting(keyOf(task), Number(req.params.reviewId), Boolean(req.body?.waiting)) });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }

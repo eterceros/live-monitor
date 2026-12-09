@@ -30,7 +30,7 @@ beforeEach(() => {
 });
 
 test('roles are the ten the pipeline uses', () => {
-  assert.deepEqual([...TUNING_ROLES], ['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan']);
+  assert.deepEqual([...TUNING_ROLES], ['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments']);
   assert.throws(() => tuningFor('nope', cfg()), /role «nope»/);
 });
 

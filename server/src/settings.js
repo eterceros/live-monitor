@@ -105,7 +105,7 @@ function commentAuthorList(value) {
 const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors'];
 
 /** The session roles whose model and effort the board can override. */
-export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan']);
+export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments']);
 
 /** A stored effort override: `'auto'` (explicitly nothing) or a level; never undefined. */
 function effortOverride(value) {

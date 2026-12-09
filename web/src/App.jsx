@@ -1463,6 +1463,7 @@ export default function App() {
               onClose={() => setCrView(null)}
               onAttend={(reviewId) => api.setActiveCr(crTask.project, crTask.issue, reviewId, true).catch(say)}
               onStart={() => api.startCr(crTask.project, crTask.issue).catch(say)}
+              onWaiting={(reviewId, waiting) => api.setRequestWaiting(crTask.project, crTask.issue, reviewId, waiting).catch(say)}
               onIgnore={(reviewId) => api.dismissChangeRequest(crTask.project, crTask.issue, reviewId).then(() => setCrView(null)).catch(say)}
               onDraft={(reviewId) => api.draftCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
               onDiscard={(reviewId) => api.discardCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
