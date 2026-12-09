@@ -12,7 +12,7 @@ export const judgeHooks = { query: null };
 
 const KINDS = ['change', 'question', 'ack', 'other'];
 const MAX_POINTS = 20;
-const TIMEOUT_MS = 60_000;
+const TIMEOUT_MS = 30_000;
 
 const fenced = (label, text) => {
   const mark = `${label}-${randomUUID().slice(0, 8)}`;
@@ -59,7 +59,14 @@ export async function judgeComments({ machine, cwd, hooks, asked, replies = [] }
       cwd,
       model: tuningFor('comments').model,
       maxTurns: 1,
+      // Nothing to act with: no tools of its own, no settings, plugins or MCP
+      // servers to bring more, and a callback that refuses whatever is asked.
       tools: [],
+      settingSources: [],
+      strictMcpConfig: true,
+      mcpServers: {},
+      permissionMode: 'default',
+      canUseTool: async () => ({ behavior: 'deny', message: 'This session only classifies text.' }),
       hooks,
       trackQuota: false,
       prompt: judgePrompt(asked, replies),

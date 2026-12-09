@@ -3193,7 +3193,7 @@ async function readNewComments(task, headRefOid) {
     return 0;
   }
   const fresh = unseen(items, task.seenComments, task.commentsBaseline);
-  const asks = (c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && c.reviewId !== task.activeChangeRequest;
+  const asks = (c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest;
   const waiting = (task.changeRequests ?? []).filter(asks);
   if (!fresh.length && !waiting.length) return 0;
   // Your own account. Unknown when the lookup fails. What the board itself
@@ -3232,7 +3232,9 @@ async function readNewComments(task, headRefOid) {
   // Not replied to yet: what it asks for, so that plain thanks do not call you.
   for (const cr of added) {
     if (cr.answeredAt || cr.verdict || cr.unread) continue;
-    applyVerdict(cr, await judge(task, cr.body, []));
+    const verdict = await judge(task, cr.body, []);
+    if (cr.pinned || cr.status !== 'pending' || cr.reviewId === task.activeChangeRequest) continue;
+    applyVerdict(cr, verdict);
     if (cr.verdict?.thanksOnly) {
       cr.quiet = true;
       store.addLog(task, 'cr', `comments by ${cr.author} ask for nothing: kept on the card, not waiting for you`);
@@ -3265,6 +3267,8 @@ async function settleAnswered(task, waiting, replies, me) {
       const seen = after.map((c) => `${c.id}@${c.updatedAt ?? c.createdAt}`).join(' ');
       if (cr.judged === seen) continue;
       const verdict = await judge(task, cr.body, after.map((c) => c.body));
+      // What you decided while the model was reading stands.
+      if (cr.pinned || cr.status !== 'pending' || cr.reviewId === task.activeChangeRequest) continue;
       cr.judged = seen;
       applyVerdict(cr, verdict);
       changed = true;

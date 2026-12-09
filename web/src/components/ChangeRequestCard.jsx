@@ -52,7 +52,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         {cr.status === 'pending' && !active && !cr.answeredAt && !cr.quiet && cr.verdict?.open > 0 && (
           <span className="tcc-cr-status tcc-cr-status-warn">{plural(cr.verdict.open, t.card.cr.open)}</span>
         )}
-        {cr.source === 'comments' && !cr.quiet && !cr.answeredAt && cr.status === 'pending' && !active && (
+        {cr.source === 'comments' && !cr.quiet && !cr.answeredAt && !cr.verdict?.open && cr.status === 'pending' && !active && (
           <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.askTitle}>{t.card.cr.ask}</span>
         )}
         {cr.outsider && !active && (
