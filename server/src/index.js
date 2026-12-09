@@ -469,7 +469,7 @@ function hasStackOf(t) {
 }
 
 const waitingOnYou = (t) => ['waiting_approval', 'ready'].includes(t.state) && (t.changeRequests ?? [])
-  .some((c) => (c.needsPerson || c.outsider) && c.status === 'pending' && c.reviewId !== t.activeChangeRequest);
+  .some((c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && c.reviewId !== t.activeChangeRequest);
 
 function awaitingYou(t) {
   const reasons = [];

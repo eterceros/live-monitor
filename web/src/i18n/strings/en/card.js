@@ -181,6 +181,7 @@ export default {
     },
     toggleBusy: 'It cannot be changed while this change request is being worked on',
     toggleActive: 'It is the active change request',
+    answered: 'answered',
     ignore: 'Ignore',
     ignoreTitle: 'Do nothing about it: it stops asking for your decision.',
     ask: 'your call',
@@ -204,6 +205,8 @@ export default {
     ready: 'Ready for review',
   },
   crPanel: {
+    attend: 'Take it',
+    answered: 'You already answered this, so it no longer waits for you. You can still take it or ignore it.',
     title: 'Change request by @{author}',
     viewOnGithub: 'View on GitHub',
     noPr: 'no PR',

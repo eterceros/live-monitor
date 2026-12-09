@@ -182,6 +182,7 @@ export default {
     },
     toggleBusy: 'Impossible à changer tant que cette demande de modifications est en cours de traitement',
     toggleActive: 'C’est la demande de modifications active',
+    answered: 'répondu',
     ignore: 'Ignorer',
     ignoreTitle: 'Ne rien faire : la demande cesse d’attendre votre décision.',
     ask: 'à vous de voir',
@@ -205,6 +206,8 @@ export default {
     ready: 'Prête pour la relecture',
   },
   crPanel: {
+    attend: 'Traiter',
+    answered: 'Vous avez déjà répondu : rien ne vous attend. Vous pouvez encore le traiter ou l’ignorer.',
     title: 'Demande de modifications de @{author}',
     viewOnGithub: 'Voir sur GitHub',
     noPr: 'pas de PR',

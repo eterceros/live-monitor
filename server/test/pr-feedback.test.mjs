@@ -86,3 +86,39 @@ test('a rework of a task with no first read takes only what predates the baselin
   assert.deepEqual(startedFrom(task, [old, c(3)]).map((x) => x.id), [2]);
   assert.equal(task.seenComments, undefined);
 });
+
+test('your reply settles a waiting request and does not become another one', async () => {
+  const real = { addLog: store.addLog, touch: store.touch, read: feedbackHooks.read, login: feedbackHooks.login };
+  store.addLog = () => {};
+  store.touch = () => {};
+  const mine = c(9, { author: 'owner', createdAt: '2026-02-03T00:00:00Z' });
+  let items = [c(2)];
+  feedbackHooks.read = async () => items;
+  feedbackHooks.login = async () => 'owner';
+  settings.update({ commentAuthors: ['friend', 'owner'] });
+  try {
+    const task = { issue: 1, project: 'p1', commentsBaseline: '2026-01-01T00:00:00Z' };
+    assert.equal(await checkNewComments(task, 'h'), 1);
+    items = [c(2), mine];
+    assert.equal(await checkNewComments(task, 'h'), 0);
+    assert.equal(task.changeRequests.length, 1);
+    assert.equal(task.changeRequests[0].answeredAt, mine.createdAt);
+    // Alone, with nothing waiting, your own comment is still asked about.
+    items = [c(2), mine, c(10, { author: 'owner', createdAt: '2026-02-04T00:00:00Z' })];
+    assert.equal(await checkNewComments(task, 'h'), 1);
+    assert.equal(task.changeRequests[1].answeredAt, undefined);
+    // Saying more does not answer your own request, and is not lost.
+    items = [...items, c(11, { author: 'owner', createdAt: '2026-02-05T00:00:00Z' })];
+    assert.equal(await checkNewComments(task, 'h'), 1);
+    assert.equal(task.changeRequests[1].answeredAt, undefined);
+    // An edit after your reply waits again; what the board posts is no reply.
+    items = [c(2, { updatedAt: '2026-02-06T00:00:00Z' }), ...items.slice(1),
+      c(12, { author: 'owner', createdAt: '2026-02-07T00:00:00Z', body: withBoardMark('published') })];
+    assert.equal(await checkNewComments(task, 'h'), 1);
+    assert.equal(task.changeRequests.at(-1).answeredAt, undefined);
+  } finally {
+    Object.assign(store, { addLog: real.addLog, touch: real.touch });
+    Object.assign(feedbackHooks, { read: real.read, login: real.login });
+    settings.update({ commentAuthors: [] });
+  }
+});

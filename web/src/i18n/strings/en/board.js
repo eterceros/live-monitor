@@ -108,6 +108,7 @@ export default {
     etaOver: 'running long',
     etaTitle: 'Phase {phase}, {n} of {total}. Estimate until the PR',
     etaTitleNoPr: 'Phase {phase}, {n} of {total}. Estimate until it finishes',
+    requestWaits: '@{author} waits for your decision · Open',
     wallTitle: 'Time the agent has worked on this task',
     reopened: 'Reopened',
     reopenedTitle: 'The issue was reopened after a merged PR; the board starts a new cycle on the same branch',

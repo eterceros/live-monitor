@@ -184,6 +184,7 @@ export default {
     toggleActive: 'Das ist die aktive Änderungsanforderung',
     ask: 'deine Wahl',
     askTitle: 'Neue Kommentare. Nichts startet, bevor du diese Anfrage aktivierst.',
+    answered: 'beantwortet',
     ignore: 'Ignorieren',
     ignoreTitle: 'Nichts tun: Die Anfrage wartet nicht mehr auf deine Entscheidung.',
     outsider: 'nicht auf deiner Liste',
@@ -205,6 +206,8 @@ export default {
     ready: 'Bereit zur Prüfung',
   },
   crPanel: {
+    attend: 'Bearbeiten',
+    answered: 'Du hast schon geantwortet, es wartet nicht mehr auf dich. Du kannst es noch bearbeiten oder ignorieren.',
     title: 'Änderungsanforderung von @{author}',
     viewOnGithub: 'Auf GitHub ansehen',
     noPr: 'kein PR',
