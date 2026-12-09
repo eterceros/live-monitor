@@ -233,3 +233,15 @@ test('structureProblems: headings inside code fences or HTML comments do not cou
 test('structureProblems: a template with no headings asks for no structure', () => {
   assert.deepEqual(structureProblems('Plain text', [[]]), []);
 });
+
+test('ensureClosesLine fills an empty `Closes #` slot of a template in place', async () => {
+  const { ensureClosesLine, prBodyProblems } = await import('../src/prbody.js');
+  const body = '## What changes\n\nx\n\n## Links\n\n- Closes #\n';
+  const fixed = ensureClosesLine(body, 106);
+  assert.equal(fixed, '## What changes\n\nx\n\n## Links\n\n- Closes #106\n');
+  assert.deepEqual(prBodyProblems(fixed, 106), []);
+  // an empty slot inside a code block is not a slot: the line goes at the end
+  const fenced = '## A\n\n```\nCloses #\n```\n';
+  assert.match(ensureClosesLine(fenced, 106), /```\n\nCloses #106\n$/);
+  assert.match(ensureClosesLine(fenced, 106), /^## A\n\n```\nCloses #\n```/);
+});

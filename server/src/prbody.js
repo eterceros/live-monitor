@@ -133,6 +133,24 @@ export function ensureClosesLine(body, issueNumber) {
   if (!Number.isInteger(number) || number <= 0) return original;
   const { prose } = scanMarkdown(original);
   if (new RegExp(`${CLOSES}\\s+#${number}(?!\\d)`, 'i').test(prose)) return original;
+  // A template's own empty slot (`- Closes #`) is filled in place instead of
+  // leaving it blank and adding a second line at the end.
+  const lines = original.split('\n');
+  let fence = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const f = /^\s*(```+|~~~+)/.exec(lines[i]);
+    if (f) {
+      if (!fence) fence = f[1][0];
+      else if (f[1][0] === fence) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const slot = new RegExp(`^(\\s*(?:[-*+]\\s+)?(?:\\[[ xX]\\]\\s+)?${CLOSES}\\s+)#[ \\t]*(\\r?)$`, 'i').exec(lines[i]);
+    if (slot) {
+      lines[i] = `${slot[1]}#${number}${slot[2]}`;
+      return lines.join('\n');
+    }
+  }
   const trimmed = original.replace(/\s+$/, '');
   return `${trimmed}${trimmed ? '\n\n' : ''}Closes #${number}\n`;
 }
