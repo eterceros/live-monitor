@@ -2,6 +2,7 @@ import { readFileSync, statSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT, config } from './config.js';
 import { projectContextFor } from './project-context.js';
+import { prTemplatesFor, guideFilesFor } from './pr-template.js';
 import { DEFAULT_PROJECT_ID } from './keys.js';
 import { parallelFor } from './parallel.js';
 import { workPlanContract } from './workplan.js';
@@ -11,6 +12,69 @@ import { PROCESS_RULE, GITHUB_LANGUAGE_RULE, GITHUB_PUBLISH_RULE } from './rules
 import { missingInvariants, backstopBlock } from './prompt-invariants.js';
 
 const DIR = path.join(ROOT, 'server', 'prompts');
+
+/**
+ * The format the board asks for when the project says nothing about its pull
+ * requests: no explicit rule and no template in the repository. Its headings
+ * are what `DEFAULT_PR_HEADINGS` in prbody.js checks.
+ */
+const DEFAULT_PR_FORMAT = `Estructura por defecto, en este orden:
+
+### 1. \`## At a glance: before vs. after\`
+
+La primera sección. Su único objetivo: que un reviewer entienda qué se arregló **de un solo vistazo y sin leer el resto del cuerpo**. La pieza principal es una tabla.
+
+**Una tabla comparativa de 3 a 5 filas**, con encabezados \`| | Before | After |\`, una fila por magnitud que cambia: cuentas, latencias, filas que quedan, reintentos, llamadas. Números y hechos, no valoraciones. Si una magnitud la mediste en este PR, dilo en la fila. Tiene que caber en una pantalla: celdas cortas, sin párrafos dentro de una celda.
+
+**Opcional, y solo si los números no cuentan el mecanismo** (un arreglo de lógica que no se mide, por ejemplo): dos líneas de texto justo antes de la tabla, \`**Before:** paso → paso → paso\` y \`**After:** paso → paso\`, de 3 o 4 pasos cortos cada una, que cuenten la secuencia real —qué hacía el código y qué hace ahora—, no adjetivos («roto» → «arreglado»). Si la tabla ya lo dice, no las pongas.
+
+**Nada de diagramas.** Ni mermaid ni ningún otro gráfico, ni ASCII art: se dibujan enormes y desproporcionados frente al resto del cuerpo, y la tabla se lee mejor. Si no hay magnitudes que comparar, una tabla de dos o tres filas con lo que cambia de comportamiento (qué pasaba antes, qué pasa ahora) basta.
+
+### 2. \`## Problem\`
+
+La causa real, no el síntoma. Nombra el archivo, el tipo o la función donde vive (\`src/<modulo>/<archivo>.<ext>\`), y explica por qué el código se comportaba así. Si el issue describía el síntoma, aquí se dice qué había debajo.
+
+### 3. \`## Fix\`
+
+Qué cambia y **por qué así**: la decisión de diseño, no la lista de líneas tocadas. Si algo quedó fuera a propósito, dilo en una frase.
+
+### 4. \`## Tests\`
+
+Qué se añadió y qué se corrió, con **nombres reales** copiados del código y de la salida: rutas de archivo, nombres de tests y de specs. Nada de «added unit tests». Si un test ya existía y ahora cubre el caso, dilo. Si algo no se pudo probar, dilo también.`;
+
+/**
+ * `{{prFormatSection}}`: which structure the PR body takes, decided from what
+ * the watched repository says. The precedence is stated to the agent, not
+ * interpreted here: an explicit rule of the project (its descriptor and
+ * guides) beats the repository's PR template, which beats the default above.
+ * The guides are only named, because they have no size limit; the agent reads
+ * them. Computed on every render so an edited template shows up at once.
+ *
+ * @param {string|undefined} repoPath the project's main checkout, never a worktree.
+ */
+export function prFormatSectionFor(repoPath) {
+  const templates = prTemplatesFor({ repoPath });
+  const guides = guideFilesFor({ repoPath });
+  const parts = ['## Formato del cuerpo\n',
+    'El formato lo fija el proyecto, no este prompt. De mayor a menor prioridad:\n',
+    '1. **Una regla explícita del proyecto** sobre cómo se escribe un PR (su descriptor, arriba, o sus guías para colaboradores y agentes). Si la hay, la sigues tal cual.',
+    '2. **La plantilla de PR del repositorio**, si no hay una regla explícita.',
+    '3. **La estructura por defecto**, solo si el proyecto no dice nada.\n'];
+  if (guides.length) {
+    parts.push(`Antes de redactar, lee estas guías del proyecto y busca en ellas reglas sobre pull requests: ${guides.map((g) => `\`${g}\``).join(', ')}.\n`);
+  }
+  if (templates.length) {
+    parts.push(templates.length === 1
+      ? 'Este repositorio tiene una plantilla de PR. Sigue su estructura (mismas cabeceras, mismo orden) y rellena cada sección con contenido real; no dejes marcadores ni comentarios de la plantilla:\n'
+      : 'Este repositorio tiene varias plantillas de PR. Elige la que corresponde a este cambio, sigue su estructura (mismas cabeceras, mismo orden) y rellena cada sección con contenido real:\n');
+    for (const t of templates) parts.push(`Plantilla \`${t.path}\`:\n\`\`\`\`markdown\n${t.text.replace(/\s+$/, '')}\n\`\`\`\`\n`);
+    parts.push('Si una regla explícita del proyecto (nivel 1) pide otra estructura, manda esa regla.\n');
+  } else {
+    parts.push(`Este repositorio no tiene plantilla de PR. Si ninguna regla explícita del proyecto fija otra estructura, usa esta:\n\n${DEFAULT_PR_FORMAT}\n`);
+  }
+  parts.push('Sea cual sea el formato, el cuerpo cierra el issue con la línea `Closes #N` descrita al final de este prompt.');
+  return parts.join('\n');
+}
 
 /**
  * The variables each prompt may use. Declared here on purpose: a template that
@@ -29,7 +93,7 @@ export const ALLOWED = {
   // A PR waiting for review fell into a conflict with its base: the fix's own session merges it.
   'resolve-conflicts': ['issueNumber', 'issueTitle', 'branch', 'baseBranch', 'behind', 'conflictCount', 'conflictFiles', 'parallel', 'processRule', 'shellRule'],
   // The body of the PR of a finished fix: written by a session, published by the board.
-  'pr-body': ['issueNumber', 'issueTitle', 'issueBody', 'branch', 'diffSection', 'triageSummary', 'qaSection', 'githubRule', 'parallel'],
+  'pr-body': ['issueNumber', 'issueTitle', 'issueBody', 'branch', 'diffSection', 'triageSummary', 'qaSection', 'githubRule', 'parallel', 'projectContext', 'prFormatSection'],
   demo: ['issueNumber', 'issueTitle', 'branch', 'diffSection', 'serversSection', 'parallel', 'workPlan', 'baseBranch'],
   'change-request': ['issueNumber', 'issueTitle', 'branch', 'changeRequestSection', 'parallel'],
   'review-replies': ['issueNumber', 'issueTitle', 'prNumber', 'branch', 'author', 'baseline', 'changeRequestSection', 'threadList', 'parallel'],
@@ -272,6 +336,11 @@ export function renderPrompt(name, vars = {}) {
   // the QA phases render for a task whatever its project's state.
   if (used.includes('projectContext')) {
     all.projectContext = vars.projectContext ?? projectContextFor({ repoPath: repoPathFor(vars.projectId) });
+  }
+  // Same reasoning as `projectContext`: read on every render, from the main
+  // checkout; a caller that passes the variable wins.
+  if (used.includes('prFormatSection')) {
+    all.prFormatSection = vars.prFormatSection ?? prFormatSectionFor(repoPathFor(vars.projectId));
   }
   const missing = used.filter((p) => all[p] === undefined);
   if (missing.length) {

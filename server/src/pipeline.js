@@ -45,7 +45,8 @@ import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
-import { prBodyProblems, prBodyComplaint, ensureClosesLine } from './prbody.js';
+import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, DEFAULT_PR_HEADINGS } from './prbody.js';
+import { prTemplatesFor } from './pr-template.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
 import { installProblem, INSTALL_GATED_PHASES } from './installgate.js';
@@ -6048,6 +6049,11 @@ function withVerificationNote(task, body) {
   return String(body).includes(line) ? body : String(body).replace(/\s+$/, '') + '\n\n' + line + '\n';
 }
 
+/** The first non-blank line of a text, trimmed. */
+function firstContentLine(text) {
+  return String(text ?? '').split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '') ?? '';
+}
+
 export async function composePrBody(task, issue) {
   const stage = 'pr';
   // Like every other phase: a session opened against a closed window dies in
@@ -6073,8 +6079,25 @@ export async function composePrBody(task, issue) {
     qaSection: qaSection(task),
   });
 
+  // The structure that applies: the repository's own PR template(s), read from
+  // the main checkout like the descriptor, or the board's default format. Only
+  // a soft check: an explicit project rule may depart from its own template.
+  let templates = [];
+  try {
+    templates = prTemplatesFor({ repoPath: projectOf(task.project)?.repoPath });
+  } catch { templates = []; }
+  const headingSets = templates.length ? templates.map((t) => t.headings) : [DEFAULT_PR_HEADINGS];
+  // A body opens with something a body opens with: a heading, a comment, or the
+  // first line of a template. Prose before that is the agent talking.
+  const firstLines = templates.map((t) => firstContentLine(t.text)).filter(Boolean);
+  const opensLikeBody = (b) => {
+    const first = firstContentLine(b);
+    return first.startsWith('#') || first.startsWith('<!--') || firstLines.includes(first);
+  };
+
   let extra = '';
   let problems = ['the session returned nothing'];
+  let softOnly = null;   // a body whose only fault was its structure, kept in case attempt 2 gives nothing
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const result = await nudgedSession(task, 'pr-body', {
       machine: machineOf(task),
@@ -6091,9 +6114,9 @@ export async function composePrBody(task, issue) {
     if (result.quota) throw new QuotaExhausted('pr');
     const body = answerOf(result, (t) => {
       const b = String(t).trim();
-      // As strict as the acceptance below (structure AND language), plus: a body
-      // opens with its first heading, so a preamble before it is never usable.
-      if (b === '' || !b.startsWith('#')) return false;
+      // As strict as the acceptance below (hard checks AND language), plus: a
+      // preamble before the body is never usable.
+      if (b === '' || !opensLikeBody(b)) return false;
       const withCloses = ensureClosesLine(b, issue.number);
       return !prBodyProblems(withCloses, issue.number).length
         && !publishProblems(withCloses, { maxChars: 60_000, language: prLanguageOf(task) }).length;
@@ -6113,15 +6136,35 @@ export async function composePrBody(task, issue) {
       // would be refused when it is published is asked for again here instead.
       ...(closed ? publishProblems(closed, { maxChars: 60_000, language: prLanguageOf(task) }) : []),
     ];
-    if (!problems.length) {
-      const finalBody = withVerificationNote(task, closed);
+    const structure = closed && !problems.length ? structureProblems(closed, headingSets) : [];
+    const accept = (text) => {
+      const finalBody = withVerificationNote(task, text);
       task.prBody = finalBody;
       store.touch(task);
       store.addLog(task, stage, `PR body written (${finalBody.length} characters)`);
       return finalBody;
+    };
+    if (!problems.length && !structure.length) return accept(closed);
+    if (!problems.length) {
+      // Hard checks pass, structure does not: ask once, and publish anyway the
+      // second time rather than fall back to the usual body.
+      if (attempt === 2) {
+        store.addLog(task, stage, `⚠️ the PR body does not follow the expected structure (${structure.join('; ')}); using it anyway`);
+        return accept(closed);
+      }
+      softOnly = closed;
+      problems = structure;
     }
     store.addLog(task, stage, `⚠️ the PR body is not usable (${problems.join('; ')})${attempt < 2 ? '; asking again' : ''}`);
     extra = prBodyComplaint(problems);
+  }
+
+  if (softOnly) {
+    store.addLog(task, stage, '⚠️ the second attempt gave no usable body; keeping the first one, which only differed in structure');
+    const finalBody = withVerificationNote(task, softOnly);
+    task.prBody = finalBody;
+    store.touch(task);
+    return finalBody;
   }
 
   task.prBody = null;

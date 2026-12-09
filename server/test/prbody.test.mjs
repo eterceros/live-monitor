@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-
-import { AT_A_GLANCE_HEADING, prBodyProblems, prBodyComplaint } from '../src/prbody.js';
+import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems } from '../src/prbody.js';
 
 /**
  * The body is written by an agent now, so what is checked here is the frame a
- * reviewer depends on: the before/after section first, the issue closed, no
- * media, and fences that actually close.
+ * reviewer depends on whatever the format: the issue closed outside code and
+ * fences that actually close. The structure is a separate, soft check.
  */
+
+const AT_A_GLANCE_HEADING = '## At a glance: before vs. after';
 
 const GOOD = `${AT_A_GLANCE_HEADING}
 
@@ -33,54 +33,23 @@ test('un cuerpo bien formado pasa', () => {
   assert.deepEqual(prBodyProblems(GOOD, 1445), []);
 });
 
-test('la primera cabecera tiene que ser exactamente la de un vistazo', () => {
-  const body = `## Summary\n\nSomething.\n\n${AT_A_GLANCE_HEADING}\n\nBefore, after.\n\nCloses #1445`;
-  const problems = prBodyProblems(body, 1445);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /## Summary/);
-  assert.match(problems[0], /At a glance/);
+test('a body with any first heading passes: the format is not the board\'s to fix', () => {
+  assert.deepEqual(prBodyProblems('## What changes\n\nSomething.\n\nCloses #1445', 1445), []);
+  assert.deepEqual(prBodyProblems('Just some prose.\n\nCloses #1445', 1445), []);
 });
 
-test('sin ninguna cabecera se dice que abra por la de un vistazo', () => {
-  const problems = prBodyProblems('Just some prose.\n\nCloses #1445', 1445);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /At a glance: before vs\. after/);
-});
-
-test('sin ninguna cabecera se dice con qué empieza el texto, no solo con qué debía abrir', () => {
-  const waiting = 'Los tres subagentes siguen trabajando; escribo el cuerpo cuando lleguen sus informes. '.repeat(3);
-  const problems = prBodyProblems(`\n${waiting}\n\nCloses #1445`, 1445);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /empieza por «Los tres subagentes/);
-  assert.match(problems[0], /…»/, 'la primera línea va truncada');
-  assert.ok(problems[0].length < 300, 'no vuelca el texto entero');
-});
-
-test('un `#` dentro de un bloque de código no es la primera cabecera', () => {
-  const body = `\`\`\`bash\n# build the image\ndocker build .\n\`\`\`\n\n${AT_A_GLANCE_HEADING}\n\nBefore, after.\n\nCloses #1445`;
-  const problems = prBodyProblems(body, 1445);
-  assert.deepEqual(problems, [], `un comentario de shell no es markdown: ${problems.join(' | ')}`);
-});
-
-test('nada de imágenes ni de vídeo', () => {
-  const shots = [
-    '![screenshot](x.png)',
-    '<video src="x.mp4"></video>',
-    'See https://github.com/user-attachments/assets/abc',
-    'See https://raw.githubusercontent.com/o/r/main/x.png',
-  ];
-  for (const media of shots) {
-    const problems = prBodyProblems(`${GOOD}\n\n${media}`, 1445);
-    assert.equal(problems.length, 1, `${media} → ${problems.join(' | ')}`);
-    assert.match(problems[0], /imágenes ni vídeo/);
+test('media is not a hard problem any more', () => {
+  for (const media of ['![screenshot](x.png)', '<video src="x.mp4"></video>', 'https://github.com/user-attachments/assets/abc']) {
+    assert.deepEqual(prBodyProblems(`${GOOD}\n\n${media}`, 1445), [], media);
   }
 });
 
 test('una valla de código sin cerrar se caza', () => {
   const body = `${AT_A_GLANCE_HEADING}\n\nBefore, after.\n\n\`\`\`mermaid\nflowchart LR\n  A --> B\n\nCloses #1445`;
   const problems = prBodyProblems(body, 1445);
-  assert.equal(problems.length, 1, problems.join(' | '));
-  assert.match(problems[0], /sin cerrar/);
+  // The Closes line after the open fence is swallowed into the block too.
+  assert.equal(problems.length, 2, problems.join(' | '));
+  assert.ok(problems.some((p) => /sin cerrar/.test(p)));
 });
 
 test('el Closes tiene que nombrar la issue de la tarea', () => {
@@ -103,9 +72,9 @@ test('un cuerpo vacío es un solo problema, no cinco', () => {
 });
 
 test('varios fallos se cuentan todos', () => {
-  const body = '## Summary\n\n![shot](a.png)\n\n```rust\nlet x = 1;';
+  const body = '## Summary\n\n```rust\nlet x = 1;';
   const problems = prBodyProblems(body, 1445);
-  assert.equal(problems.length, 4, problems.join(' | '));
+  assert.equal(problems.length, 2, problems.join(' | '));
 });
 
 // ---------------------------------------------------------------------------
@@ -113,7 +82,7 @@ test('varios fallos se cuentan todos', () => {
 
 test('los comentarios HTML no cuentan: ni sus cabeceras ni su `Closes`', () => {
   const body = `<!--\n## Template heading\nWrite the summary here.\n-->\n\n${GOOD}`;
-  assert.deepEqual(prBodyProblems(body, 1445), [], 'la cabecera de dentro del comentario no es la primera');
+  assert.deepEqual(prBodyProblems(body, 1445), [], 'a heading inside the comment is not the document\'s');
 
   const commented = `${AT_A_GLANCE_HEADING}\n\nBefore, after.\n\n<!-- Closes #1445 -->`;
   const problems = prBodyProblems(commented, 1445);
@@ -133,19 +102,6 @@ test('`Fixes` y `Resolves` cierran igual que `Closes`', () => {
 });
 
 // ---------------------------------------------------------------------------
-// (22) Un enlace a un fichero de un repositorio no es una captura
-
-test('`raw.githubusercontent` sólo molesta cuando es una imagen o un vídeo', () => {
-  const fixture = `${GOOD}\n\nFixture: https://raw.githubusercontent.com/HL7/fhir/master/patient-example.json`;
-  assert.deepEqual(prBodyProblems(fixture, 1445), [], 'una fixture de HL7 es una referencia, no una captura');
-
-  const shot = `${GOOD}\n\nSee https://raw.githubusercontent.com/o/r/main/docs/ui.png`;
-  const problems = prBodyProblems(shot, 1445);
-  assert.equal(problems.length, 1);
-  assert.match(problems[0], /imagen o un vídeo/);
-});
-
-// ---------------------------------------------------------------------------
 // (23) Una valla que no abre no puede quedarse sin cerrar
 
 test('un renglón que cita ```` ```rust ```` entre backticks no abre ninguna valla', () => {
@@ -153,11 +109,19 @@ test('un renglón que cita ```` ```rust ```` entre backticks no abre ninguna val
   assert.deepEqual(prBodyProblems(body, 1445), [], 'el info string de una valla no puede llevar backticks');
 });
 
-test('la queja dice qué arreglar sin tocar el código', () => {
-  const message = prBodyComplaint(['la primera cabecera es `## Summary`']);
+test('la queja dice qué arreglar sin tocar el código y no impone un formato', () => {
+  const message = prBodyComplaint(['no sigue la estructura: ## Summary']);
   assert.match(message, /## Summary/);
-  assert.match(message, /At a glance/);
+  assert.match(message, /plantilla de PR/);
   assert.match(message, /No rehagas el trabajo/);
+  assert.doesNotMatch(message, /At a glance|imágenes/);
+});
+
+test('`Closes #N` inside a code fence is still a problem', () => {
+  const body = '## What changes\n\n```\nCloses #1445\n```\n';
+  const problems = prBodyProblems(body, 1445);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /no cerrará la issue/);
 });
 
 // ---------------------------------------------------------------------------
@@ -189,11 +153,83 @@ test('the missing-Closes error says exactly what to add', () => {
   assert.match(about, /añade una línea propia con exactamente `Closes #12`/);
 });
 
-test('el prompt pide una tabla de un vistazo y ningún diagrama', () => {
-  const prompt = readFileSync(new URL('../prompts/pr-body.md', import.meta.url), 'utf8');
-  assert.match(prompt, /\| \| Before \| After \|/, 'la tabla comparativa sigue siendo obligatoria');
-  assert.match(prompt, /Nada de diagramas/);
-  assert.doesNotMatch(prompt, /```mermaid/, 'ya no hay un ejemplo de diagrama que copiar');
-  assert.doesNotMatch(prompt, /flowchart|subgraph/);
-  assert.match(prompt, /\*\*Before:\*\* paso/, 'el mecanismo opcional es texto, de dos líneas');
+// ---------------------------------------------------------------------------
+// structureProblems: the soft check against the structure that applies
+
+const H = (...titles) => titles.map((t) => ({ level: 2, title: t }));
+const TITRATION = H('What changes', 'In plain words', 'Architecture decisions', 'Side effects checked', 'How to verify', 'Links');
+const TITRATION_BODY = `## What changes
+
+x
+
+## In plain words
+
+x
+
+## Architecture decisions
+
+x
+
+## Side effects checked
+
+x
+
+## How to verify
+
+\`\`\`bash
+# not a heading
+npm test
+\`\`\`
+
+## Links
+
+- Closes #1445
+`;
+
+test('structureProblems: a body in the project template structure is accepted', () => {
+  assert.deepEqual(structureProblems(TITRATION_BODY, [TITRATION]), []);
+  assert.deepEqual(prBodyProblems(TITRATION_BODY, 1445), []);
+});
+
+test('structureProblems: with no template the default format applies', () => {
+  assert.equal(structureProblems(GOOD, null).length, 1, 'GOOD has At a glance but not Problem/Fix/Tests');
+});
+
+test('structureProblems: default format accepted and a foreign one reported', () => {
+  const full = `${DEFAULT_PR_HEADINGS.map((h) => `## ${h.title}\n\ntext`).join('\n\n')}\n\nCloses #1`;
+  assert.deepEqual(structureProblems(full, []), []);
+  assert.deepEqual(structureProblems(full, undefined), []);
+  const problems = structureProblems(TITRATION_BODY, []);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /At a glance: before vs\. after → ## Problem → ## Fix → ## Tests/);
+});
+
+test('structureProblems: order, level and missing headings matter; extras do not', () => {
+  const reversed = '## Links\n\n## How to verify\n\n## Side effects checked\n\n## Architecture decisions\n\n## In plain words\n\n## What changes\n';
+  assert.equal(structureProblems(reversed, [TITRATION]).length, 1);
+  assert.equal(structureProblems(TITRATION_BODY.replace('## Links', '### Links'), [TITRATION]).length, 1);
+  assert.match(structureProblems(TITRATION_BODY.replace('## Links', ''), [TITRATION])[0], /falta `## Links`/);
+  const extra = TITRATION_BODY.replace('## In plain words', '## Extra\n\n## In plain words');
+  assert.deepEqual(structureProblems(extra, [TITRATION]), []);
+});
+
+test('structureProblems: titles compare without case, emphasis or trailing punctuation', () => {
+  assert.deepEqual(structureProblems('## **what changes:**\n\n## LINKS.\n', [H('What changes', 'Links')]), []);
+});
+
+test('structureProblems: with several templates, matching any one is enough', () => {
+  const other = H('Summary', 'Task link', 'Not in this PR', 'Validation');
+  const body = '## Summary\n\n## Task link\n\n## Not in this PR\n\n## Validation\n';
+  assert.deepEqual(structureProblems(body, [TITRATION, other]), []);
+  assert.deepEqual(structureProblems(TITRATION_BODY, [other, TITRATION]), []);
+  assert.equal(structureProblems('## Nothing\n', [TITRATION, other]).length, 1);
+});
+
+test('structureProblems: headings inside code fences or HTML comments do not count', () => {
+  const body = '<!--\n## What changes\n-->\n\n```\n## Links\n```\n';
+  assert.equal(structureProblems(body, [H('What changes', 'Links')]).length, 1);
+});
+
+test('structureProblems: a template with no headings asks for no structure', () => {
+  assert.deepEqual(structureProblems('Plain text', [[]]), []);
 });

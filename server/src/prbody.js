@@ -9,11 +9,13 @@
  * `user-attachments` links that die with the upload, they cannot be reviewed
  * as text, and half of them were a GIF of a page loading.
  *
- * So this module checks the frame, not the prose: that the body opens with the
- * before/after section a reviewer reads first, that it closes its issue, that
- * it carries no images or video, and that its code fences are balanced — an
- * unterminated ```mermaid swallows the rest of the document into a grey box,
- * and the body looks fine in the editor that wrote it.
+ * So this module checks the frame, not the prose, and only what holds for any
+ * format: that the body is not empty, that it closes its issue outside code,
+ * and that its code fences are balanced — an unterminated ```mermaid swallows
+ * the rest of the document into a grey box, and the body looks fine in the
+ * editor that wrote it. What a body must look like is the project's call (its
+ * own rules, then its PR template, then `DEFAULT_PR_HEADINGS`);
+ * `structureProblems` compares against those headings and is a soft check.
  *
  * Language is not checked here. `publishProblems` in language.js is the gate
  * for that, it runs downstream on everything published, and duplicating it
@@ -24,10 +26,16 @@
  * Spanish.
  */
 
-import { firstLineOf } from './firstline.js';
-
-/** The section every body opens with. Exact text, so a reviewer finds it by eye. */
-export const AT_A_GLANCE_HEADING = '## At a glance: before vs. after';
+/**
+ * The structure of a body when the project states nothing: the board's own
+ * format. Same shape `structureProblems` takes from a template: `{level, title}`.
+ */
+export const DEFAULT_PR_HEADINGS = Object.freeze([
+  { level: 2, title: 'At a glance: before vs. after' },
+  { level: 2, title: 'Problem' },
+  { level: 2, title: 'Fix' },
+  { level: 2, title: 'Tests' },
+].map((h) => Object.freeze(h)));
 
 /** A markdown heading line, outside code. */
 const HEADING = /^\s{0,3}#{1,6}\s/;
@@ -37,19 +45,6 @@ const FENCE = /^\s{0,3}(`{3,})(.*)$/;
 
 /** The keywords GitHub accepts to close an issue from a body. */
 const CLOSES = '(?:clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))';
-
-/** What a link has to end in before it is media rather than a reference. */
-const MEDIA_FILE = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|mp4|mov|webm|m4v)\b/i;
-
-/** What must never appear in a body here. */
-const MEDIA = [
-  { test: (t) => /!\[/.test(t), why: 'lleva una imagen en markdown (`![`)' },
-  { test: (t) => /<video/i.test(t), why: 'lleva un `<video>`' },
-  { test: (t) => /user-attachments/i.test(t), why: 'enlaza a `user-attachments`, que es un fichero subido a GitHub' },
-  // A link to a file in a repository is a reference, not a screenshot: HL7
-  // fixtures live there. Only the ones that render as media are a problem.
-  { test: (t) => (t.match(/raw\.githubusercontent\S*/gi) ?? []).some((link) => MEDIA_FILE.test(link)), why: 'enlaza una imagen o un vídeo en `raw.githubusercontent`' },
-];
 
 /**
  * Reads a markdown document once: its headings, and whether a fence was left
@@ -70,6 +65,7 @@ export function scanMarkdown(raw) {
   const text = String(raw ?? '').replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ''));
   const lines = text.split(/\r?\n/);
   const headings = [];
+  const prose = [];         // the lines that are not inside a fence (fence lines included in neither)
   let open = null;          // length of the backtick run that opened the fence
 
   lines.forEach((line, index) => {
@@ -84,12 +80,14 @@ export function scanMarkdown(raw) {
         // no info string; anything else is a line of backticks inside code.
         open = null;
       }
+      prose.push('');
       return;
     }
+    prose.push(open === null ? line : '');
     if (open === null && HEADING.test(line)) headings.push({ title: line.trim(), index });
   });
 
-  return { text, lines, headings, unclosed: open !== null };
+  return { text, lines, headings, prose: prose.join('\n'), unclosed: open !== null };
 }
 
 /**
@@ -105,29 +103,16 @@ export function prBodyProblems(body, issueNumber) {
   const problems = [];
   if (!String(body ?? '').trim()) return ['el cuerpo está vacío'];
 
-  const { text, headings, unclosed } = scanMarkdown(body);
-  const first = headings[0]?.title ?? null;
-
-  if (first === null) {
-    problems.push(`no tiene ninguna sección: el texto empieza por «${firstLineOf(body)}»`
-      + ` y el cuerpo tiene que abrir con \`${AT_A_GLANCE_HEADING}\``);
-  } else if (first !== AT_A_GLANCE_HEADING) {
-    problems.push(`la primera cabecera es \`${first}\` y tiene que ser exactamente \`${AT_A_GLANCE_HEADING}\``);
-  }
-
+  const { prose, unclosed } = scanMarkdown(body);
   const number = Number(issueNumber);
   if (Number.isInteger(number) && number > 0) {
     // GitHub reads the keyword without caring about case, and closes on
     // `Fixes` and `Resolves` too: rejecting those is a redraft that buys
     // nothing. What is checked is that the issue really gets closed.
-    if (!new RegExp(`${CLOSES}\\s+#${number}(?!\\d)`, 'i').test(text)) {
+    if (!new RegExp(`${CLOSES}\\s+#${number}(?!\\d)`, 'i').test(prose)) {
       problems.push(`no dice \`Closes #${number}\`, así que el PR no cerrará la issue:`
         + ` añade una línea propia con exactamente \`Closes #${number}\` (al final del cuerpo, fuera de bloques de código)`);
     }
-  }
-
-  for (const { test, why } of MEDIA) {
-    if (test(text)) problems.push(`${why}: el cuerpo de un PR aquí no lleva imágenes ni vídeo`);
   }
 
   if (unclosed) {
@@ -146,17 +131,72 @@ export function ensureClosesLine(body, issueNumber) {
   const original = String(body ?? '');
   const number = Number(issueNumber);
   if (!Number.isInteger(number) || number <= 0) return original;
-  const { text } = scanMarkdown(original);
-  if (new RegExp(`${CLOSES}\\s+#${number}(?!\\d)`, 'i').test(text)) return original;
+  const { prose } = scanMarkdown(original);
+  if (new RegExp(`${CLOSES}\\s+#${number}(?!\\d)`, 'i').test(prose)) return original;
   const trimmed = original.replace(/\s+$/, '');
   return `${trimmed}${trimmed ? '\n\n' : ''}Closes #${number}\n`;
+}
+
+const normalizeTitle = (t) => String(t ?? '')
+  .toLowerCase().replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().replace(/[\s.:;,!?-]+$/, '');
+
+/** How many of `expected` appear in `found`, in order and at the same level. */
+function matchedPrefix(found, expected) {
+  let at = 0;
+  let matched = 0;
+  for (const want of expected) {
+    const key = normalizeTitle(want.title);
+    let i = at;
+    while (i < found.length && !(found[i].level === want.level && found[i].key === key)) i += 1;
+    if (i >= found.length) break;
+    matched += 1;
+    at = i + 1;
+  }
+  return matched;
+}
+
+/**
+ * Whether the body follows the structure that applies, as a list of reasons
+ * (empty means it does). This is a SOFT check: the caller asks the agent once
+ * more and then publishes anyway, because a rule the project states explicitly
+ * may depart from its own template and the board cannot know.
+ *
+ * `headingSets` is a list of candidate structures, each a list of
+ * `{level, title}`: one per PR template, or just `[DEFAULT_PR_HEADINGS]`. The
+ * body passes when it matches ANY set: its headings contain the set's, in the
+ * same order and at the same level, comparing titles without case, emphasis or
+ * trailing punctuation. Extra headings are fine. Empty or missing sets fall
+ * back to the default format; a set with no headings places no demand.
+ */
+export function structureProblems(body, headingSets) {
+  const given = (Array.isArray(headingSets) ? headingSets : []).filter(Array.isArray);
+  const sets = given.length ? given : [DEFAULT_PR_HEADINGS];
+  if (sets.some((set) => set.length === 0)) return [];
+
+  const { headings } = scanMarkdown(body);
+  const found = headings.map(({ title }) => {
+    const m = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(title);
+    return { level: m ? m[1].length : 0, key: normalizeTitle(m ? m[2].replace(/\s#+\s*$/, '') : title) };
+  });
+
+  let best = sets[0];
+  let bestMatched = -1;
+  for (const set of sets) {
+    const matched = matchedPrefix(found, set);
+    if (matched === set.length) return [];
+    if (matched > bestMatched) { best = set; bestMatched = matched; }
+  }
+
+  const shape = best.map((h) => `${'#'.repeat(h.level)} ${h.title}`).join(' → ');
+  const missing = best[bestMatched];
+  return [`el cuerpo no sigue la estructura que aplica: sigue ${shape} (en ese orden y al mismo nivel; falta \`${'#'.repeat(missing.level)} ${missing.title}\`)`];
 }
 
 /** What to tell the agent so it fixes the body without rewriting the work. */
 export function prBodyComplaint(problems) {
   const list = Array.isArray(problems) ? problems : [problems];
   return `\n\nEl cuerpo del PR que escribiste no sirve todavía: ${list.join('; ')}.`
-    + ` Corrígelo y devuélvelo entero: abre con \`${AT_A_GLANCE_HEADING}\` (antes y después, en prosa),`
-    + ' cierra todas las vallas de código, y nada de imágenes ni vídeos.'
+    + ' Corrígelo y devuélvelo entero, con la estructura que pide el proyecto (su regla explícita o su plantilla de PR),'
+    + ' cierra todas las vallas de código y deja `Closes #N` en una línea propia fuera de bloques de código.'
     + ' No rehagas el trabajo ni toques el código: sólo el texto.';
 }

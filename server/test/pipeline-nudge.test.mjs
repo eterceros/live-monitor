@@ -233,7 +233,7 @@ test('qa-plan: a one-sentence nudge reply leaves the first plan in force, with n
   assert.equal(reasks.calls.length, 0, 'no paid re-ask');
 });
 
-const GOOD_BODY = '## At a glance: before vs. after\n\nBefore: it crashed. After: it works.\n';
+const GOOD_BODY = '## At a glance: before vs. after\n\nBefore: it crashed. After: it works.\n\n## Problem\n\nIt crashed.\n\n## Fix\n\nIt works.\n\n## Tests\n\nRan them.\n';
 
 test('pr-body: a one-sentence nudge reply does not cost the body that had passed', async () => {
   const seen = fakeSdk([{ text: GOOD_BODY, reads: 13 }, { text: SENTENCE }]);
@@ -268,7 +268,7 @@ test('pr-body: an English preamble before the body in the nudge reply is rejecte
 });
 
 test('pr-body: a better body in the nudge reply is adopted', async () => {
-  const better = '## At a glance: before vs. after\n\nBefore: it crashed. After: it is fixed for good.\n';
+  const better = GOOD_BODY.replace('it works', 'it is fixed for good');
   const { seen, body } = await prBodyAfterNudge(better);
   assert.ok(body && body.includes('fixed for good'), String(body));
   assert.equal(seen.length, 2);
