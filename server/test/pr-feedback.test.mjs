@@ -106,6 +106,16 @@ test('your reply settles a waiting request and does not become another one', asy
     // Alone, with nothing waiting, your own comment is still asked about.
     items = [c(2), mine, c(10, { author: 'owner', createdAt: '2026-02-04T00:00:00Z' })];
     assert.equal(await checkNewComments(task, 'h'), 1);
+    assert.equal(task.changeRequests[1].answeredAt, undefined);
+    // Saying more does not answer your own request, and is not lost.
+    items = [...items, c(11, { author: 'owner', createdAt: '2026-02-05T00:00:00Z' })];
+    assert.equal(await checkNewComments(task, 'h'), 1);
+    assert.equal(task.changeRequests[1].answeredAt, undefined);
+    // An edit after your reply waits again; what the board posts is no reply.
+    items = [c(2, { updatedAt: '2026-02-06T00:00:00Z' }), ...items.slice(1),
+      c(12, { author: 'owner', createdAt: '2026-02-07T00:00:00Z', body: withBoardMark('published') })];
+    assert.equal(await checkNewComments(task, 'h'), 1);
+    assert.equal(task.changeRequests.at(-1).answeredAt, undefined);
   } finally {
     Object.assign(store, { addLog: real.addLog, touch: real.touch });
     Object.assign(feedbackHooks, { read: real.read, login: real.login });

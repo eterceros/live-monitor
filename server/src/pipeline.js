@@ -3146,10 +3146,12 @@ export async function checkNewComments(task, headRefOid) {
   const asks = (c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && c.reviewId !== task.activeChangeRequest;
   const waiting = (task.changeRequests ?? []).filter(asks);
   if (!fresh.length && !waiting.length) return 0;
-  // Your own account, or the board speaking for you. Unknown when the lookup fails.
+  // Your own account. Unknown when the lookup fails. What the board itself
+  // posts answers other requests, so it is never taken as your reply.
   const me = String(await (feedbackHooks.login ? feedbackHooks.login() : listenedDeps(task, 'cr').login()).catch(() => null) ?? '').toLowerCase();
-  const mine = (c) => !c.bot && (hasBoardMark(c.body) || (Boolean(me) && String(c.author).toLowerCase() === me));
-  settleAnswered(task, waiting, items.filter(mine), me);
+  const mine = (c) => Boolean(me) && String(c.author).toLowerCase() === me;
+  const replies = items.filter((c) => mine(c) && !c.bot && !hasBoardMark(c.body));
+  settleAnswered(task, waiting, replies, me);
   if (!fresh.length) return 0;
   const allowed = await allowedLogins(listenedDeps(task, 'cr'));
   const { trusted, outside } = splitByTrust(fresh, allowed);
@@ -3159,11 +3161,12 @@ export async function checkNewComments(task, headRefOid) {
     store.addLog(task, 'cr', `${outside.length} new comment(s) ignored, their author is not on the list: ${[...new Set(outside.map((c) => c.author))].join(', ')}`);
   }
   task.seenComments = markSeen(task.seenComments, allowed.incomplete ? trusted : fresh);
-  // Next to somebody else's comment, or with a request open, yours is the
-  // answer and not another request. Alone, it is asked about like any other.
+  // Next to somebody else's comment, or while theirs waits, yours is the answer
+  // and not another request. Alone, it is asked about like any other.
   const theirs = trusted.filter((c) => !mine(c));
   const last = theirs.at(-1)?.createdAt ?? '';
-  const asked = waiting.length ? trusted.filter((c) => !mine(c))
+  const othersWait = waiting.some((c) => String(c.author).toLowerCase() !== me);
+  const asked = othersWait ? theirs
     : theirs.length ? trusted.filter((c) => !mine(c) || String(c.createdAt) < last)
       : trusted;
   if (!asked.length) {
@@ -3171,22 +3174,29 @@ export async function checkNewComments(task, headRefOid) {
     return 0;
   }
   const request = commentRequest(asked, Date.now());
+  // The last thing written in it, edits included: a reply has to be newer.
+  request.askedAfter = asked.map((c) => String(c.updatedAt ?? c.createdAt)).sort().at(-1);
   registerChangeRequest(task, request, headRefOid);
-  settleAnswered(task, (task.changeRequests ?? []).filter((c) => c.reviewId === request.reviewId && asks(c)), items.filter(mine), me);
+  settleAnswered(task, (task.changeRequests ?? []).filter((c) => c.reviewId === request.reviewId && asks(c)), replies, me);
   return 1;
 }
 
 /**
- * Marks as answered the waiting requests you replied to afterwards, and a
- * request that was itself your reply to an earlier one.
+ * Marks as answered the waiting comment requests you replied to afterwards. A
+ * formal review is not settled by a comment, and your own request is not
+ * answered by you saying more.
  */
 function settleAnswered(task, waiting, replies, me) {
+  if (!me) return;
+  const own = (c) => String(c.author).toLowerCase() === me;
   let changed = false;
   for (const cr of waiting) {
-    const reply = replies.find((c) => String(c.createdAt) > String(cr.submittedAt));
-    const echo = me && String(cr.author).toLowerCase() === me && (task.changeRequests ?? [])
-      .some((o) => o !== cr && o.needsPerson && String(o.submittedAt) < String(cr.submittedAt)
-        && String(o.author).toLowerCase() !== me);
+    if (cr.source !== 'comments') continue;
+    const reply = own(cr) ? null : replies.find((c) => String(c.createdAt) > String(cr.askedAfter ?? cr.submittedAt));
+    // Recorded before replies were recognised: your answer to somebody became
+    // a request of its own.
+    const echo = !cr.askedAfter && own(cr) && (task.changeRequests ?? [])
+      .some((o) => o.needsPerson && o.status === 'pending' && !own(o) && String(o.submittedAt) < String(cr.submittedAt));
     if (!reply && !echo) continue;
     cr.answeredAt = reply?.createdAt ?? cr.submittedAt;
     store.addLog(task, 'cr', `request by ${cr.author}: you already answered, it no longer waits for you`);

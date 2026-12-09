@@ -613,7 +613,7 @@ export default function TaskCard({
       )}
       {rich && prewarm?.endedAt && prewarm.ok === null && <p className="tc-line tc-line-muted">{t.prewarmInterrupted}</p>}
       {rich && task.waitingOn === 'install' && <p className="tc-line tc-line-muted"><Icon name="hourglass" /> {t.waitingInstall}</p>}
-      {!expanded && waiting && waitingRequest(task) && (
+      {!expanded && (task.awaitingYou ?? []).includes('review') && waitingRequest(task) && (
         <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
           onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, waitingRequest(task).reviewId); }}>
           <Icon name="note" /> {fill(t.requestWaits, { author: waitingRequest(task).author })}
