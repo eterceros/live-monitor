@@ -1,5 +1,6 @@
 // The session that reads comments is given text anybody can write, so what it
 // is started with is the protection: nothing it could act with.
+import './isolate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { judgeComments, judgeHooks } from '../src/commentjudge.js';
