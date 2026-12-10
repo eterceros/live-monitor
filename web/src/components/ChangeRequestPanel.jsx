@@ -88,7 +88,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
             )}
             <div className="cr-draft-actions">
               {cr.answerDraft && (
-                <button type="button" className="btn btn-primary btn-md" onClick={() => onPublishAnswer(cr.reviewId)}>
+                <button type="button" className="btn btn-primary btn-md" disabled={cr.answerDrafting} onClick={() => onPublishAnswer(cr.reviewId)}>
                   <Icon name="check-circle"/> {t.card.crPanel.answerPublish}
                 </button>
               )}

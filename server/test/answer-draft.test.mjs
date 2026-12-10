@@ -28,3 +28,15 @@ test('publishing the reply settles a request that only asked, once, and is not r
   await poll(task);
   assert.equal(requests(task).length, 1);
 });
+
+test('a draft is not published once what was asked has changed', async () => {
+  const { task, pr } = await finishedTask();
+  const c = gh.comment(pr, 'friend', 'Why is this needed?', 1);
+  await poll(task);
+  const [cr] = requests(task);
+  cr.verdict = { points: [{ summary: 'why', kind: 'question', open: true }], open: 1 };
+  cr.answerDraft = 'Old answer.';
+  gh.edit(pr, c.id, 'Why not remove it?', 2);
+  await assert.rejects(publishAnswer(task.issue, cr.reviewId), /edited or deleted/);
+  assert.equal(cr.answerDraft, null);
+});

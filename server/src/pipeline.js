@@ -3369,7 +3369,8 @@ async function settleAnswered(task, waiting, replies, me) {
       // The same replies are read once. With points left open, it keeps waiting.
       const seen = after.map((c) => `${c.id}@${c.updatedAt ?? c.createdAt}`).join(' ');
       if (cr.judged === seen) continue;
-      const verdict = await judge(task, cr.body, after.map((c) => c.body));
+      // What the board posted for you answers too, though its mark hides it above.
+      const verdict = await judge(task, cr.body, [cr.answerPosted, ...after.map((c) => c.body)].filter(Boolean));
       // What you decided while the model was reading stands.
       if (cr.pinned || cr.status !== 'pending' || cr.reviewId === task.activeChangeRequest) continue;
       cr.judged = seen;
@@ -10114,7 +10115,7 @@ export async function draftAnswer(issue, reviewId) {
         continue;
       }
       // Withdrawn or handled while it was being written: nothing to keep.
-      if (cr.status !== 'pending') return cr;
+      if (cr.status !== 'pending' || !openQuestions(cr).length) return cr;
       cr.answerDraft = text;
       store.addLog(task, 'cr', `reply to ${cr.author} drafted; read it before publishing`);
       return cr;
@@ -10135,7 +10136,14 @@ export async function publishAnswer(issue, reviewId) {
   return readyMutex.runExclusive(keyOf(task), async () => {
     const cr = answerable(task, reviewId);
     if (!cr.answerDraft) throw new Error('There is no drafted reply');
+    // Pinned ones are not withdrawn on an edit, so what was asked is checked here.
+    if (cr.items?.length && itemsNow(cr, await feedbackHooks.read(task)).changed) {
+      cr.answerDraft = null;
+      store.touch(task);
+      throw new Error('What was asked has been edited or deleted: draft the reply again');
+    }
     await commentOnPr(task.prNumber, cr.answerDraft, task.project);
+    cr.answerPosted = cr.answerDraft;
     cr.answerDraft = null;
     for (const point of openQuestions(cr)) point.open = false;
     cr.verdict.open = cr.verdict.points.filter((x) => x.open).length;
