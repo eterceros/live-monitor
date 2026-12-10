@@ -1,4 +1,5 @@
 import express from 'express';
+import { heldForRisk } from './riskscreen.js';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -469,7 +470,7 @@ function hasStackOf(t) {
 }
 
 const waitingOnYou = (t) => ['waiting_approval', 'ready'].includes(t.state) && (t.changeRequests ?? [])
-  .some((c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== t.activeChangeRequest);
+  .some((c) => (c.needsPerson || c.outsider || heldForRisk(c)) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== t.activeChangeRequest);
 
 function awaitingYou(t) {
   const reasons = [];
@@ -1456,7 +1457,7 @@ app.post('/api/git/refresh', async (req, res) => {
 app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/active', withTask((task, req, res) => {
   try {
     const id = Number(req.params.reviewId);
-    res.json({ active: setActiveChangeRequest(keyOf(task), req.body?.active === false ? null : id) });
+    res.json({ active: setActiveChangeRequest(keyOf(task), req.body?.active === false ? null : id, { acceptRisk: req.body?.acceptRisk === true }) });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }

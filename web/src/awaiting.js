@@ -3,7 +3,7 @@
 
 /** The change request that waits for a yes or a no, or null. */
 export const waitingRequest = (task) => (task?.changeRequests ?? []).find((c) =>
-  (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest) ?? null;
+  (c.needsPerson || c.outsider || (c.risk && c.risk.level !== 'safe')) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest) ?? null;
 
 const BUSY = ['assigned', 'worktree', 'triaging', 'fixing', 'testing', 'browser_qa', 'fix_gaps'];
 
