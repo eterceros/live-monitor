@@ -28,9 +28,18 @@ const TONE_ICON = { ok: 'check-circle', warn: 'alert-triangle', error: 'x-circle
 const LEGEND_TONE = { waiting: 'amber', queued: 'muted', review: 'green', error: 'red' };
 
 /** «#1885 plan, #1876 pregunta»: the first few waiting tasks and why, one reason each. */
+/** « (changes requested · 3 open points)»: the PR's verdict and what is left to settle. */
+function reviewNote(a) {
+  const s = a.reviewSummary;
+  if (!s) return '';
+  const t = strings().kpi;
+  const parts = [s.decision && t.verdict[s.decision], s.openPoints > 0 && plural(s.openPoints, t.openPoints)].filter(Boolean);
+  return parts.length ? ` (${parts.join(' · ')})` : '';
+}
+
 function awaitingLine(awaiting) {
   const shown = awaiting.slice(0, AWAITING_SHOWN)
-    .map((a) => `#${a.issue} ${REASON_LABEL(a.awaitingYou?.[0])}`.trim());
+    .map((a) => `#${a.issue} ${REASON_LABEL(a.awaitingYou?.[0])}${reviewNote(a)}`.trim());
   const more = awaiting.length - shown.length;
   return shown.join(', ') + (more > 0 ? ` ${fill(strings().kpi.awaitingMore, { n: more })}` : '');
 }
@@ -67,7 +76,7 @@ function AwaitingCell({ awaiting, activeProject, projectName, onJumpAwaiting, qu
   }
   // The full list stays in the tooltip: the line under the count is cut at three.
   const title = awaiting
-    .map((a) => `#${a.issue}: ${a.awaitingYou.map(REASON_LABEL).join(', ')}`
+    .map((a) => `#${a.issue}: ${a.awaitingYou.map(REASON_LABEL).join(', ')}${reviewNote(a)}`
       + (a.project === activeProject ? '' : ` (${projectName(a.project)})`))
     .join('\n');
   return (

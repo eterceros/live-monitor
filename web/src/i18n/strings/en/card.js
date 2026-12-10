@@ -242,6 +242,8 @@ export default {
     ready: 'Ready for review',
   },
   crPanel: {
+    decide: 'Decide point by point',
+    decided: 'You already decided this request.',
     answerDraft: 'Drafted reply',
     answerPublish: 'Publish reply',
     answerWrite: 'Draft a reply',
@@ -251,7 +253,6 @@ export default {
     keepWaiting: 'Keep waiting',
     markAnswered: 'Already answered',
     kind: { change: 'change', question: 'question', ack: 'thanks', misc: 'other' },
-    attend: 'Take it',
     answered: 'You already answered this, so it no longer waits for you. You can still take it or ignore it.',
     title: 'Change request by @{author}',
     viewOnGithub: 'View on GitHub',

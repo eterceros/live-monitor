@@ -145,6 +145,8 @@ export default {
   },
 
   bubbles: {
+    prRequest: 'Neue Kommentare von {author} zum PR #{n} warten auf deine Entscheidung.',
+    prRequestDecide: 'Punkt für Punkt entscheiden',
     delivery: {
       pending: 'erreicht ihn im nächsten Schritt',
       inline: 'mitten im Zug zugestellt',

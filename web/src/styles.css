@@ -797,3 +797,12 @@ mark.hit { background: rgba(79, 142, 247, 0.3); color: inherit; border-radius: 2
 @media (prefers-reduced-motion: reduce) {
   :where(button, .chip) { transition: none; }
 }
+
+/* The point-by-point decision of a review. */
+.decide-point { margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.decide-point legend { font-weight: 600; padding: 0 4px; }
+.decide-point p { margin: 2px 0 6px; }
+.decide-point blockquote { margin: 4px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.decide-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; }
+.decide-summary li { margin: 4px 0; }
+.fu-input { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; margin: 4px 0; }

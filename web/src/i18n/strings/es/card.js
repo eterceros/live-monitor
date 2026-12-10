@@ -247,6 +247,8 @@ export default {
     ready: 'Listo para revisión',
   },
   crPanel: {
+    decide: 'Decidir punto por punto',
+    decided: 'Ya decidiste esta petición.',
     answerDraft: 'Respuesta redactada (en inglés)',
     answerPublish: 'Publicar respuesta',
     answerWrite: 'Redactar respuesta',
@@ -256,7 +258,6 @@ export default {
     keepWaiting: 'Sigue esperando',
     markAnswered: 'Ya está respondido',
     kind: { change: 'cambio', question: 'pregunta', ack: 'agradecimiento', misc: 'otro' },
-    attend: 'Atender',
     answered: 'Ya respondiste a esto: no espera por ti. Puedes atenderlo o ignorarlo.',
     title: 'Change request de @{author}',
     viewOnGithub: 'Ver en GitHub',

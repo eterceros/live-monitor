@@ -1,0 +1,160 @@
+import React, { useEffect, useRef, useState } from 'react';
+import Dialog from './Dialog.jsx';
+import Icon from './Icon.jsx';
+import { api } from '../api.js';
+import { CHOICES, PER_PAGE, acceptAll, askedPoints, optionsFor, pageCount, pageOf, summaryOf } from '../decide.js';
+import { useStrings } from '../i18n/useStrings.js';
+import { fill, locale, plural } from '../i18n/index.js';
+
+/**
+ * «The board proposes and asks»: one card per point of a review, with the
+ * proposal's pick first, a few points per page, and a summary before anything
+ * happens. Closing it decides nothing.
+ */
+export default function DecideDialog({ task, reviewId, onClose }) {
+  const t = useStrings();
+  const d = t.dialogs.decide;
+  const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  const proposal = cr?.proposal ?? null;
+  const [picked, setPicked] = useState({});
+  const [page, setPage] = useState(0);
+  const [summary, setSummary] = useState(false);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const asked = useRef(false);
+  const flagged = Boolean(cr?.risk && cr.risk.level !== 'safe' && !cr.riskAccepted);
+
+  const propose = (acceptRisk = false) => {
+    setError(null);
+    api.proposeCr(task.project, task.issue, reviewId, { language: locale(), acceptRisk }).catch((e) => setError(e.message));
+  };
+  // No points yet, or written in another language: asked for once.
+  useEffect(() => {
+    if (asked.current || !cr || cr.decidedAt || flagged) return;
+    if (!proposal || (proposal.status === 'ready' && proposal.language !== locale())) {
+      asked.current = true;
+      propose();
+    }
+  }, [proposal?.status, proposal?.language, flagged]);
+  // New points (proposed again): earlier picks belong to the old ones.
+  useEffect(() => { setPicked({}); setPage(0); setSummary(false); }, [proposal?.status, proposal?.language]);
+
+  if (!cr) return null;
+  const points = proposal?.status === 'ready' ? askedPoints(cr) : [];
+  const decided = Boolean(cr.decidedAt);
+
+  const run = async (fn) => {
+    setBusy(true);
+    setError(null);
+    try { await fn(); onClose(); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+  const start = () => run(() => api.decideCr(task.project, task.issue, reviewId, picked));
+  const attendAll = () => run(() => api.setActiveCr(task.project, task.issue, reviewId, true));
+
+  const shown = pageOf(points, page);
+  const pages = pageCount(points);
+  const pageDone = shown.every((p) => picked[p.id]);
+  const allDone = points.length > 0 && points.every((p) => picked[p.id]);
+  const counts = summaryOf(points, picked);
+
+  let footer = (
+    <>
+      <span className="modal-spacer" />
+      <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button>
+    </>
+  );
+  let body;
+
+  if (flagged) {
+    body = <p className="dlg-c-note">{d.flagged}</p>;
+    footer = (
+      <>
+        <span className="modal-spacer" />
+        <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button>
+        <button type="button" className="btn btn-danger btn-md" onClick={() => { asked.current = true; propose(true); }}>{d.acceptRisk}</button>
+      </>
+    );
+  } else if (decided) {
+    body = <p className="dlg-c-note">{d.decided}</p>;
+  } else if (!proposal || proposal.status === 'running') {
+    body = <p className="dlg-c-note"><span className="spinner" aria-hidden="true" /> {d.preparing}</p>;
+  } else if (proposal.status === 'failed') {
+    body = <p className="dlg-c-note">{proposal.error === 'noWorktree' ? d.noWorktree : d.failed}</p>;
+    footer = (
+      <>
+        <button type="button" className="btn btn-md" disabled={busy} onClick={attendAll} title={d.attendAllTitle}>{d.attendAll}</button>
+        <span className="modal-spacer" />
+        <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{t.common.close}</button>
+        <button type="button" className="btn btn-primary btn-md" onClick={() => propose()}>{t.common.retry}</button>
+      </>
+    );
+  } else if (!points.length) {
+    body = <p className="dlg-c-note">{d.nothing}</p>;
+  } else if (summary) {
+    body = (
+      <>
+        <p className="dlg-c-note">{d.summaryNote}</p>
+        <ul className="decide-summary">
+          {CHOICES.map((choice) => (
+            <li key={choice}>
+              <b>{plural(counts[choice].length, d.counts[choice])}</b>
+              {counts[choice].length > 0 && <ul>{counts[choice].map((p) => <li key={p.id}>{p.summary}</li>)}</ul>}
+            </li>
+          ))}
+        </ul>
+      </>
+    );
+    footer = (
+      <>
+        <button type="button" className="btn btn-ghost btn-md" disabled={busy} onClick={() => setSummary(false)}>{d.back}</button>
+        <span className="modal-spacer" />
+        <button type="button" className="btn btn-primary btn-md" disabled={busy || !allDone} onClick={start}>{d.start}</button>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <p className="dlg-c-note">{d.intro}</p>
+        {shown.map((p, i) => (
+          <fieldset className="decide-point" key={p.id}>
+            <legend>{page * PER_PAGE + i + 1}. {p.summary}</legend>
+            {p.reason && <p className="muted">{p.reason}</p>}
+            {p.quote && <details><summary>{d.original}</summary><blockquote>{p.quote}</blockquote></details>}
+            <div className="decide-options" role="radiogroup" aria-label={p.summary}>
+              {optionsFor(p).map((choice) => (
+                <button type="button" key={choice} role="radio" aria-checked={picked[p.id] === choice}
+                  className={`option-card ${picked[p.id] === choice ? 'is-on' : ''} ${choice === p.suggestion ? 'is-recommended' : ''}`}
+                  onClick={() => setPicked((prev) => ({ ...prev, [p.id]: choice }))}>
+                  <span className="option-label">
+                    {d.choice[choice]}
+                    {choice === p.suggestion && <span className="option-reco">{t.chat.question.recommended}</span>}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        ))}
+      </>
+    );
+    footer = (
+      <>
+        <button type="button" className="btn btn-md" onClick={() => { setPicked(acceptAll(points)); setSummary(true); }}>
+          <Icon name="check-circle" /> {d.acceptAll}
+        </button>
+        <span className="modal-spacer" />
+        {pages > 1 && <span className="q-count">{fill(d.page, { n: page + 1, total: pages })}</span>}
+        {page > 0 && <button type="button" className="btn btn-ghost btn-md" onClick={() => setPage(page - 1)}>{t.chat.question.previous}</button>}
+        {page < pages - 1
+          ? <button type="button" className="btn btn-primary btn-md" disabled={!pageDone} onClick={() => setPage(page + 1)}>{t.chat.question.next} <Icon name="chevron-right" /></button>
+          : <button type="button" className="btn btn-primary btn-md" disabled={!allDone} onClick={() => setSummary(true)}>{d.review}</button>}
+      </>
+    );
+  }
+
+  return (
+    <Dialog title={fill(d.title, { author: cr.author, n: task.prNumber })} icon="help-circle" onDismiss={busy ? null : onClose} wide className="qdialog decide-dialog" passive footer={footer}>
+      {body}
+      {error && <p className="dlg-c-error" role="alert"><Icon name="alert-triangle" /> {error}</p>}
+    </Dialog>
+  );
+}

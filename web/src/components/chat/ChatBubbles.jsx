@@ -187,6 +187,20 @@ export function PendingBubble({ message: m, pending, onOpen }) {
 }
 
 /** One of your messages or Claude's, with its attachments and delivery note. */
+/** The board saying that a PR got comments: worded here, in the reader's language. */
+export function ReviewWaitingBubble({ m, onDecide = null }) {
+  const t = useStrings();
+  return (
+    <div className="cb-msg">
+      <Who name={t.chat.asker.board} ts={m.ts} />
+      <div className="cb-claude bubble-md">
+        <p>{fill(t.chat.bubbles.prRequest, { author: m.board.author, n: m.board.pr })}</p>
+        {onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(m.board.reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
+      </div>
+    </div>
+  );
+}
+
 export function MessageBubble({ m, onReply = null }) {
   const t = useStrings();
   const replay = useContext(VoiceReplayContext);

@@ -33,7 +33,7 @@ import { ago, dayDividers } from '../time.js';
 import { readDrafts, saveDraft } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, splitAround } from '../i18n/index.js';
-import { TaskPlanBubble, PendingBubble, MessageBubble, ThinkingBubble, BlockedBubble, DayDivider } from './chat/ChatBubbles.jsx';
+import { TaskPlanBubble, PendingBubble, MessageBubble, ReviewWaitingBubble, ThinkingBubble, BlockedBubble, DayDivider } from './chat/ChatBubbles.jsx';
 import CommandMenu from './chat/CommandMenu.jsx';
 import { commandQuery, filterCommands, commandText, isClearCommand, typedInFull } from '../chatCommands.js';
 import { ChatPathsContext } from '../viewer/context.js';
@@ -113,6 +113,7 @@ function SuperuserButton({ until, t, onToggle }) {
 export default function ChatPanel({
   task, chatId, onSelectChat, onClose, onSend, onCreateWorktree,
   onReviewTaskPlan = null,   // opens the task's own plan dialog, from the board's plan bubble
+  onDecideRequest = null,    // opens the point-by-point decision of a review
   onRenewLogin = null,       // opens the renew-login dialog for a machine, from the auth card
   onAuthorise = null,        // (project, machine, then): opens the machines table, and runs `then` once the machine is allowed
   onStopTask = null,         // «Detener» the task's pipeline run (asks first); never for a project chat
@@ -936,6 +937,8 @@ export default function ChatPanel({
             ? <LoginCard key={m.id ?? i} machine={m.machine ?? task.machine} onRenew={onRenewLogin} />
           : m.role === 'question' || m.role === 'plan'
             ? <PendingBubble key={m.id ?? i} message={m} pending={pending} onOpen={() => setDismissedId(null)} />
+            : m.board?.kind === 'prRequest'
+            ? <ReviewWaitingBubble key={m.id ?? i} m={m} onDecide={onDecideRequest} />
             : <MessageBubble key={m.id ?? i} m={m} onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null} />),
         ])}
         {chat?.busy && <ThinkingBubble task={task} chat={chat} pending={pending} onAnswer={() => setDismissedId(null)} />}

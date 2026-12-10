@@ -243,6 +243,8 @@ export default {
     ready: 'Prête pour la relecture',
   },
   crPanel: {
+    decide: 'Décider point par point',
+    decided: 'Vous avez déjà décidé de cette demande.',
     answerDraft: 'Réponse rédigée (en anglais)',
     answerPublish: 'Publier la réponse',
     answerWrite: 'Rédiger une réponse',
@@ -252,7 +254,6 @@ export default {
     keepWaiting: 'Toujours en attente',
     markAnswered: 'Déjà répondu',
     kind: { change: 'changement', question: 'question', ack: 'remerciement', misc: 'autre' },
-    attend: 'Traiter',
     answered: 'Vous avez déjà répondu : rien ne vous attend. Vous pouvez encore le traiter ou l’ignorer.',
     title: 'Demande de modifications de @{author}',
     viewOnGithub: 'Voir sur GitHub',

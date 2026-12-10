@@ -243,6 +243,8 @@ export default {
     ready: 'Bereit zur Prüfung',
   },
   crPanel: {
+    decide: 'Punkt für Punkt entscheiden',
+    decided: 'Über diese Anfrage hast du schon entschieden.',
     answerDraft: 'Entworfene Antwort (auf Englisch)',
     answerPublish: 'Antwort veröffentlichen',
     answerWrite: 'Antwort entwerfen',
@@ -252,7 +254,6 @@ export default {
     keepWaiting: 'Weiter warten',
     markAnswered: 'Schon beantwortet',
     kind: { change: 'Änderung', question: 'Frage', ack: 'Dank', misc: 'Sonstiges' },
-    attend: 'Bearbeiten',
     answered: 'Du hast schon geantwortet, es wartet nicht mehr auf dich. Du kannst es noch bearbeiten oder ignorieren.',
     title: 'Änderungsanforderung von @{author}',
     viewOnGithub: 'Auf GitHub ansehen',

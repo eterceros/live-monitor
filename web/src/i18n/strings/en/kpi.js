@@ -8,6 +8,8 @@ export default {
   awaitingNone: 'Nothing is waiting for your decision',
   awaitingSingle: 'is waiting for your decision',
   awaitingMulti: 'are waiting for your decision',
+  verdict: { CHANGES_REQUESTED: 'changes requested', APPROVED: 'approved', REVIEW_REQUIRED: 'review required' },
+  openPoints: { one: '{n} open point', other: '{n} open points' },
   awaitingMore: 'and {n} more',
   slotsAria: '{used} of {total} tasks active',
   slotsLabel: 'Active tasks',
