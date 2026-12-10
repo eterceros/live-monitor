@@ -2,6 +2,9 @@
 export default {
   stripLabel: 'Kennzahlen des Boards',
   reason: { pregunta: 'Frage', plan: 'Plan', modo: 'Modus', review: 'Review', cierre: 'Abschluss' },
+  dangerSingle: 'gefährliche Anfrage zurückgehalten',
+  dangerMulti: 'gefährliche Anfragen zurückgehalten',
+  dangerSub: '#{issue} · startet nicht von selbst · Prüfen',
   awaitingNone: 'Nichts wartet auf deine Entscheidung',
   awaitingSingle: 'wartet auf deine Entscheidung',
   awaitingMulti: 'warten auf deine Entscheidung',

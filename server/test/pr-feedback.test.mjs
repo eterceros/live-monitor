@@ -5,8 +5,12 @@ import assert from 'node:assert/strict';
 import { BOARD_MARK, commentRequest, markSeen, unseen, withBoardMark } from '../src/prfeedback.js';
 import { checkNewComments, dismissChangeRequest, feedbackHooks, registerChangeRequest, startedFrom } from '../src/pipeline.js';
 import { judgeHooks, parseVerdict } from '../src/commentjudge.js';
+import { screenHooks } from '../src/riskscreen.js';
 import { settings } from '../src/settings.js';
 import { store } from '../src/store.js';
+
+// No test here reaches a model: every request reads as safe.
+screenHooks.query = async () => ({ resultText: '{"risk":"none","reasons":[],"quote":""}' });
 
 const c = (id, extra = {}) => ({
   kind: 'pr', id, author: 'friend', body: `text ${id}`, url: `u${id}`,

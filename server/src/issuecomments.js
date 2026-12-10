@@ -94,7 +94,7 @@ export async function allowedLogins({ authors, login, orgMembers, log }) {
  * @param {{ authors: string[], listComments: () => Promise<object[]>, login: () => Promise<string>,
  *   orgMembers: (org: string) => Promise<string[]>, log: (text: string) => void }} deps
  */
-export async function withIssueComments(issue, { authors, listComments, login, orgMembers, log, onRead }) {
+export async function withIssueComments(issue, { authors, listComments, login, orgMembers, log, onRead, screen }) {
   let comments;
   try {
     comments = await listComments();
@@ -109,7 +109,9 @@ export async function withIssueComments(issue, { authors, listComments, login, o
     const who = [...new Set(outside.map((c) => c.author))].join(', ');
     log(`${outside.length} issue comment(s) not included, their author is not on the list: ${who}`);
   }
-  if (!trusted.length) return issue;
-  log(`${trusted.length} issue comment(s) added to the task`);
-  return { ...issue, body: `${issue.body ?? ''}${commentsBlock(trusted)}` };
+  // `screen` keeps back what is not safe to hand to a session that runs commands.
+  const kept = trusted.length && screen ? await screen(trusted) : trusted;
+  if (!kept.length) return issue;
+  log(`${kept.length} issue comment(s) added to the task`);
+  return { ...issue, body: `${issue.body ?? ''}${commentsBlock(kept)}` };
 }

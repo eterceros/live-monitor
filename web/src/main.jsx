@@ -42,6 +42,7 @@ import './styles/card-code.css';
 import './styles/card-env.css';
 import './styles/card-settings.css';
 import './styles/card-danger.css';
+import './styles/risk.css';
 import './styles/chat.css';
 import './styles/chat-bubbles.css';
 import './styles/task-tabs.css';

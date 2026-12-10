@@ -9,6 +9,7 @@ import Sparkline from '../charts/Sparkline.jsx';
 import QuotaPanel from './QuotaPanel.jsx';
 import MedianPanel from './MedianPanel.jsx';
 import { quotaMeter } from '../QuotaMeter.jsx';
+import { dangerRequest } from '../../awaiting.js';
 import { OPEN_META, agentsSummary, openByState, recentDurations } from '../../kpiView.js';
 import { formatMs } from '../../metricsView.js';
 import { machineColour } from '../../machineColor.js';
@@ -39,10 +40,25 @@ function Figure({ value, unit = null }) {
   return <b className="kpi-fig">{value}{unit && <small>{unit}</small>}</b>;
 }
 
-function AwaitingCell({ awaiting, activeProject, projectName, onJumpAwaiting }) {
+function DangerCell({ held, onOpenDanger }) {
+  const t = useStrings().kpi;
+  const [{ task, cr }] = held;
+  return (
+    <button type="button" className="kpi-await kpi-danger" onClick={() => onOpenDanger(task, cr.reviewId)}>
+      <span className="kpi-await-icon" aria-hidden="true"><Icon name="octagon-alert" size={20} /></span>
+      <span className="kpi-await-main">
+        <b className="kpi-await-n">{held.length}</b>
+        <span>{held.length === 1 ? t.dangerSingle : t.dangerMulti}</span>
+      </span>
+      <span className="kpi-await-sub">{fill(t.dangerSub, { issue: task.issue })}</span>
+    </button>
+  );
+}
+
+function AwaitingCell({ awaiting, activeProject, projectName, onJumpAwaiting, quiet }) {
   const t = useStrings().kpi;
   if (awaiting.length === 0) {
-    return (
+    return quiet ? null : (
       <div className="kpi-cell kpi-calm">
         <Icon name="check-circle" />
         <span>{t.awaitingNone}</span>
@@ -55,7 +71,7 @@ function AwaitingCell({ awaiting, activeProject, projectName, onJumpAwaiting }) 
       + (a.project === activeProject ? '' : ` (${projectName(a.project)})`))
     .join('\n');
   return (
-    <button type="button" className="kpi-await" title={title} onClick={onJumpAwaiting}>
+    <button type="button" className="kpi-await" title={title} onClick={() => onJumpAwaiting(awaiting[0])}>
       <span className="kpi-await-icon" aria-hidden="true"><Icon name="help-circle" size={20} /></span>
       <span className="kpi-await-main">
         <b className="kpi-await-n">{awaiting.length}</b>
@@ -350,13 +366,16 @@ function MedianCell({ projectTasks }) {
 export default function KpiStrip({
   awaiting, activeProject, projectName, onJumpAwaiting, activeCount, maxActive, ceiling, onSetMax,
   machines = [], perMachine = [], onSetMachineMax,
-  allTasks, projectTasks, usage, quota, now, onRefreshUsage,
+  allTasks, projectTasks, usage, quota, now, onRefreshUsage, onOpenDanger,
 }) {
   const t = useStrings().kpi;
+  const held = awaiting.map((task) => ({ task, cr: dangerRequest(task) })).filter((x) => x.cr);
+  const others = awaiting.filter((task) => !dangerRequest(task));
   return (
     <section className="kpi" aria-label={t.stripLabel}>
-      <AwaitingCell awaiting={awaiting} activeProject={activeProject} projectName={projectName}
-        onJumpAwaiting={onJumpAwaiting} />
+      {held.length > 0 && <DangerCell held={held} onOpenDanger={onOpenDanger} />}
+      <AwaitingCell awaiting={others} activeProject={activeProject} projectName={projectName}
+        onJumpAwaiting={onJumpAwaiting} quiet={held.length > 0} />
       {perMachine.length > 1
         ? <MachineSlots perMachine={perMachine} machines={machines} ceiling={ceiling ?? maxActive} onSetMachineMax={onSetMachineMax} />
         : perMachine.length === 1

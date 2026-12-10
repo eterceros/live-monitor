@@ -14,7 +14,7 @@ const KINDS = ['change', 'question', 'ack', 'other'];
 const MAX_POINTS = 20;
 const TIMEOUT_MS = 30_000;
 
-const fenced = (label, text) => {
+export const fenced = (label, text) => {
   const mark = `${label}-${randomUUID().slice(0, 8)}`;
   return `<${mark}>\n${String(text).slice(0, 12_000)}\n</${mark}>`;
 };
@@ -47,20 +47,22 @@ export function parseVerdict(text) {
   return list.map((p) => ({ summary: p.summary.replace(/\s+/g, ' ').trim().slice(0, 160), kind: p.kind, open: p.kind !== 'ack' && p.open }));
 }
 
-/** `{ points, open, thanksOnly }`, or null when there is no verdict to rely on. */
-export async function judgeComments({ machine, cwd, hooks, asked, replies = [] }) {
+/**
+ * One question to a model that can do nothing but answer: no tools of its own,
+ * no settings, plugins or MCP servers to bring more, and a callback that refuses
+ * whatever is asked. Resolves the answer's text, or null when there is none.
+ */
+export async function isolatedQuery({ machine, cwd, hooks, prompt, query = null }) {
   if (!cwd) return null;
   let handle = null;
   let timer = null;
   try {
     assertNoQuotaHold();
-    const run = (judgeHooks.query ?? runClaude)({
+    const run = (query ?? runClaude)({
       machine,
       cwd,
       model: tuningFor('comments').model,
       maxTurns: 1,
-      // Nothing to act with: no tools of its own, no settings, plugins or MCP
-      // servers to bring more, and a callback that refuses whatever is asked.
       tools: [],
       settingSources: [],
       strictMcpConfig: true,
@@ -69,7 +71,7 @@ export async function judgeComments({ machine, cwd, hooks, asked, replies = [] }
       canUseTool: async () => ({ behavior: 'deny', message: 'This session only classifies text.' }),
       hooks,
       trackQuota: false,
-      prompt: judgePrompt(asked, replies),
+      prompt,
       onEvent: () => {},
       onQuery: (q) => { handle = q; },
     });
@@ -80,12 +82,18 @@ export async function judgeComments({ machine, cwd, hooks, asked, replies = [] }
         timer.unref?.();
       }),
     ]);
-    const points = parseVerdict(result?.resultText);
-    return points && { points, open: points.filter((p) => p.open).length, thanksOnly: points.every((p) => p.kind === 'ack') };
+    return result?.resultText ?? null;
   } catch {
     try { handle?.close?.(); } catch { /* already gone */ }
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** `{ points, open, thanksOnly }`, or null when there is no verdict to rely on. */
+export async function judgeComments({ machine, cwd, hooks, asked, replies = [] }) {
+  const answer = await isolatedQuery({ machine, cwd, hooks, query: judgeHooks.query, prompt: judgePrompt(asked, replies) });
+  const points = answer === null ? null : parseVerdict(answer);
+  return points && { points, open: points.filter((p) => p.open).length, thanksOnly: points.every((p) => p.kind === 'ack') };
 }

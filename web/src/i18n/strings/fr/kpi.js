@@ -2,6 +2,9 @@
 export default {
   stripLabel: 'Indicateurs du tableau',
   reason: { pregunta: 'question', plan: 'validation du plan', modo: 'mode', review: 'revue', cierre: 'clôture' },
+  dangerSingle: 'demande dangereuse retenue',
+  dangerMulti: 'demandes dangereuses retenues',
+  dangerSub: '#{issue} · ne démarre pas seule · Examiner',
   awaitingNone: 'Rien n’attend ta décision',
   awaitingSingle: 'attend ta décision',
   awaitingMulti: 'attendent ta décision',

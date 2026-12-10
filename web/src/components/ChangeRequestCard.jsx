@@ -1,6 +1,8 @@
 import React from 'react';
 import Icon from './Icon.jsx';
 import { api } from '../api.js';
+import { DangerBadge } from './RiskAlert.jsx';
+import { isDanger } from '../awaiting.js';
 import StateButton from './ui/StateButton.jsx';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
@@ -33,7 +35,31 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
   const drafts = (cr.draftReplies ?? []).length;
   const answerable = ['fixed', 'needs_attention'].includes(cr.status);
 
+  const danger = isDanger(task, cr);
+  const doubtful = cr.risk?.level === 'suspect' && cr.status === 'pending' && !active;
+
   const toggleTitle = busy ? t.card.cr.toggleBusy : (active ? t.card.cr.toggleActive : t.card.cr.toggleInactive);
+
+  if (danger) {
+    return (
+      <div className="tcc-cr tcc-cr-danger">
+        <button type="button" className="tcc-cr-open" onClick={() => onOpen(cr.reviewId)} title={t.card.cr.openTitle}>
+          <span className="tcc-cr-author"><Icon name="note" /> <span className="risk-who">@{cr.author}</span> <DangerBadge /></span>
+          <span className="tcc-cr-status">{t.card.risk.held}</span>
+        </button>
+        <div className="tcc-cr-actions">
+          <span className="tcc-cr-active"><Icon name="circle-minus" /> {t.card.risk.noStart}</span>
+          <button type="button" className="btn btn-ghost btn-sm" title={t.card.cr.ignoreTitle}
+            onClick={() => api.dismissChangeRequest(task.project, task.issue, cr.reviewId).catch(() => {})}>
+            {t.card.cr.ignore}
+          </button>
+          <button type="button" className="btn btn-danger btn-sm" onClick={() => onOpen(cr.reviewId)}>
+            <Icon name="octagon-alert" /> {t.card.risk.review}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`tcc-cr tcc-cr-${info.tone} ${active ? 'is-active' : 'is-idle'}`}>
@@ -54,6 +80,9 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         )}
         {cr.source === 'comments' && !cr.quiet && !cr.answeredAt && !cr.verdict?.open && cr.status === 'pending' && !active && (
           <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.askTitle}>{t.card.cr.ask}</span>
+        )}
+        {doubtful && (
+          <span className="tcc-cr-status tcc-cr-status-warn">{t.card.risk.doubtful}</span>
         )}
         {cr.outsider && !active && (
           <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.outsiderTitle}>{t.card.cr.outsider}</span>
@@ -77,7 +106,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
             the side panel, and only then do they reach the reviewer. */}
         {/* A manual task starts nothing by itself, so its change request needs
             a hand. Without this the card would sit pending for ever. */}
-        {(cr.source === 'comments' || cr.outsider) && ['pending', 'needs_attention', 'fixed'].includes(cr.status) && (
+        {(cr.source === 'comments' || cr.outsider || doubtful) && ['pending', 'needs_attention', 'fixed'].includes(cr.status) && (
           <button type="button" className="btn btn-ghost btn-sm" title={t.card.cr.ignoreTitle}
             onClick={() => api.dismissChangeRequest(task.project, task.issue, cr.reviewId).catch(() => {})}>
             {t.card.cr.ignore}

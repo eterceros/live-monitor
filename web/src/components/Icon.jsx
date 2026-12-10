@@ -8,7 +8,7 @@ import {
   LoaderCircle, Lock, MapPin, Maximize2, Menu, MessageSquare, Mic, Minimize2, Minus, Moon, Palette,
   Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, Puzzle, Recycle, Redo2, RefreshCw, Repeat, Reply, Rocket,
   RotateCcw, ScrollText, Search, Server, Settings, SkipForward, Slash, SlidersHorizontal, Sprout, Terminal,
-  Timer, Trash2, TreeDeciduous, TriangleAlert, Truck, Undo2, User, Volume2, VolumeX, Wrench, X, Zap,
+  Timer, Trash2, TreeDeciduous, TriangleAlert, OctagonAlert, Truck, Undo2, User, Volume2, VolumeX, Wrench, X, Zap,
 } from 'lucide-react';
 
 /*
@@ -32,6 +32,7 @@ import {
  *   ✕ ✗                  x                X
  *   ✖ ❌                 x-circle         CircleX          (error state)
  *   ⚠ ⚠️                 alert-triangle   TriangleAlert
+ *   (none)               octagon-alert    OctagonAlert     (a request flagged as harmful)
  *   💬                   message          MessageSquare
  *   🚧                   construction     Construction
  *   🌳                   tree             TreeDeciduous
@@ -138,6 +139,7 @@ const ICONS = {
   x: X,
   'x-circle': CircleX,
   'alert-triangle': TriangleAlert,
+  'octagon-alert': OctagonAlert,
   message: MessageSquare,
   construction: Construction,
   tree: TreeDeciduous,
