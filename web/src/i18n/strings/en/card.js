@@ -242,6 +242,9 @@ export default {
     ready: 'Ready for review',
   },
   crPanel: {
+    answerDraft: 'Drafted reply',
+    answerPublish: 'Publish reply',
+    answerWrite: 'Draft a reply',
     quiet: 'It asks for nothing: it does not wait for you.',
     unread: 'The model could not read it (not classified).',
     readBy: 'As read automatically, which can be wrong:',

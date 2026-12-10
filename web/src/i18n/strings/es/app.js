@@ -145,6 +145,7 @@ export default {
     text: 'La rama y las sesiones de Claude se conservan; volver allí lo recrea.',
   },
   publishCr: {
+    answerText: 'Se publicará como un comentario del PR, con tu nombre, para responder a @{author}.',
     title: 'Publicar en el PR #{n}',
     titleNoPr: 'Publicar en el PR',
     text: 'Se subirá lo que quede pendiente, se publicarán {replies}, se marcarán los hilos como resueltos y se volverá a pedir revisión a @{author}. Es visible para todo el equipo.',

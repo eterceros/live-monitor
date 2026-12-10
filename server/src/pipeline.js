@@ -42,6 +42,7 @@ import {
 import { itemsNow, commentRequest, hasBoardMark, markSeen, unseen } from './prfeedback.js';
 import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.js';
 import { randomBytes } from 'node:crypto';
+import { READ_ONLY, answerHooks, answerPrompt, openQuestions, parseAnswer } from './answerdraft.js';
 import { heldForRisk, screenText, wasNotRead, worseRisk } from './riskscreen.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
@@ -10069,6 +10070,83 @@ export async function draftReviewReplies(issue, reviewId) {
   }
 }
 
+const answerable = (task, reviewId) => {
+  const cr = (task?.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  if (!cr) throw new Error('Unknown change request');
+  if (cr.source !== 'comments' || cr.status !== 'pending' || heldForRisk(cr) || !openQuestions(cr).length) {
+    throw new Error('Only a pending, safe request with an open question can be answered');
+  }
+  return cr;
+};
+
+/** Writes a reply to the questions of a comment request, for you to publish. */
+export async function draftAnswer(issue, reviewId) {
+  assertNoUpgradeRunning();
+  assertNoQuotaHold();
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  assertNotMoving(task);
+  const cr = answerable(task, reviewId);
+  if (crDrafting.has(reviewId)) throw new Error('The reply is already being drafted');
+  if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
+    throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
+  }
+  crDrafting.add(reviewId);
+  cr.answerDrafting = true;
+  store.touch(task);
+  try {
+    let extra = '';
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const result = await (answerHooks.query ?? runClaude)({
+        machine: machineOf(task),
+        cwd: task.worktreePath,
+        ...tunedSession(task, 'reply', { stage: 'cr' }),
+        ...READ_ONLY,
+        maxTurns: 20,
+        onEvent: claudeLogger(task, 'cr'),
+        hooks: mergeHooks(ghGateHooks(task, 'cr'), noGitHubWriteHooks(task, 'cr')),
+        prompt: answerPrompt({ title: task.title, prNumber: task.prNumber, asked: cr.body, questions: openQuestions(cr).map((q) => q.summary) }) + extra,
+      });
+      const text = parseAnswer(result?.resultText);
+      const problems = text ? publishProblems(text) : ['there is no <answer> block'];
+      if (problems.length) {
+        extra = `\n\nYour previous reply could not be published: ${problems.join('; ')}. Write it again, in English.`;
+        continue;
+      }
+      // Withdrawn or handled while it was being written: nothing to keep.
+      if (cr.status !== 'pending') return cr;
+      cr.answerDraft = text;
+      store.addLog(task, 'cr', `reply to ${cr.author} drafted; read it before publishing`);
+      return cr;
+    }
+    throw new Error('No publishable reply in two attempts; ask in the task chat');
+  } finally {
+    crDrafting.delete(reviewId);
+    delete cr.answerDrafting;
+    store.touch(task);
+  }
+}
+
+/** Posts the drafted reply on the PR: only on your click. */
+export async function publishAnswer(issue, reviewId) {
+  assertNoUpgradeRunning();
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  return readyMutex.runExclusive(keyOf(task), async () => {
+    const cr = answerable(task, reviewId);
+    if (!cr.answerDraft) throw new Error('There is no drafted reply');
+    await commentOnPr(task.prNumber, cr.answerDraft, task.project);
+    cr.answerDraft = null;
+    for (const point of openQuestions(cr)) point.open = false;
+    cr.verdict.open = cr.verdict.points.filter((x) => x.open).length;
+    // Anything else it asks for keeps it waiting.
+    if (!cr.verdict.open) cr.answeredAt = new Date().toISOString();
+    store.addLog(task, 'cr', `reply to ${cr.author} posted on PR #${task.prNumber}`);
+    store.touch(task);
+    return cr;
+  });
+}
+
 /** Throws away the drafts, so the next click writes them from scratch. */
 export function discardReviewReplies(issue, reviewId) {
   assertNoUpgradeRunning();
@@ -10076,6 +10154,7 @@ export function discardReviewReplies(issue, reviewId) {
   const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) throw new Error('Change request desconocido');
   cr.draftReplies = [];
+  cr.answerDraft = null;
   cr.draftSummary = null;
   cr.draftedAt = null;
   store.touch(task);
