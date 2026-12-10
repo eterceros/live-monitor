@@ -3115,6 +3115,8 @@ export function startedFrom(task, comments, initial = false) {
 
 /** The issue plus the comments of the people this project listens to, when it reads them. */
 async function listened(issue, task, { initial = false } = {}) {
+  // Rewritten by this look; an old warning must not outlive it.
+  task.heldComments = [];
   if (!settings.readCommentsFor(task.project)) return issue;
   return withIssueComments(issue, {
     ...listenedDeps(task, 'comments'),
