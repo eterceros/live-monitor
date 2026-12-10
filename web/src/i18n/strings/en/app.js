@@ -145,6 +145,7 @@ export default {
     text: 'The branch and the Claude sessions are kept; going back there recreates it.',
   },
   publishCr: {
+    answerText: 'It will be posted as a PR comment, under your name, to answer @{author}.',
     title: 'Publish to PR #{n}',
     titleNoPr: 'Publish to the PR',
     text: 'Whatever is still pending will be pushed, {replies} will be published, the threads will be marked as resolved and a review will be requested again from @{author}. It is visible to the whole team.',

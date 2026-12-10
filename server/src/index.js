@@ -14,7 +14,7 @@ import {
   tick, retry, markReady, sendChat, deleteWorktree, activeCount, dismissChangeRequest, setRequestWaiting, generateDemoSteps,
   forceStart, detectExistingWork, ensureWorktree, interruptChat, setChatModel, chatEffectiveEffort, setMode,
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
-  draftReviewReplies, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
+  draftReviewReplies, draftAnswer, publishAnswer, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
   runBrowserQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr,
   setDemo, demoWanted,
@@ -1489,6 +1489,22 @@ app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/draft-re
     res.json(await draftReviewReplies(keyOf(task), Number(req.params.reviewId)));
   } catch (e) {
     res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
+
+app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/draft-answer', withTask(async (task, req, res) => {
+  try {
+    res.json(await draftAnswer(keyOf(task), Number(req.params.reviewId)));
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message });
+  }
+}));
+
+app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/publish-answer', withTask(async (task, req, res) => {
+  try {
+    res.json(await publishAnswer(keyOf(task), Number(req.params.reviewId)));
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
 }));
 

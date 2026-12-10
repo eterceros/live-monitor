@@ -1474,6 +1474,17 @@ export default function App() {
               onIgnore={(reviewId) => api.dismissChangeRequest(crTask.project, crTask.issue, reviewId).then(() => setCrView(null)).catch(say)}
               onDraft={(reviewId) => api.draftCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
               onDiscard={(reviewId) => api.discardCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
+              onDraftAnswer={(reviewId) => api.draftCrAnswer(crTask.project, crTask.issue, reviewId).catch(say)}
+              onPublishAnswer={(reviewId) => {
+                const cr = (crTask.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+                ask({
+                  title: fill(t.app.publishCr.title, { n: crTask.prNumber }), icon: 'note',
+                  text: fill(t.app.publishCr.answerText, { author: cr?.author }),
+                  options: [{ value: true, label: t.app.publishCr.confirm, tone: 'warn' }],
+                }).then((go) => {
+                  if (go) api.publishCrAnswer(crTask.project, crTask.issue, reviewId).catch(say);
+                });
+              }}
               pending={pending.has(actionKey('publish', crTask.project, `${crTask.issue}:${crView.reviewId}`))}
               onPublish={(reviewId) => {
                 const publishKey = actionKey('publish', crTask.project, `${crTask.issue}:${reviewId}`);

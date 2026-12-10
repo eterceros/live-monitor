@@ -243,6 +243,9 @@ export default {
     ready: 'Bereit zur Prüfung',
   },
   crPanel: {
+    answerDraft: 'Entworfene Antwort (auf Englisch)',
+    answerPublish: 'Antwort veröffentlichen',
+    answerWrite: 'Antwort entwerfen',
     quiet: 'Es wird nichts verlangt: es wartet nicht auf dich.',
     unread: 'Das Modell konnte es nicht lesen (nicht eingeordnet).',
     readBy: 'Laut automatischer Lektüre, die falsch liegen kann:',

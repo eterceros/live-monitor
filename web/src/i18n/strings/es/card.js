@@ -247,6 +247,9 @@ export default {
     ready: 'Listo para revisión',
   },
   crPanel: {
+    answerDraft: 'Respuesta redactada (en inglés)',
+    answerPublish: 'Publicar respuesta',
+    answerWrite: 'Redactar respuesta',
     quiet: 'No pide nada: no espera por ti.',
     unread: 'El modelo no pudo leerlo (sin clasificar).',
     readBy: 'Según la lectura automática, que puede equivocarse:',
