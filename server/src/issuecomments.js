@@ -7,8 +7,10 @@
 // through. Nobody is listed out of the box.
 import { randomBytes } from 'node:crypto';
 
-const MAX_PER_COMMENT = 4_000;
-const MAX_TOTAL = 20_000;
+// A review is one comment and may be long: only a very large one is cut. The
+// total stays under what the risk screen reads whole (60 000 characters).
+const MAX_PER_COMMENT = 40_000;
+const MAX_TOTAL = 50_000;
 
 /** `org:<name>` entries are organizations; the rest are logins. */
 export function parseAuthors(list) {
