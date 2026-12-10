@@ -287,6 +287,7 @@ class Store extends EventEmitter {
       }
       t.demoBusy = false;
       t.qaBusy = false;
+      for (const cr of t.changeRequests ?? []) delete cr.answerDrafting;
       // What a failed triage was waiting for dies with the process that waited.
       t.waitingOn = null;
       t.creatingWorktree = false;
