@@ -44,7 +44,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
     return (
       <div className="tcc-cr tcc-cr-danger">
         <button type="button" className="tcc-cr-open" onClick={() => onOpen(cr.reviewId)} title={t.card.cr.openTitle}>
-          <span className="tcc-cr-author"><Icon name="note" /> @{cr.author} <DangerBadge /></span>
+          <span className="tcc-cr-author"><Icon name="note" /> <span className="risk-who">@{cr.author}</span> <DangerBadge /></span>
           <span className="tcc-cr-status">{t.card.risk.held}</span>
         </button>
         <div className="tcc-cr-actions">

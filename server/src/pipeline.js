@@ -42,7 +42,7 @@ import {
 import { commentRequest, hasBoardMark, markSeen, unseen } from './prfeedback.js';
 import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.js';
 import { randomBytes } from 'node:crypto';
-import { heldForRisk, screenText } from './riskscreen.js';
+import { heldForRisk, screenText, wasNotRead } from './riskscreen.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
@@ -3168,8 +3168,6 @@ const judge = async (task, asked, replies) => {
 const screen = async (task, cr) => {
   try {
     return await screenText({
-      machine: machineOf(task),
-      cwd: task.worktreePath,
       hooks: mergeHooks(ghGateHooks(task, 'cr'), noGitHubWriteHooks(task, 'cr')),
       title: task.title,
       text: [cr.body, ...(cr.comments ?? []).map((c) => `${c.path ?? ''}\n${c.body}`)].filter(Boolean).join('\n\n'),
@@ -3275,8 +3273,8 @@ async function settleAnswered(task, waiting, replies, me) {
   const own = (c) => String(c.author).toLowerCase() === me;
   let changed = false;
   for (const cr of waiting) {
-    // A harmful one is never settled for you.
-    if (cr.source !== 'comments' || cr.pinned || cr.risk?.level === 'harmful') continue;
+    // A flagged one is never settled for you.
+    if (cr.source !== 'comments' || cr.pinned || heldForRisk(cr)) continue;
     const after = own(cr) ? [] : replies.filter((c) => String(c.createdAt) > String(cr.askedAfter ?? cr.submittedAt));
     const reply = after.at(-1);
     // Recorded before replies were recognised: your answer to somebody became
@@ -9619,7 +9617,7 @@ export function setActiveChangeRequest(issue, reviewId, { acceptRisk = false } =
     throw new Error('That change request is being worked on right now');
   }
   // Picking one is your yes. A harmful one takes saying so on purpose.
-  if (cr?.risk?.level === 'harmful' && !acceptRisk) {
+  if (cr?.risk?.level === 'harmful' && !acceptRisk && !cr.riskAccepted) {
     throw new Error('This request was flagged as harmful: confirm that you accept the risk to start it');
   }
   if (cr && heldForRisk(cr)) {
@@ -10088,6 +10086,22 @@ export async function checkChangeRequests(task) {
     store.touch(task);
   }
 
+  const open = () => ['waiting_approval', 'ready'].includes(task.state);
+  // Whatever was never read, for lack of a model or recorded before this: now.
+  for (const cr of task.changeRequests ?? []) {
+    if (cr.status !== 'pending' || cr.riskAccepted || (cr.risk && !wasNotRead(cr))) continue;
+    const risk = await screen(task, cr);
+    if (cr.status !== 'pending' || cr.riskAccepted) continue;
+    cr.risk = risk;
+    if (heldForRisk(cr)) {
+      if (task.activeChangeRequest === cr.reviewId) task.activeChangeRequest = null;
+    } else if (open() && !cr.outsider && !cr.needsPerson && !task.activeChangeRequest && !changeRequestBusy(task)) {
+      task.activeChangeRequest = cr.reviewId;
+      startChangeRequest(keyOf(task));
+    }
+    store.touch(task);
+  }
+
   const handled = new Set(task.handledReviews ?? []);
   const fresh = changeRequests.filter((c) => !handled.has(c.reviewId));
   for (const found of fresh) {
@@ -10096,7 +10110,9 @@ export async function checkChangeRequests(task) {
     const outsider = !trusted;
     const request = outsider ? { ...found, outsider } : { ...found };
     request.risk = await screen(task, request);
-    // Another look may have recorded it while the model was reading.
+    // The task may have moved on while the model was reading: next look.
+    if (!open()) return 0;
+    // Another look may have recorded it meanwhile.
     if ((task.handledReviews ?? []).includes(found.reviewId)) continue;
     registerChangeRequest(task, request, headRefOid);
   }

@@ -21,11 +21,12 @@ test('no answer is doubtful, and the worst piece of a long text wins', async () 
   const ask = { machine: undefined, cwd: '.', title: 't' };
   try {
     screenHooks.query = async () => ({ resultText: 'no' });
-    assert.deepEqual((await screenText({ ...ask, text: 'x' })).reasons, ['unread']);
+    assert.equal((await screenText({ ...ask, text: 'x' })).level, 'harmful');
+    screenHooks.query = async () => { throw new Error('quota'); };
+    assert.deepEqual(await screenText({ ...ask, text: 'x' }), { level: 'suspect', reasons: ['unread'], quote: '' });
     screenHooks.query = async (o) => ({ resultText: answer(o.prompt.includes('EVIL') ? 'harmful' : 'none') });
     assert.equal((await screenText({ ...ask, text: `${'a'.repeat(13_000)}EVIL` })).level, 'harmful');
-    assert.equal((await screenText({ ...ask, text: 'a'.repeat(61_000) })).level, 'suspect');
-    assert.equal((await screenText({ ...ask, cwd: null, text: 'x' })).level, 'suspect');
+    assert.equal((await screenText({ ...ask, text: 'a'.repeat(61_000) })).level, 'harmful');
   } finally {
     screenHooks.query = null;
   }

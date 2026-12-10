@@ -45,3 +45,6 @@
 .risk-type div { display: flex; flex-wrap: wrap; gap: 8px; }
 .risk-type input { flex: 1 1 160px; min-width: 0; }
 .btn.risk-confirm { background: var(--danger-solid); color: #fff; }
+
+.tcc-cr-danger .tcc-cr-author { max-width: 100%; min-width: 0; }
+.risk-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

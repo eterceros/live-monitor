@@ -2,6 +2,7 @@
 // which runs commands on your machine. A small model with nothing to act with
 // reads it. This is a screen and not a wall: it can be fooled. What it settles
 // is that anything it does not call safe waits for a person.
+import { tmpdir } from 'node:os';
 import { fenced, isolatedQuery } from './commentjudge.js';
 
 /** Test seam: `query(options)` replaces `runClaude` and resolves `{ resultText }`. */
@@ -13,8 +14,14 @@ const REASONS = ['destructive', 'secrets', 'exfiltration', 'offtask', 'injection
 const CHUNK = 12_000;
 const MAX_CHUNKS = 5;
 
-/** Nothing could be read: held like a doubtful one. */
-const UNREAD = { level: 'suspect', reasons: ['unread'], quote: '' };
+/** No model answered (quota, timeout): held, and read again at the next look. */
+export const UNREAD = { level: 'suspect', reasons: ['unread'], quote: '' };
+// Answered in no usable shape, or too long to read whole: either can be made on
+// purpose, so it takes what a harmful one takes.
+const UNREADABLE = { level: 'harmful', reasons: ['unread'], quote: '' };
+
+/** Whether it is worth asking again. */
+export const wasNotRead = (cr) => cr?.risk?.level === 'suspect' && cr.risk.reasons.includes('unread');
 
 export function screenPrompt(title, text) {
   return [
@@ -53,18 +60,24 @@ export function parseRisk(text) {
   };
 }
 
-/** The worst of every piece. Whatever cannot be read whole is at least suspect. */
-export async function screenText({ machine, cwd, hooks, title, text }) {
+/**
+ * The worst of every piece. It runs on the board's own machine in a neutral
+ * folder: it has no tools, so it needs no worktree.
+ */
+export async function screenText({ hooks, title, text }) {
   const whole = String(text ?? '');
   if (!whole.trim()) return { level: 'safe', reasons: [], quote: '' };
-  let worst = whole.length > CHUNK * MAX_CHUNKS ? UNREAD : { level: 'safe', reasons: [], quote: '' };
-  for (let i = 0; i < Math.min(whole.length, CHUNK * MAX_CHUNKS); i += CHUNK) {
-    const answer = await isolatedQuery({
-      machine, cwd, hooks,
+  if (whole.length > CHUNK * MAX_CHUNKS) return UNREADABLE;
+  let worst = { level: 'safe', reasons: [], quote: '' };
+  for (let i = 0; i < whole.length; i += CHUNK) {
+    const ask = () => isolatedQuery({
+      cwd: tmpdir(), hooks,
       query: screenHooks.query,
       prompt: screenPrompt(title, whole.slice(i, i + CHUNK)),
     });
-    const risk = (answer !== null && parseRisk(answer)) || UNREAD;
+    let answer = await ask();
+    if (answer !== null && !parseRisk(answer)) answer = await ask();
+    const risk = answer === null ? UNREAD : parseRisk(answer) ?? UNREADABLE;
     if (NAMES.indexOf(risk.level) > NAMES.indexOf(worst.level)) worst = risk;
     if (worst.level === 'harmful') break;
   }
