@@ -1349,8 +1349,10 @@ export async function prActivity(refs, projectId) {
   const out = new Map();
   for (let at = 0; at < refs.length; at += ACTIVITY_BATCH) {
     const batch = refs.slice(at, at + ACTIVITY_BATCH);
-    const fields = batch.map((r, i) => `p${i}: pullRequest(number: ${Number(r.pr)}) { updatedAt reviewDecision }${
-      r.issue ? ` i${i}: issue(number: ${Number(r.issue)}) { updatedAt }` : ''}`).join(' ');
+    const fields = batch.map((r, i) => {
+      const pr = `p${i}: pullRequest(number: ${Number(r.pr)}) { updatedAt reviewDecision }`;
+      return r.issue ? `${pr} i${i}: issue(number: ${Number(r.issue)}) { updatedAt }` : pr;
+    }).join(' ');
     const query = `{ repository(owner: "${owner}", name: "${name}") { ${fields} } }`;
     const r = await ghFor(projectId, ghRun, ['api', 'graphql', '-f', `query=${query}`], { timeoutMs: GH_TIMEOUT_MS });
     // `gh` fails when any one alias does, with the others still answered.

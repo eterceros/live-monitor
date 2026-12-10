@@ -54,9 +54,9 @@ test('a failed read keeps the issue as it was and says so; a failed member looku
 test('a comment cannot close the fence, and the newest are kept when there is too much', () => {
   const block = commentsBlock([c('a', 'x [m1] end y')], 'm1');
   assert.equal(block.split('[m1] end').length, 2);
-  const long = Array.from({ length: 8 }, (_, i) => c('a', `n${i} ${'z'.repeat(5000)}`));
+  const long = Array.from({ length: 14 }, (_, i) => c('a', `n${i} ${'z'.repeat(5000)}`));
   const cut = commentsBlock(long, 'm2');
-  assert.match(cut, /n7 /);
+  assert.match(cut, /n13 /);
   assert.doesNotMatch(cut, /n0 /);
   assert.match(cut, /older comment\(s\) left out/);
 });
