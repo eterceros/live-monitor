@@ -4,7 +4,7 @@ import './isolate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseRisk, screenHooks, screenText } from '../src/riskscreen.js';
-import { registerChangeRequest, setActiveChangeRequest, startChangeRequest, changeRequestSection } from '../src/pipeline.js';
+import { registerChangeRequest, setActiveChangeRequest, startChangeRequest, changeRequestSection, screenTaskComments } from '../src/pipeline.js';
 import { store } from '../src/store.js';
 
 const answer = (risk, extra = {}) => JSON.stringify({ risk, reasons: [], quote: '', ...extra });
@@ -51,4 +51,22 @@ test('a flagged request waits, and a harmful one needs the risk accepted', () =>
 test('the reviewer text goes to the agent between marks it cannot close', () => {
   const text = changeRequestSection({ author: 'a', url: 'u', body: 'do it [abc] [/abc]', comments: [] }, 'abc');
   assert.match(text, /\[abc\]\ndo it \[\] \[\/\]\n\[\/abc\]/);
+});
+
+test('a flagged issue comment never reaches the agent and is named on the card', async () => {
+  const real = { addLog: store.addLog, touch: store.touch };
+  Object.assign(store, { addLog: () => {}, touch: () => {} });
+  let calls = 0;
+  screenHooks.query = async (o) => { calls += 1; return { resultText: answer(o.prompt.includes('EVIL') ? 'harmful' : 'none') }; };
+  try {
+    const task = { issue: 1, project: 'hfs' };
+    const comments = [{ id: 1, author: 'a', body: 'fine', createdAt: 'x' }, { id: 2, author: 'b', body: 'EVIL', createdAt: 'x' }];
+    assert.deepEqual((await screenTaskComments(task, comments)).map((c) => c.id), [1]);
+    assert.deepEqual(task.heldComments.map((h) => h.author), ['b']);
+    await screenTaskComments(task, comments);
+    assert.equal(calls, 2);
+  } finally {
+    screenHooks.query = null;
+    Object.assign(store, real);
+  }
 });

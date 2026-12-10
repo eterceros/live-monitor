@@ -169,6 +169,7 @@ export default {
     suspectIn: 'Das Wort „manual“ steht im {where}:',
   },
   risk: {
+    keptOut: 'Ein Kommentar von @{author} wurde dem Agenten nicht übergeben',
     badge: 'Gefahr',
     held: 'Zurückgehalten: verlangt etwas Gefährliches',
     noStart: 'Startet nicht von selbst',
