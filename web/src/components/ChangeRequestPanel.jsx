@@ -29,7 +29,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
   return (
     <section className="subpanel">
       <header>
-        <h3><Icon name="note"/> {fill(t.card.crPanel.title, { author: cr.author })}</h3>
+        <h3 title={fill(t.card.crPanel.title, { author: cr.author })}><Icon name="note"/> {fill(t.card.crPanel.title, { author: cr.author })}</h3>
         <div className="sp-actions">
           <a className="btn btn-sm" href={cr.url} target="_blank" rel="noreferrer"><Icon name="external"/> {t.card.crPanel.viewOnGithub}</a>
           <button type="button" className="btn btn-close" onClick={onClose} aria-label={t.common.close} title={t.common.close}><Icon name="x"/></button>
@@ -61,7 +61,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
             </ul>
           </>
         )}
-        {!danger && (cr.source === 'comments' || cr.outsider || doubtful) && cr.status === 'pending' && (
+        {!danger && (cr.source === 'comments' || cr.outsider || doubtful || task.activeChangeRequest === cr.reviewId) && cr.status === 'pending' && (
           <div className="cr-draft-actions">
             {task.activeChangeRequest === cr.reviewId ? (
               <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>
@@ -83,6 +83,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
               {drafting && <span className="spinner" />}
             </h4>
             <p className="muted">{t.card.crPanel.draftsNote}</p>
+            {cr.status === 'needs_attention' && <p className="muted">{t.card.cr.notPushed}</p>}
 
             {drafts.map((d) => (
               <div className="cr-draft" key={d.threadId}>

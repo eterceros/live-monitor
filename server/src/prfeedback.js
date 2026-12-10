@@ -15,6 +15,19 @@ export const withBoardMark = (body) => `${String(body).replace(/\s+$/, '')}\n\n$
 const keyOfItem = (c) => `${c.kind}:${c.id}`;
 const stampOf = (c) => c.updatedAt ?? c.createdAt ?? '';
 
+/** The comments a request was made of, as they are now: untouched ones, and whether any changed. */
+export function itemsNow(request, items) {
+  const now = new Map(items.map((c) => [keyOfItem(c), c]));
+  const kept = [];
+  let changed = false;
+  for (const { key, stamp } of request.items ?? []) {
+    const c = now.get(key);
+    if (c && stampOf(c) === stamp) kept.push(c);
+    else changed = true;
+  }
+  return { kept, changed };
+}
+
 /** `{ key: updatedAt }` for everything read so far. */
 export function markSeen(seen, items) {
   const next = { ...(seen ?? {}) };
@@ -61,6 +74,8 @@ export function commentRequest(comments, id) {
     body: commentsBlock(listed).trim(),
     comments: [],
     threadIds: [],
+    // What it was made of, to retire it when that is edited or deleted.
+    items: comments.map((c) => ({ key: keyOfItem(c), stamp: stampOf(c) })),
     commitId: null,
     submittedAt: comments.at(-1).createdAt,
   };

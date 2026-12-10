@@ -91,7 +91,7 @@ export function ReadyButton({ task, m, h }) {
 export default function CodeGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
   const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, busy } = m;
-  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onStartCr, onMergeMain, onPush, onMergeHelp, onCreateWorktree } = h;
+  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onCreateWorktree } = h;
   const [creating, setCreating] = useState(false);
   const showGit = Boolean(git) && !compact;
   const showReady = task.state === 'pr_draft' && Boolean(task.prNumber);
@@ -210,6 +210,7 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
               onOpen={(reviewId) => onOpenCr(task.issue, reviewId)}
               onToggleActive={(reviewId, active) => onToggleActiveCr(task.issue, reviewId, active)}
               onDraft={(reviewId) => onDraftCr(task.issue, reviewId)}
+              onIgnore={(reviewId) => onIgnoreCr(task.issue, reviewId)}
               onStart={() => onStartCr(task.issue)}
             />
           ))}
