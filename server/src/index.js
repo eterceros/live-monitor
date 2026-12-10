@@ -31,6 +31,8 @@ import {
   coolProjectChats, projectChatCoolingIdle,
 } from './projectchats.js';
 import { registerIssueDraftRoutes } from './issuedraft.js';
+import { registerDecideRoutes, handleLanguageMessage, draftsWaiting, reviewSummary } from './decide.js';
+import { startPrWatch } from './prwatch.js';
 import { HOLDER_TAB } from './chattabs.js';
 import { machineOf, machines } from './machine.js';
 import { versionReport } from './version.js';
@@ -392,6 +394,7 @@ const publicTask = (t, known = machines()) => {
     // Anything on this task waiting for a person: a question, a plan, a mode
     // to confirm, a review without replies drafted. The card wears the ❓.
     awaitingYou: awaitingYou(t),
+    reviewSummary: reviewSummary(t),
   };
 };
 
@@ -471,7 +474,7 @@ function hasStackOf(t) {
 }
 
 const waitingOnYou = (t) => ['waiting_approval', 'ready'].includes(t.state) && (t.changeRequests ?? [])
-  .some((c) => (c.needsPerson || c.outsider || heldForRisk(c)) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== t.activeChangeRequest);
+  .some((c) => (c.needsPerson || c.outsider || heldForRisk(c)) && c.status === 'pending' && !c.answeredAt && !c.quiet && !c.decidedAt && c.reviewId !== t.activeChangeRequest);
 
 // The one picked and not started that nothing will start by itself: «Fix» is yours.
 const waitsForStart = (t) => (t.changeRequests ?? []).some((c) => c.status === 'pending' && c.reviewId === t.activeChangeRequest)
@@ -485,7 +488,7 @@ function awaitingYou(t) {
   if (t.mode === 'unconfirmed') reasons.push('modo');
   if (waitsForStart(t)) reasons.push('review');
   // Comments or an outsider's review that wait for a yes or a no.
-  else if (waitingOnYou(t)) reasons.push('review');
+  else if (waitingOnYou(t) || draftsWaiting(t)) reasons.push('review');
   // A chat that concluded the issue needs no change is a suggestion, not a
   // decision: the card wears the ❓ and counts towards «N esperan tu decisión».
   //
@@ -1999,6 +2002,7 @@ app.post(`${HB}/chats/:chatId/plan/continue`, withHolder(async (holder, req, res
 }));
 // Create-task from a project chat (draft and create) lives in its own module.
 registerIssueDraftRoutes(app, { withHolder });
+registerDecideRoutes(app, { withTask });
 
 /**
  * The task a `/api/projects/:project/tasks/:issue/…` route is about, as a
@@ -2155,6 +2159,7 @@ wss.on('connection', (socket, request) => {
       const msg = JSON.parse(raw.toString());
       // What this browser shows: only the visible projects get the full poll.
       if (handleViewMessage(socket, msg)) return;
+      if (handleLanguageMessage(msg)) return;
       // A project chat: no issue, so the owner is the holder of project × machine.
       if (msg.type === 'chat' && msg.owner === 'project' && typeof msg.machine === 'string') {
         if (typeof msg.text !== 'string' || !msg.text.trim()) return;
@@ -2231,6 +2236,7 @@ server.listen(config.port, bootHost, () => {
   // A runner's `~` (where its checkouts live) is only known once it has answered.
   for (const m of Object.values(machines())) if (m.kind === 'runner') void m.info().catch(() => {});
   startPolling();
+  startPrWatch();
   startUsageProbe();
   tick();
   // The job a previous board left: kept waiting, failed where it was cut, or

@@ -553,6 +553,12 @@ class Settings extends EventEmitter {
     return this.#persist();
   }
 
+  /** The board's language in the last browser that chose one: what proposals are written in. */
+  setUiLanguage(language) {
+    this.values.uiLanguage = language;
+    return this.#persist();
+  }
+
   get chatTabs() { return this.values.chatTabs; }
 
   /**
