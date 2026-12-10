@@ -1,9 +1,18 @@
 // Where each reason a task waits for a person is decided. Pure. The reasons are
 // the server's `awaitingYou`; every one of them must lead to something.
 
-/** The change request that waits for a yes or a no, or null. */
-export const waitingRequest = (task) => (task?.changeRequests ?? []).find((c) =>
-  (c.needsPerson || c.outsider || (c.risk && c.risk.level !== 'safe')) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest) ?? null;
+/** Flagged as harmful and not yet taken on by you. */
+export const isDanger = (task, c) => c.risk?.level === 'harmful' && c.status === 'pending' && c.reviewId !== task.activeChangeRequest;
+
+/** The change request that waits for a yes or a no, a harmful one first, or null. */
+export const waitingRequest = (task) => {
+  const waiting = (task?.changeRequests ?? []).filter((c) =>
+    (c.needsPerson || c.outsider || (c.risk && c.risk.level !== 'safe')) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest);
+  return waiting.find((c) => isDanger(task, c)) ?? waiting[0] ?? null;
+};
+
+/** The harmful one a task is holding, or null. */
+export const dangerRequest = (task) => (task?.changeRequests ?? []).find((c) => isDanger(task, c)) ?? null;
 
 const BUSY = ['assigned', 'worktree', 'triaging', 'fixing', 'testing', 'browser_qa', 'fix_gaps'];
 

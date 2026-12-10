@@ -298,8 +298,8 @@ export const api = {
   cancelPoll: () => send('/api/poll/cancel', undefined, 'POST', POLL_TIMEOUT_MS),
   refreshGit: (project) => send('/api/git/refresh', project ? { project } : undefined, 'POST', GIT_TIMEOUT_MS),
   startCr: (project, issue) => send(`${T(project, issue)}/change-requests/start`),
-  setActiveCr: (project, issue, reviewId, active) =>
-    send(`${T(project, issue)}/change-requests/${reviewId}/active`, { active }),
+  setActiveCr: (project, issue, reviewId, active, acceptRisk = false) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/active`, acceptRisk ? { active, acceptRisk } : { active }),
   resolveCr: (project, issue, reviewId, force = false) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/resolve`, { force }),
   draftCrReplies: (project, issue, reviewId) =>

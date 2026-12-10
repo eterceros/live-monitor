@@ -2,6 +2,9 @@
 export default {
   stripLabel: 'Board indicators',
   reason: { pregunta: 'question', plan: 'plan approval', modo: 'mode', review: 'review', cierre: 'closing' },
+  dangerSingle: 'dangerous request held',
+  dangerMulti: 'dangerous requests held',
+  dangerSub: '#{issue} · will not start on its own · Review',
   awaitingNone: 'Nothing is waiting for your decision',
   awaitingSingle: 'is waiting for your decision',
   awaitingMulti: 'are waiting for your decision',

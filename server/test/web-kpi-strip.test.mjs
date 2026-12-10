@@ -38,7 +38,7 @@ test('both quota panels and the median panel sit inside hover Popovers', () => {
 });
 
 test('the «esperan» button jumps to the first waiting task; calm cell when none', () => {
-  assert.match(strip, /<button type="button" className="kpi-await"[^>]*onClick=\{onJumpAwaiting\}/);
+  assert.match(strip, /<button type="button" className="kpi-await"[^>]*onClick=\{\(\) => onJumpAwaiting\(awaiting\[0\]\)\}/);
   assert.match(strip, /t\.awaitingNone/);
   assert.equal(E('kpi.awaitingNone'), 'Nada espera tu decisión');
 });
