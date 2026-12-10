@@ -5,6 +5,9 @@ export default {
   stripLabel: 'Indicadores del tablero',
   // The server's `awaitingYou` codes are the keys; only the values are words.
   reason: { pregunta: 'pregunta', plan: 'plan', modo: 'modo', review: 'revisión', cierre: 'cierre' },
+  dangerSingle: 'petición peligrosa retenida',
+  dangerMulti: 'peticiones peligrosas retenidas',
+  dangerSub: '#{issue} · no se inicia sola · Revisar',
   awaitingNone: 'Nada espera tu decisión',
   awaitingSingle: 'espera tu decisión',
   awaitingMulti: 'esperan tu decisión',

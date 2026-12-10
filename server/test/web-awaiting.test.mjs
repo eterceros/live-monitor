@@ -26,7 +26,7 @@ test('an answered, active or settled request no longer waits', () => {
 
 test('the strip, the card and the panel are wired to it', () => {
   const read = (p) => readFileSync(new URL(`../../web/src/${p}`, import.meta.url), 'utf8');
-  assert.match(read('App.jsx'), /const jumpToAwaiting = \(\) => \{ if \(awaiting\[0\]\) openAwaiting\(awaiting\[0\]\); \}/);
+  assert.match(read('App.jsx'), /const jumpToAwaiting = \(task\) => \{ if \(task\) openAwaiting\(task\); \}/);
   assert.match(read('App.jsx'), /onAwaiting=\{/);
   assert.match(read('components/TaskCard.jsx'), /onClick=\{\(e\) => \{ e\.stopPropagation\(\); onAwaiting\(task\.issue\); \}\}/);
   assert.match(read('components/ChangeRequestPanel.jsx'), /onIgnore\(cr\.reviewId\)/);

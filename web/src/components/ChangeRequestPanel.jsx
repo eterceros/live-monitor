@@ -1,6 +1,8 @@
 import React from 'react';
 import Icon from './Icon.jsx';
 import Markdown from './Markdown.jsx';
+import RiskAlert, { DoubtNote } from './RiskAlert.jsx';
+import { isDanger } from '../awaiting.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, splitAround } from '../i18n/index.js';
 import { formatDateTime } from '../i18n/format.js';
@@ -21,6 +23,8 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
   const fecha = cr.submittedAt ? formatDateTime(cr.submittedAt) : '';
   const drafts = cr.draftReplies ?? [];
   const drafting = cr.status === 'drafting';
+  const danger = isDanger(task, cr);
+  const doubtful = cr.risk?.level === 'suspect' && cr.status === 'pending';
 
   return (
     <section className="subpanel">
@@ -41,6 +45,8 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
       </p>
 
       <div className="subpanel-body">
+        {danger && <RiskAlert key={cr.reviewId} task={task} cr={cr} onIgnore={onIgnore} onClose={onClose} onAccept={(id) => onAttend(id, true)} />}
+        {doubtful && <DoubtNote cr={cr} />}
         {cr.answeredAt && <p className="muted">{t.card.crPanel.answered}</p>}
         {cr.quiet && <p className="muted">{t.card.crPanel.quiet}</p>}
         {cr.unread && <p className="muted">{t.card.crPanel.unread}</p>}
@@ -55,7 +61,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
             </ul>
           </>
         )}
-        {(cr.source === 'comments' || cr.outsider) && cr.status === 'pending' && (
+        {!danger && (cr.source === 'comments' || cr.outsider || doubtful) && cr.status === 'pending' && (
           <div className="cr-draft-actions">
             {task.activeChangeRequest === cr.reviewId ? (
               <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>

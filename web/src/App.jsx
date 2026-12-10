@@ -981,7 +981,13 @@ export default function App() {
       if (!task.hasClosingDraft || task.closing?.status === 'failed') api.draftClose(task.project, task.issue).catch(say);
     }
   };
-  const jumpToAwaiting = () => { if (awaiting[0]) openAwaiting(awaiting[0]); };
+  const jumpToAwaiting = (task) => { if (task) openAwaiting(task); };
+  // A harmful request opens itself, whatever else the task is waiting for.
+  const openDanger = (task, reviewId) => {
+    if (task.project !== activeProject) selectProject(task.project);
+    setCrView({ project: task.project, issue: task.issue, reviewId });
+    side.expand();
+  };
 
   const refreshUsage = () => api.refreshUsage()
     .then((r) => { if (r?.usage !== undefined) setUsage(r.usage ?? null); })
@@ -1085,7 +1091,7 @@ export default function App() {
         upgradeChip={upgradeChipNow} onOpenUpgrade={() => setUpgradeDialog(true)} connected={connected}
       />
       <KpiStrip
-        awaiting={awaiting} activeProject={activeProject} projectName={projectName} onJumpAwaiting={jumpToAwaiting}
+        awaiting={awaiting} activeProject={activeProject} projectName={projectName} onJumpAwaiting={jumpToAwaiting} onOpenDanger={openDanger}
         activeCount={activeCount} maxActive={settings.maxActiveTasks} ceiling={settings.ceiling}
         onSetMax={(n) => saveSettings({ maxActiveTasks: n })}
         machines={machines} perMachine={perMachine}
@@ -1461,7 +1467,7 @@ export default function App() {
               task={crTask}
               reviewId={crView.reviewId}
               onClose={() => setCrView(null)}
-              onAttend={(reviewId) => api.setActiveCr(crTask.project, crTask.issue, reviewId, true).catch(say)}
+              onAttend={(reviewId, acceptRisk) => api.setActiveCr(crTask.project, crTask.issue, reviewId, true, acceptRisk).catch(say)}
               onStart={() => api.startCr(crTask.project, crTask.issue).catch(say)}
               onWaiting={(reviewId, waiting) => api.setRequestWaiting(crTask.project, crTask.issue, reviewId, waiting).catch(say)}
               onIgnore={(reviewId) => api.dismissChangeRequest(crTask.project, crTask.issue, reviewId).then(() => setCrView(null)).catch(say)}

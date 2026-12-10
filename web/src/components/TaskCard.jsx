@@ -26,7 +26,8 @@ import { readHoverDelay, onHoverDelayChange } from '../cardHover.js';
 import { nextTap, TAP_SLOP_PX, TAP_IGNORE } from '../doubleTap.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { machineColour } from '../machineColor.js';
-import { waitingRequest } from '../awaiting.js';
+import { DangerBadge } from './RiskAlert.jsx';
+import { dangerRequest, waitingRequest } from '../awaiting.js';
 import CardProgress from './CardProgress.jsx';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 
@@ -431,7 +432,7 @@ export default function TaskCard({
       onClick={(e) => { e.stopPropagation(); onAwaiting(task.issue); }}><Icon name="help-circle" /></button>
   );
   const cls = ['tc', `tc-${info.tone}`, compact && 'tc-compact', expanded && 'is-expanded', waiting && 'tc-waiting',
-    task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', 'tc-machine'].filter(Boolean).join(' ');
+    task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', dangerRequest(task) && 'tc-has-danger', 'tc-machine'].filter(Boolean).join(' ');
 
   return (
     <article id={cid} className={cls} style={{ '--mc': machineColour(machine, machines) }} onPointerEnter={armHover} onPointerMove={(e) => { armHover(e); onTapMove(e); }} onPointerLeave={onCardLeave} onPointerCancel={(e) => { onCardLeave(e); onTapCancel(e); }} onPointerDown={onTapDown} onPointerUp={onTapUp}>
@@ -613,7 +614,15 @@ export default function TaskCard({
       )}
       {rich && prewarm?.endedAt && prewarm.ok === null && <p className="tc-line tc-line-muted">{t.prewarmInterrupted}</p>}
       {rich && task.waitingOn === 'install' && <p className="tc-line tc-line-muted"><Icon name="hourglass" /> {t.waitingInstall}</p>}
-      {!expanded && (task.awaitingYou ?? []).includes('review') && waitingRequest(task) && (
+      {!expanded && dangerRequest(task) && (
+        <button type="button" className="tc-danger-line"
+          onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, dangerRequest(task).reviewId); }}>
+          <DangerBadge />
+          <span>{fill(strs.card.risk.line, { author: dangerRequest(task).author })}</span>
+          <u>{strs.card.risk.review}</u>
+        </button>
+      )}
+      {!expanded && !dangerRequest(task) && (task.awaitingYou ?? []).includes('review') && waitingRequest(task) && (
         <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
           onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, waitingRequest(task).reviewId); }}>
           <Icon name="note" /> {fill(t.requestWaits, { author: waitingRequest(task).author })}
