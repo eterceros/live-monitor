@@ -168,6 +168,7 @@ export default {
     suspectIn: 'The word “manual” appears in the {where}:',
   },
   risk: {
+    keptOut: 'A comment by @{author} was kept from the agent',
     badge: 'Danger',
     held: 'Held: it asks for something dangerous',
     noStart: 'Will not start on its own',

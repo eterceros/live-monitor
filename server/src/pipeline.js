@@ -3115,11 +3115,39 @@ export function startedFrom(task, comments, initial = false) {
 
 /** The issue plus the comments of the people this project listens to, when it reads them. */
 async function listened(issue, task, { initial = false } = {}) {
+  // Rewritten by this look; an old warning must not outlive it.
+  task.heldComments = [];
   if (!settings.readCommentsFor(task.project)) return issue;
   return withIssueComments(issue, {
     ...listenedDeps(task, 'comments'),
     listComments: async () => startedFrom(task, await issueComments(task.issue, task.project), initial),
+    screen: (comments) => screenTaskComments(task, comments),
   });
+}
+
+/**
+ * The comments a session may be given. One flagged by the screen stays out and
+ * is named on the card. A reading is remembered until the comment is edited;
+ * one that no model answered is tried again.
+ */
+export async function screenTaskComments(task, comments) {
+  const read = task.commentRisks ?? {};
+  const kept = [];
+  const held = [];
+  const next = {};
+  for (const c of comments) {
+    const key = `${c.id}@${c.updatedAt ?? c.createdAt ?? ''}`;
+    let risk = read[key];
+    if (!risk) risk = await screen(task, { body: c.body });
+    if (!wasNotRead({ risk })) next[key] = risk;
+    if (risk.level === 'safe') kept.push(c);
+    else held.push({ author: c.author, url: c.url ?? '', level: risk.level, quote: risk.quote });
+  }
+  if (held.length) store.addLog(task, 'cr', `⚠ ${held.length} issue comment(s) kept from the agent, flagged: ${held.map((h) => `${h.author} (${h.level})`).join(', ')}`);
+  task.commentRisks = next;
+  task.heldComments = held;
+  store.touch(task);
+  return kept;
 }
 
 /** Seam for tests: what was said on the issue and its PR. */

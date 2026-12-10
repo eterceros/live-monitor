@@ -602,6 +602,12 @@ export default function TaskCard({
           {t.suspectNothing}
         </p>
       )}
+      {(task.heldComments ?? []).map((held) => (
+        <p className="tc-line tc-line-warn" key={held.url || held.author} title={held.quote}>
+          {held.level === 'harmful' ? <DangerBadge /> : <Icon name="alert-triangle" />}{' '}
+          <a href={held.url} target="_blank" rel="noreferrer">{fill(strs.card.risk.keptOut, { author: held.author })}</a>
+        </p>
+      ))}
       {rich && busy && activeCr && (
         <p className="tc-line tc-line-live">{fill(t.fixingCr, { author: activeCr.author })}</p>
       )}
