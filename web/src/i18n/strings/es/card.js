@@ -223,6 +223,9 @@ export default {
     toggleActive: 'Es el change request activo',
     answered: 'respondido',
     thanks: 'solo agradecimiento',
+    autoApplied: { one: '{n} aplicado solo', other: '{n} aplicados solos' },
+    autoApplying: { one: 'aplicando {n} solo', other: 'aplicando {n} solos' },
+    autoWaiting: { one: '{n} espera', other: '{n} esperan' },
     open: { one: '{n} punto abierto', other: '{n} puntos abiertos' },
     ignore: 'Ignorar',
     ignoreTitle: 'No hacer nada con esto: deja de pedirte una decisión.',
@@ -249,6 +252,8 @@ export default {
   crPanel: {
     decide: 'Decidir punto por punto',
     decided: 'Ya decidiste esta petición.',
+    autoApplying: 'Aplicando sin preguntar:',
+    autoApplied: 'Aplicado sin preguntar:',
     answerDraft: 'Respuesta redactada (en inglés)',
     answerPublish: 'Publicar respuesta',
     answerWrite: 'Redactar respuesta',

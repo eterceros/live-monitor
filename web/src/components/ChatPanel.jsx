@@ -33,7 +33,7 @@ import { ago, dayDividers } from '../time.js';
 import { readDrafts, saveDraft } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, splitAround } from '../i18n/index.js';
-import { TaskPlanBubble, PendingBubble, MessageBubble, ReviewWaitingBubble, ThinkingBubble, BlockedBubble, DayDivider } from './chat/ChatBubbles.jsx';
+import { TaskPlanBubble, PendingBubble, MessageBubble, ReviewWaitingBubble, AutoAppliedBubble, ThinkingBubble, BlockedBubble, DayDivider } from './chat/ChatBubbles.jsx';
 import CommandMenu from './chat/CommandMenu.jsx';
 import { commandQuery, filterCommands, commandText, isClearCommand, typedInFull } from '../chatCommands.js';
 import { ChatPathsContext } from '../viewer/context.js';
@@ -939,6 +939,8 @@ export default function ChatPanel({
             ? <PendingBubble key={m.id ?? i} message={m} pending={pending} onOpen={() => setDismissedId(null)} />
             : m.board?.kind === 'prRequest'
             ? <ReviewWaitingBubble key={m.id ?? i} m={m} onDecide={onDecideRequest} />
+            : m.board?.kind === 'prAutoApplied'
+            ? <AutoAppliedBubble key={m.id ?? i} m={m} onDecide={onDecideRequest} />
             : <MessageBubble key={m.id ?? i} m={m} onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null} />),
         ])}
         {chat?.busy && <ThinkingBubble task={task} chat={chat} pending={pending} onAnswer={() => setDismissedId(null)} />}

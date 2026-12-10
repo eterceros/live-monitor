@@ -3,6 +3,7 @@ import Icon from './Icon.jsx';
 import Markdown from './Markdown.jsx';
 import RiskAlert, { DoubtNote } from './RiskAlert.jsx';
 import FollowupDrafts from './FollowupDrafts.jsx';
+import { autoPoints } from '../decide.js';
 import { isDanger } from '../awaiting.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, splitAround } from '../i18n/index.js';
@@ -64,9 +65,15 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, 
             </ul>
           </>
         )}
-        {cr.decidedAt && <p className="muted">{t.card.crPanel.decided}</p>}
+        {autoPoints(cr).length > 0 && (
+          <>
+            <p className="muted">{cr.auto.status === 'running' ? t.card.crPanel.autoApplying : t.card.crPanel.autoApplied}</p>
+            <ul className="cr-points">{autoPoints(cr).map((p) => <li key={p.id}>{p.summary}</li>)}</ul>
+          </>
+        )}
+        {cr.decidedAt && !cr.auto && <p className="muted">{t.card.crPanel.decided}</p>}
         <FollowupDrafts key={`fu-${cr.reviewId}`} cr={cr} onFollowup={onFollowup} />
-        {!danger && !cr.decidedAt && cr.status === 'pending' && (
+        {!danger && !cr.decidedAt && cr.status === 'pending' && cr.auto?.status !== 'running' && (
           <div className="cr-draft-actions">
             {task.activeChangeRequest === cr.reviewId ? (
               <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>

@@ -13,7 +13,7 @@
 import { config } from './config.js';
 import { settings, TUNING_ROLES } from './settings.js';
 import { normalizeEffort, clampEffort, thinkingModesFor, thinkingEffortConflict, THINKING_BUDGET } from './effort.js';
-import { selectableModels } from './models.js';
+import { familyOf, selectableModels } from './models.js';
 import { cliModels, fastModeStatus } from './capabilities.js';
 
 export { TUNING_ROLES };
@@ -31,7 +31,22 @@ const MODEL_OF = {
   qa: (c) => c.qa?.model ?? c.claude?.fixModel,
   qaPlan: (c) => c.qa?.planModel ?? c.claude?.advisorModel,
   comments: (c) => c.claude?.commentModel ?? 'haiku',
+  // What a review asks for is judged by the most capable model there is.
+  decide: (c) => c.claude?.decideModel ?? mostCapable(c.claude?.available)[0] ?? 'opus',
 };
+
+/**
+ * The configured aliases the account can use, most capable first (the order of
+ * `claude.available`). With no probe yet, or one that names none of them, all.
+ */
+export function mostCapable(available = []) {
+  const ids = (available ?? []).map((m) => m.id);
+  const rows = cliModels();
+  if (!rows?.length) return ids;
+  const offered = new Set(rows.flatMap((r) => [familyOf(r.value, available), familyOf(r.resolvedModel, available)]));
+  const usable = ids.filter((id) => offered.has(id));
+  return usable.length ? usable : ids;
+}
 
 const EFFORT_OF = {
   qa: (c) => c.qa?.effort,

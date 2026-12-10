@@ -2,6 +2,7 @@ import React from 'react';
 import Icon from './Icon.jsx';
 import { DangerBadge } from './RiskAlert.jsx';
 import { isDanger } from '../awaiting.js';
+import { askedPoints, autoPoints } from '../decide.js';
 import StateButton from './ui/StateButton.jsx';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
@@ -85,6 +86,12 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         )}
         {cr.outsider && !active && (
           <span className="tcc-cr-status tcc-cr-status-warn" title={t.card.cr.outsiderTitle}>{t.card.cr.outsider}</span>
+        )}
+        {autoPoints(cr).length > 0 && (
+          <span className="tcc-cr-status tcc-cr-status-done">
+            {plural(autoPoints(cr).length, cr.auto.status === 'running' ? t.card.cr.autoApplying : t.card.cr.autoApplied)}
+            {!cr.decidedAt && askedPoints(cr).length > 0 && <> · {plural(askedPoints(cr).length, t.card.cr.autoWaiting)}</>}
+          </span>
         )}
         <span className="tcc-cr-count">
           {cr.source !== 'comments' && plural((cr.comments ?? []).length, t.card.cr.comments)}

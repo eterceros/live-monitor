@@ -10,6 +10,7 @@ export default {
     noWorktree: 'La tâche n’a pas de worktree : créez-le et réessayez.',
     nothing: 'Rien à décider : uniquement des remerciements ou des informations.',
     decided: 'Vous avez déjà décidé de cette demande.',
+    applying: 'Les points clairs sont en cours d’application. Vous pourrez décider des autres ensuite.',
     flagged: 'Cette demande est signalée comme risquée. Lisez-la en entier avant de continuer.',
     acceptRisk: 'J’accepte le risque : proposer les points',
     attendAll: 'Tout traiter sans proposition',
@@ -172,6 +173,7 @@ export default {
       reply: 'Réponses',
       qaPlan: 'Plan QA',
       comments: 'Lecture des commentaires',
+      decide: 'Revue des commentaires',
     },
   },
   reviewer: {

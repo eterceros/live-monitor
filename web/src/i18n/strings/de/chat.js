@@ -147,6 +147,9 @@ export default {
   bubbles: {
     prRequest: 'Neue Kommentare von {author} zum PR #{n} warten auf deine Entscheidung.',
     prRequestDecide: 'Punkt für Punkt entscheiden',
+    prAutoOk: 'Die klaren Kommentare von {author} zu PR #{n} wurden ohne Nachfrage angewendet: verifiziert und in den Branch gepusht.',
+    prAutoFailed: 'Die klaren Kommentare von {author} zu PR #{n} konnten nicht ohne Nachfrage angewendet werden. Nichts wurde gepusht; etwaige Commits bleiben im Worktree.',
+    prAutoWaiting: { one: '{n} Punkt wartet auf deine Entscheidung.', other: '{n} Punkte warten auf deine Entscheidung.' },
     delivery: {
       pending: 'erreicht ihn im nächsten Schritt',
       inline: 'mitten im Zug zugestellt',

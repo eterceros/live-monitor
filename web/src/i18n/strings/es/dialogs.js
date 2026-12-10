@@ -10,6 +10,7 @@ export default {
     noWorktree: 'La tarea no tiene worktree: créalo y vuelve a intentarlo.',
     nothing: 'No hay nada que decidir: solo agradecimientos o información.',
     decided: 'Ya decidiste esta petición.',
+    applying: 'Los puntos claros se están aplicando. Los demás podrás decidirlos cuando termine.',
     flagged: 'Esta petición está marcada como arriesgada. Léela entera antes de seguir.',
     acceptRisk: 'Acepto el riesgo: proponer puntos',
     attendAll: 'Atender todo sin propuesta',
@@ -172,6 +173,7 @@ export default {
       reply: 'Respuestas',
       qaPlan: 'Plan de QA',
       comments: 'Lectura de comentarios',
+      decide: 'Revisión de comentarios',
     },
   },
   reviewer: {

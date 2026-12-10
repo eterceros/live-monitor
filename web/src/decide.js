@@ -4,7 +4,11 @@ export const CHOICES = ['do', 'reply', 'issue', 'ignore'];
 export const PER_PAGE = 4;
 
 /** The points a person is asked about: thanks and information carry no suggestion. */
-export const askedPoints = (cr) => (cr?.proposal?.points ?? []).filter((p) => p.suggestion);
+const takenByAuto = (cr, id) => Boolean(cr?.auto) && cr.auto.status !== 'failed' && cr.auto.ids.includes(id);
+export const askedPoints = (cr) => (cr?.proposal?.points ?? []).filter((p) => p.suggestion && !takenByAuto(cr, p.id));
+
+/** The points the board took on without asking, while it does and after. */
+export const autoPoints = (cr) => (cr?.proposal?.points ?? []).filter((p) => takenByAuto(cr, p.id));
 
 /** The recommended choice first, the rest in their usual order. */
 export const optionsFor = (point) => [point.suggestion, ...CHOICES.filter((c) => c !== point.suggestion)];

@@ -10,6 +10,7 @@ export default {
     noWorktree: 'Die Aufgabe hat keinen Worktree: lege ihn an und versuche es erneut.',
     nothing: 'Es gibt nichts zu entscheiden: nur Dank oder Hinweise.',
     decided: 'Über diese Anfrage hast du schon entschieden.',
+    applying: 'Die klaren Punkte werden angewendet. Über die anderen entscheidest du danach.',
     flagged: 'Diese Anfrage wurde als riskant eingestuft. Lies sie vollständig, bevor du fortfährst.',
     acceptRisk: 'Ich nehme das Risiko in Kauf: Punkte vorschlagen',
     attendAll: 'Alles ohne Vorschlag bearbeiten',
@@ -172,6 +173,7 @@ export default {
       reply: 'Antworten',
       qaPlan: 'QA-Plan',
       comments: 'Kommentare lesen',
+      decide: 'Review der Kommentare',
     },
   },
   reviewer: {

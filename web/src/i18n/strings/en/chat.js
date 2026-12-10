@@ -147,6 +147,9 @@ export default {
   bubbles: {
     prRequest: 'There are new comments by {author} on PR #{n} waiting for your decision.',
     prRequestDecide: 'Decide point by point',
+    prAutoOk: 'I applied the clear comments by {author} on PR #{n} without asking: verified and pushed to the branch.',
+    prAutoFailed: 'I could not apply the clear comments by {author} on PR #{n} without asking. Nothing was pushed; any commits stay in the worktree.',
+    prAutoWaiting: { one: '{n} point waits for your decision.', other: '{n} points wait for your decision.' },
     delivery: {
       pending: 'it will reach it at its next step',
       inline: 'delivered mid-turn',

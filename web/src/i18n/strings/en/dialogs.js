@@ -10,6 +10,7 @@ export default {
     noWorktree: 'The task has no worktree: create it and try again.',
     nothing: 'There is nothing to decide: only thanks or information.',
     decided: 'You already decided this request.',
+    applying: 'The clear points are being applied. You can decide the others when that ends.',
     flagged: 'This request was flagged as risky. Read all of it before going on.',
     acceptRisk: 'I accept the risk: propose points',
     attendAll: 'Attend everything without a proposal',
@@ -172,6 +173,7 @@ export default {
       reply: 'Replies',
       qaPlan: 'QA plan',
       comments: 'Reading comments',
+      decide: 'Comment review',
     },
   },
   reviewer: {

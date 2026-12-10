@@ -30,7 +30,7 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   };
   // No points yet, or written in another language: asked for once.
   useEffect(() => {
-    if (asked.current || !cr || cr.decidedAt || flagged) return;
+    if (asked.current || !cr || cr.decidedAt || flagged || cr.auto?.status === 'running' || cr.auto?.status === 'done') return;
     if (!proposal || (proposal.status === 'ready' && proposal.language !== locale())) {
       asked.current = true;
       propose();
@@ -76,6 +76,8 @@ export default function DecideDialog({ task, reviewId, onClose }) {
     );
   } else if (decided) {
     body = <p className="dlg-c-note">{d.decided}</p>;
+  } else if (cr.auto?.status === 'running') {
+    body = <p className="dlg-c-note"><span className="spinner" aria-hidden="true" /> {d.applying}</p>;
   } else if (!proposal || proposal.status === 'running') {
     body = <p className="dlg-c-note"><span className="spinner" aria-hidden="true" /> {d.preparing}</p>;
   } else if (proposal.status === 'failed') {

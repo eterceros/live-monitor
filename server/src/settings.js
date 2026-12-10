@@ -84,6 +84,7 @@ const OVERRIDABLE = {
   artifactConfirm: (value) => Boolean(value),
   readComments: (value) => Boolean(value),
   commentAuthors: (value) => commentAuthorList(value),
+  applyClearPoints: (value) => Boolean(value),
 };
 
 /**
@@ -102,10 +103,10 @@ function commentAuthorList(value) {
 }
 
 /** A stable order to apply a project patch in, so a rejected patch fails the same way twice. */
-const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors'];
+const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors', 'applyClearPoints'];
 
 /** The session roles whose model and effort the board can override. */
-export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments']);
+export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments', 'decide']);
 
 /** A stored effort override: `'auto'` (explicitly nothing) or a level; never undefined. */
 function effortOverride(value) {
@@ -287,6 +288,9 @@ class Settings extends EventEmitter {
       // publish». Off: it runs. Deleting still asks; a canvas only in chat plan
       // mode (artifactgate.js).
       artifactConfirm: false,
+      // Whether clear review points are changed, verified and pushed without
+      // asking (decide.js says what «clear» takes).
+      applyClearPoints: false,
       // The tabs over the chat panel: one per task, shared by every browser.
       chatTabs: [],
       // Per-project deviations from everything above. Absent means `{}`.
@@ -440,6 +444,9 @@ class Settings extends EventEmitter {
   /** {@link Settings#artifactConfirm} for one project: off unless it says otherwise. */
   artifactConfirmFor(id) { return this.valueFor(id, 'artifactConfirm') === true; }
 
+  /** Whether clear review points are applied without asking: off unless it says otherwise. */
+  applyClearPointsFor(id) { return this.valueFor(id, 'applyClearPoints') === true; }
+
   /** The comment authors of one project: its own list when it set one, the board's otherwise. */
   commentAuthorsFor(id) { return this.valueFor(id, 'commentAuthors') ?? []; }
 
@@ -549,6 +556,7 @@ class Settings extends EventEmitter {
     if (patch.resolveConflicts !== undefined) this.values.resolveConflicts = OVERRIDABLE.resolveConflicts(patch.resolveConflicts);
     if (patch.demo !== undefined) this.values.demo = OVERRIDABLE.demo(patch.demo);
     if (patch.artifactConfirm !== undefined) this.values.artifactConfirm = OVERRIDABLE.artifactConfirm(patch.artifactConfirm);
+    if (patch.applyClearPoints !== undefined) this.values.applyClearPoints = OVERRIDABLE.applyClearPoints(patch.applyClearPoints);
     if (required) this.values.requiredPlugins = required;
     return this.#persist();
   }

@@ -219,6 +219,9 @@ export default {
     toggleActive: 'C’est la demande de modifications active',
     answered: 'répondu',
     thanks: 'simple merci',
+    autoApplied: { one: '{n} appliqué automatiquement', other: '{n} appliqués automatiquement' },
+    autoApplying: { one: '{n} en cours automatiquement', other: '{n} en cours automatiquement' },
+    autoWaiting: { one: '{n} en attente', other: '{n} en attente' },
     open: { one: '{n} point ouvert', other: '{n} points ouverts' },
     ignore: 'Ignorer',
     ignoreTitle: 'Ne rien faire : la demande cesse d’attendre votre décision.',
@@ -245,6 +248,8 @@ export default {
   crPanel: {
     decide: 'Décider point par point',
     decided: 'Vous avez déjà décidé de cette demande.',
+    autoApplying: 'En cours d’application sans demander :',
+    autoApplied: 'Appliqué sans demander :',
     answerDraft: 'Réponse rédigée (en anglais)',
     answerPublish: 'Publier la réponse',
     answerWrite: 'Rédiger une réponse',

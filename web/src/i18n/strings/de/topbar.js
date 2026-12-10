@@ -154,6 +154,7 @@ export default {
         title: 'Ein PR, der auf Review wartet und mit seiner Basis in Konflikt gerät, wird vom Board zusammengeführt, dort getestet, wo er sich geändert hat, und gepusht. Nie während einer Phase. Jede Karte kann es ändern',
       },
       readComments: { name: 'Kommentare lesen', title: 'Beim Start oder Nachbessern einer Aufgabe liest der Agent die Issue-Kommentare deines Kontos und der Liste unten.' },
+      applyClearPoints: { name: 'Klare Punkte anwenden', title: 'Wenn ein Review-Punkt am Code geprüft ist, von diesem PR verursacht wurde, klein ist, eine Code- oder Doku-Änderung ist und die prüfende Person vertrauenswürdig ist, ändert das Board ihn, verifiziert und pusht ihn ohne Nachfrage in den PR-Branch. Es merged nie und veröffentlicht keine Antworten. Alles andere wird gefragt' },
       artifactConfirm: {
         name: 'Claude Design bestätigen',
         title: 'Bevor ein Claude-Design-Canvas veröffentlicht, aktualisiert oder angeheftet wird oder seine Kommentare oder Daten geändert werden oder ein Claude-Docs-Dokument erstellt oder geändert wird, bittet dich das Board um Bestätigung. Aus: Es geschieht ohne Nachfrage. Gelöscht wird nie ohne Nachfrage (ein Canvas zudem nur aus einem Chat im Planmodus). Jedes Projekt kann es ändern',

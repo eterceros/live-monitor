@@ -218,6 +218,9 @@ export default {
     toggleActive: 'It is the active change request',
     answered: 'answered',
     thanks: 'just thanks',
+    autoApplied: { one: '{n} applied automatically', other: '{n} applied automatically' },
+    autoApplying: { one: 'applying {n} automatically', other: 'applying {n} automatically' },
+    autoWaiting: { one: '{n} waits', other: '{n} wait' },
     open: { one: '{n} open point', other: '{n} open points' },
     ignore: 'Ignore',
     ignoreTitle: 'Do nothing about it: it stops asking for your decision.',
@@ -244,6 +247,8 @@ export default {
   crPanel: {
     decide: 'Decide point by point',
     decided: 'You already decided this request.',
+    autoApplying: 'Being applied without asking:',
+    autoApplied: 'Applied without asking:',
     answerDraft: 'Drafted reply',
     answerPublish: 'Publish reply',
     answerWrite: 'Draft a reply',

@@ -50,7 +50,7 @@ after(async () => {
 });
 after(() => {
   saveProjects(entries());
-  setTuning({ roles: Object.fromEntries(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments'].map((r) => [r, null])) });
+  setTuning({ roles: Object.fromEntries(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments', 'decide'].map((r) => [r, null])) });
 });
 
 let n = 8800;
@@ -63,7 +63,7 @@ function taskOf(project = 'plain', fields = {}) {
 }
 const issueOf = (task) => ({ number: task.issue, title: `Issue ${task.issue}`, body: 'Something is broken.' });
 
-const clearAll = () => setTuning({ fastMode: null, roles: Object.fromEntries(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments'].map((r) => [r, null])) });
+const clearAll = () => setTuning({ fastMode: null, roles: Object.fromEntries(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments', 'decide'].map((r) => [r, null])) });
 
 // ---------------------------------------------------------------------------
 // tunedSession
