@@ -108,6 +108,7 @@ export default {
     etaOver: 'dauert länger',
     etaTitle: 'Phase {phase}, {n} von {total}. Schätzung bis zum PR',
     etaTitleNoPr: 'Phase {phase}, {n} von {total}. Schätzung bis zum Ende',
+    requestWaits: '@{author} wartet auf deine Entscheidung · Öffnen',
     wallTitle: 'Arbeitszeit des Agenten an dieser Aufgabe',
     reopened: 'Wieder geöffnet',
     reopenedTitle: 'Das Issue wurde nach einem gemergten PR wieder geöffnet; das Board startet einen neuen Zyklus auf demselben Branch',

@@ -30,6 +30,7 @@ const MODEL_OF = {
   chat: (c) => c.claude?.chatModel,
   qa: (c) => c.qa?.model ?? c.claude?.fixModel,
   qaPlan: (c) => c.qa?.planModel ?? c.claude?.advisorModel,
+  comments: (c) => c.claude?.commentModel ?? 'haiku',
 };
 
 const EFFORT_OF = {

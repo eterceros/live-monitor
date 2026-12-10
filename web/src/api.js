@@ -351,6 +351,7 @@ export const api = {
     if (!res.ok) throw new Error(`version ${res.status}`);
     return res.json();
   },
+  setRequestWaiting: (project, issue, reviewId, waiting) => send(`${T(project, issue)}/change-requests/${reviewId}/waiting`, { waiting }),
   dismissChangeRequest: (project, issue, reviewId) => send(`${T(project, issue)}/change-requests/${reviewId}/dismiss`),
   saveSettings: (patch) => send('/api/settings', patch),
   // A patch of the project's own overrides; a `null` value goes back to following the board.

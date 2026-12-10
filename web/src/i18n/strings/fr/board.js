@@ -108,6 +108,7 @@ export default {
     etaOver: 'ça traîne',
     etaTitle: 'Phase {phase}, {n} sur {total}. Estimation jusqu’à la PR',
     etaTitleNoPr: 'Phase {phase}, {n} sur {total}. Estimation jusqu’à la fin',
+    requestWaits: '@{author} attend votre décision · Ouvrir',
     wallTitle: 'Temps de travail de l’agent sur cette tâche',
     reopened: 'Rouverte',
     reopenedTitle: 'L’issue a été rouverte après une PR fusionnée ; le tableau démarre un nouveau cycle sur la même branche',

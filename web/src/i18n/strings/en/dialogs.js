@@ -130,6 +130,7 @@ export default {
       advisor: 'Advisor',
       reply: 'Replies',
       qaPlan: 'QA plan',
+      comments: 'Reading comments',
     },
   },
   reviewer: {

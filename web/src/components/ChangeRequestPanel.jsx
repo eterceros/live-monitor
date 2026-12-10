@@ -13,7 +13,7 @@ import { formatDateTime } from '../i18n/format.js';
  * agent writes them, but nothing reaches the reviewer until you have seen the
  * words that will carry your name.
  */
-export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, onDiscard, onPublish, pending = false }) {
+export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, onStart, onIgnore, onWaiting, onDraft, onDiscard, onPublish, pending = false }) {
   const t = useStrings();
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) return null;
@@ -41,6 +41,35 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDraft, o
       </p>
 
       <div className="subpanel-body">
+        {cr.answeredAt && <p className="muted">{t.card.crPanel.answered}</p>}
+        {cr.quiet && <p className="muted">{t.card.crPanel.quiet}</p>}
+        {cr.unread && <p className="muted">{t.card.crPanel.unread}</p>}
+        {cr.verdict && (
+          <>
+            <p className="muted">{t.card.crPanel.readBy}</p>
+            <ul className="cr-points">
+              {cr.verdict.points.map((p, i) => (
+                // eslint-disable-next-line react/no-array-index-key
+                <li key={i} className={p.open ? 'is-open' : undefined}><b>{t.card.crPanel.kind[p.kind === 'other' ? 'misc' : p.kind]}</b> {p.summary}{!p.open && p.kind !== 'ack' && <> · {t.card.cr.answered}</>}</li>
+              ))}
+            </ul>
+          </>
+        )}
+        {(cr.source === 'comments' || cr.outsider) && cr.status === 'pending' && (
+          <div className="cr-draft-actions">
+            {task.activeChangeRequest === cr.reviewId ? (
+              <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>
+            ) : (
+              <button type="button" className="btn btn-primary btn-md" onClick={() => onAttend(cr.reviewId)}>{t.card.crPanel.attend}</button>
+            )}
+            {cr.source === 'comments' && (
+              <button type="button" className="btn btn-md" onClick={() => onWaiting(cr.reviewId, Boolean(cr.answeredAt || cr.quiet))}>
+                {cr.answeredAt || cr.quiet ? t.card.crPanel.keepWaiting : t.card.crPanel.markAnswered}
+              </button>
+            )}
+            <button type="button" className="btn btn-md" title={t.card.cr.ignoreTitle} onClick={() => onIgnore(cr.reviewId)}>{t.card.cr.ignore}</button>
+          </div>
+        )}
         {(drafts.length > 0 || cr.draftSummary || drafting) && (
           <div className="cr-drafts">
             <h4>
