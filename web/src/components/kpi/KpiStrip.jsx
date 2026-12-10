@@ -370,7 +370,8 @@ export default function KpiStrip({
 }) {
   const t = useStrings().kpi;
   const held = awaiting.map((task) => ({ task, cr: dangerRequest(task) })).filter((x) => x.cr);
-  const others = awaiting.filter((task) => !dangerRequest(task));
+  // One with a question or a plan besides keeps its place among the others.
+  const others = awaiting.filter((task) => !dangerRequest(task) || task.awaitingYou.some((r) => r !== 'review'));
   return (
     <section className="kpi" aria-label={t.stripLabel}>
       {held.length > 0 && <DangerCell held={held} onOpenDanger={onOpenDanger} />}

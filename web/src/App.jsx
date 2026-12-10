@@ -1221,6 +1221,7 @@ export default function App() {
           onOpenCr={(issue, reviewId) => { setCrView({ issue, reviewId }); side.expand(); }}
           onToggleActiveCr={(issue, reviewId, active) =>
             api.setActiveCr(activeProject, issue, reviewId, active).catch(say)}
+          onIgnoreCr={(issue, reviewId) => api.dismissChangeRequest(activeProject, issue, reviewId).catch(say)}
           onDraftCr={(issue, reviewId) => {
             setCrView({ issue, reviewId });
             side.expand();

@@ -1,5 +1,6 @@
 import express from 'express';
 import { heldForRisk } from './riskscreen.js';
+import { canAutoStart } from './mode.js';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -472,13 +473,17 @@ function hasStackOf(t) {
 const waitingOnYou = (t) => ['waiting_approval', 'ready'].includes(t.state) && (t.changeRequests ?? [])
   .some((c) => (c.needsPerson || c.outsider || heldForRisk(c)) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== t.activeChangeRequest);
 
+// The one picked and not started that nothing will start by itself: «Fix» is yours.
+const waitsForStart = (t) => (t.changeRequests ?? []).some((c) => c.status === 'pending' && c.reviewId === t.activeChangeRequest)
+  && (!canAutoStart(t) || !settings.autoStartFor(t.project) || process.env.HFSMON_NO_AUTOSTART === '1');
+
 function awaitingYou(t) {
   const reasons = [];
   if (chatsOf(t).some((c) => c.pending && !c.closedAt)) reasons.push('pregunta');
   if (t.pending) reasons.push(t.pending.kind === 'plan' ? 'plan' : 'pregunta');
   if (t.state === 'plan_ready') reasons.push('plan');
   if (t.mode === 'unconfirmed') reasons.push('modo');
-  if ((t.changeRequests ?? []).some((c) => c.status === 'open' && !(c.draftReplies ?? []).length && c.reviewId === t.activeChangeRequest)) reasons.push('review');
+  if (waitsForStart(t)) reasons.push('review');
   // Comments or an outsider's review that wait for a yes or a no.
   else if (waitingOnYou(t)) reasons.push('review');
   // A chat that concluded the issue needs no change is a suggestion, not a
