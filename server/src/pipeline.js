@@ -3218,14 +3218,13 @@ async function screenWithPending(task, request) {
   if (!same.length || own.level === 'harmful') return own;
   const text = (cr) => [cr.body, ...(cr.comments ?? []).map((c) => c.body)].filter(Boolean).join('\n\n');
   const joint = await screen(task, { body: [...same, request].map(text).join('\n\n') });
-  if (!worseRisk(joint, own)) return own;
-  if (!wasNotRead({ risk: joint })) {
-    for (const o of same.filter((x) => pending(x) && worseRisk(joint, x.risk))) {
-      o.risk = joint;
-      o.quiet = false;
-      if (task.activeChangeRequest === o.reviewId) task.activeChangeRequest = null;
-      store.addLog(task, 'cr', `⚠ read together with a newer one, the request by ${o.author} is ${joint.level}`);
-    }
+  // A whole too long or unread says nothing about this one: its own reading stands.
+  if (joint.reasons.includes('unread') || !worseRisk(joint, own)) return own;
+  for (const o of same.filter((x) => pending(x) && worseRisk(joint, x.risk))) {
+    o.risk = joint;
+    o.quiet = false;
+    if (task.activeChangeRequest === o.reviewId) task.activeChangeRequest = null;
+    store.addLog(task, 'cr', `⚠ read together with a newer one, the request by ${o.author} is ${joint.level}`);
   }
   return joint;
 }
@@ -3244,6 +3243,8 @@ function retireStale(task, items) {
     if (!changed) continue;
     cr.status = 'superseded';
     again.push(...kept);
+    // Unseen again until a request holds them: a failed lookup must not lose them.
+    for (const c of kept) delete task.seenComments?.[`${c.kind}:${c.id}`];
     store.addLog(task, 'cr', `request by ${cr.author} withdrawn: its comments were edited or deleted`);
     store.touch(task);
   }
