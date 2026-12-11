@@ -121,6 +121,8 @@ export const AUTOMATIC_NAMES = [
   // is what this list is for: a name here is a name no caller has to pass, so
   // `sentinelNames` leaves it alone and `EXTRA_SENTINELS` decides its value.
   'projectContext',
+  // Same: composed in `renderPrompt` from the checkout's PR templates and guides.
+  'prFormatSection',
 ];
 
 /**
@@ -144,7 +146,7 @@ export const TASK_VAR_NAMES = ['issueNumber', 'issueTitle', 'issueLabels', 'bran
  * With the sentinel in from the start, the diff read exactly "identical except
  * `<<projectContext>>` inserted".
  */
-export const EXTRA_SENTINELS = ['projectContext'];
+export const EXTRA_SENTINELS = ['projectContext', 'prFormatSection'];
 
 /**
  * Names `dump --real` lets through with their live value instead of a
