@@ -75,3 +75,6 @@
 .modal [data-primary]:focus,
 .modal:not(.dlg-passive):focus [data-primary]:enabled,
 .modal:not(.dlg-passive):has(input:focus) [data-primary]:enabled { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Running text in dialogs is justified, like the chat's. */
+.modal-body :is(p, li), .dlg-c-note { text-align: justify; hyphens: auto; }

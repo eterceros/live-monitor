@@ -3,25 +3,38 @@
 .cb-msg { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .cb-msg--user { align-items: flex-end; }
 
-.cb-who { display: inline-flex; align-items: center; gap: 6px; min-height: 22px; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
-.cb-time { margin-left: 6px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.cb-who { display: inline-flex; align-items: center; gap: 8px; min-height: 24px; font-size: var(--fs-xs); font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.cb-who-av { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: currentColor; }
+.cb-who-av svg { width: 14px; height: 14px; color: var(--col); }
+.cb-who--you { color: var(--who-you); }
+.cb-who--claude { color: var(--who-claude); }
+.cb-who--board { color: var(--who-board); }
+.cb-time { margin-left: 0; text-transform: none; letter-spacing: 0; font-size: var(--fs-2xs); font-weight: 400; font-variant-numeric: tabular-nums; color: color-mix(in srgb, currentColor 65%, var(--muted)); }
 
 /* You and Claude must be told apart at a glance (design canvas, direction A).
    You: a bubble on the right, a soft accent tint and an accent bar on its
    right edge — the one place a message carries cyan, on purpose. */
 .cb-user {
-  max-width: 88%; box-sizing: border-box; padding: 9px 12px;
-  border-radius: 12px 3px 3px 12px;
-  background: color-mix(in srgb, var(--accent) 10%, var(--col));
-  box-shadow: inset -3px 0 0 var(--accent);
+  max-width: 86%; box-sizing: border-box; padding: 10px 14px;
+  border-radius: 16px 4px 16px 16px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--col));
+  border: 2px solid var(--accent);
   color: var(--text);
-  font-size: var(--fs-md); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--font-mono); font-size: var(--fs-md); font-weight: 600; line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: anywhere; text-align: justify; hyphens: auto;
 }
 /* Claude: no bubble, a thin grey bar on the left. */
 .cb-claude {
-  padding-left: 12px; box-shadow: inset 2px 0 0 var(--line-strong);
-  font-size: var(--fs-md); line-height: 1.55; color: var(--text); overflow-wrap: anywhere;
+  align-self: stretch; box-sizing: border-box; padding: 12px 15px;
+  border-radius: 4px 16px 16px 16px;
+  background: color-mix(in srgb, var(--who-claude) 12%, var(--col));
+  border: 1.5px solid color-mix(in srgb, var(--who-claude) 55%, transparent);
+  border-left: 6px solid var(--who-claude);
+  font-family: var(--font-reading); font-size: 16px; line-height: 1.6; color: var(--text);
+  overflow-wrap: anywhere; text-align: justify; hyphens: auto;
 }
+.cb-claude .md :is(code, pre, kbd) { font-family: var(--font-mono); }
+.cb-claude .md table { font-family: var(--font-sans); font-size: var(--fs-sm); }
 
 /* «Responder»: shown on hover (and keyboard focus) of a message; always on a touch screen. */
 .cb-msg { border-radius: 8px; }
@@ -51,15 +64,19 @@
 /* The board's questions and plans. */
 .cb-board {
   display: flex; flex-direction: column; gap: 6px; min-width: 0;
-  padding: 10px 12px; border-radius: var(--r-md);
-  background: var(--card); box-shadow: var(--edge-hi); font-size: var(--fs-sm);
+  padding: 10px 12px; border-radius: 4px var(--r-md) var(--r-md) var(--r-md);
+  background: var(--card); border: 1.5px solid var(--line-strong); box-shadow: var(--edge-hi); font-size: var(--fs-sm);
 }
 .cb-board--wait {
-  padding-left: 13px;
-  background: color-mix(in srgb, var(--amber) 8%, var(--card));
-  box-shadow: var(--edge-hi), inset 3px 0 0 var(--amber);
+  border: 2px solid var(--amber);
+  background: color-mix(in srgb, var(--amber) 10%, var(--card));
 }
-.cb-board--fail { box-shadow: var(--edge-hi), inset 3px 0 0 var(--red); }
+.cb-board-text { line-height: 1.5; color: var(--text); text-align: justify; hyphens: auto; }
+.cb-board-text .cb-head { text-align: left; }
+.cb-board-text p, .cb-board-text ul { margin: 0; }
+.cb-board-text ul { padding-left: 18px; }
+.cb-board-text .muted { color: var(--muted); }
+.cb-board--fail { border: 2px solid var(--red); }
 .cb-board--fail .cb-status { color: var(--red); }
 
 .cb-head { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-2); }
@@ -108,6 +125,7 @@
 
 @media (max-width: 780px) {
   .cb-user { max-width: 92%; }
+  .cb-claude { font-size: 15px; padding: 10px 12px; }
 }
 
 /* A turn waiting for its runner to be allowed. */

@@ -29,8 +29,17 @@ const PLAN_STATES = ['pending', 'approved', 'revise', 'expired', 'stopped'];
 const join = (v) => (Array.isArray(v) ? v.join(', ') : v);
 
 /** The «who · time» line over a bubble. */
-function Who({ name, ts, children = null }) {
-  return <span className="cb-who">{name}<Stamp ts={ts} className="cb-time" />{children}</span>;
+/** Claude's official mark (Simple Icons, `claude`), filled with the current colour; the icon set has none. */
+const CLAUDE_MARK = 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z';
+function ClaudeMark() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d={CLAUDE_MARK} /></svg>
+  );
+}
+
+const WHO_ICON = { you: 'user', claude: 'brain', board: 'grid' };
+function Who({ name, ts, from, children = null }) {
+  return <span className={`cb-who cb-who--${from}`}><span className="cb-who-av" aria-hidden="true">{from === 'claude' ? <ClaudeMark /> : <Icon name={WHO_ICON[from]} />}</span>{name}<Stamp ts={ts} className="cb-time" />{children}</span>;
 }
 
 /** Your text, with the quote «Responder» put at its head shown as a quote. */
@@ -66,8 +75,8 @@ export function TaskPlanBubble({ message: m, task, onReview }) {
   const statusText = stale ? t.chat.bubbles.stale : t.chat.bubbles.pStatus[m.status] ?? m.status;
   const tone = live ? 'wait' : m.status === 'failed' ? 'fail' : 'rest';
   return (
-    <div className="cb-msg">
-      <Who name={t.chat.bubbles.board} ts={m.ts} />
+    <div className="cb-msg cb-msg--board">
+      <Who name={t.chat.bubbles.board} from="board" ts={m.ts} />
       <BoardCard tone={tone} className={`task-plan is-${m.status}`}>
         <div className="cb-head">
           <Icon name="clipboard" />
@@ -153,8 +162,8 @@ export function PendingBubble({ message: m, pending, onOpen }) {
   }
 
   return (
-    <div className="cb-msg">
-      <Who name={m.source === 'board' ? t.chat.bubbles.board : 'Claude'} ts={m.ts} />{/* i18n-ok: a product name */}
+    <div className={`cb-msg cb-msg--${m.source === 'board' ? 'board' : 'claude'}`}>
+      <Who name={m.source === 'board' ? t.chat.bubbles.board : 'Claude'} from={m.source === 'board' ? 'board' : 'claude'} ts={m.ts} />{/* i18n-ok: a product name */}
       <BoardCard tone={live ? 'wait' : 'rest'} className={`bubble-${m.role}`}>
         <div className="cb-head">
           <Icon name={isQ ? 'help-circle' : 'clipboard'} />
@@ -195,10 +204,10 @@ export function AutoAppliedBubble({ m, onDecide = null }) {
   const repoUrl = typeof prUrl === 'string' ? prUrl.replace(/\/pull\/\d+.*$/, '') : null;
   const moreFiles = (evidence?.filesTotal ?? 0) - (evidence?.files?.length ?? 0);
   return (
-    <div className="cb-msg">
-      <Who name={t.chat.asker.board} ts={m.ts} />
-      <div className="cb-claude bubble-md">
-        <p>{fill(ok ? bt.prAutoOk : bt.prAutoFailed, { author, n: pr })}</p>
+    <div className="cb-msg cb-msg--board">
+      <Who name={t.chat.bubbles.board} from="board" ts={m.ts} />
+      <BoardCard tone={!ok ? 'fail' : waiting > 0 && onDecide ? 'wait' : 'rest'} className="cb-board-text">
+        <div className="cb-head"><Icon name="pull-request" /><span className="cb-title">{fill(ok ? bt.prAutoOk : bt.prAutoFailed, { author, n: pr })}</span></div>
         {why && <p>{fill(bt.prAutoWhy, { why })}</p>}
         {detail && <details><summary>{bt.prAutoOutput}</summary><pre>{detail}</pre></details>}
         {ok && <ul>{done.map((summary, i) => <li key={i}>{summary}</li>)}</ul>}
@@ -227,8 +236,8 @@ export function AutoAppliedBubble({ m, onDecide = null }) {
         {evidence?.command && <p>{fill(bt.prAutoVerified, { command: evidence.command })}</p>}
         <p>{ok ? fill(bt.prAutoGithubOk, { branch: branch ?? '' }) : bt.prAutoGithubNone}</p>
         {waiting > 0 && <p>{plural(waiting, bt.prAutoWaiting)}</p>}
-        {waiting > 0 && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(reviewId)}>{bt.prRequestDecide}</button>}
-      </div>
+        {waiting > 0 && onDecide && <button type="button" className="btn btn-amber btn-sm" onClick={() => onDecide(reviewId)}>{bt.prRequestDecide}</button>}
+      </BoardCard>
     </div>
   );
 }
@@ -241,14 +250,14 @@ export function ReviewWaitingBubble({ m, task = null, onDecide = null }) {
   const asks = !cr || (cr.status === 'pending' && !cr.answeredAt && !cr.quiet && !cr.decidedAt && cr.reviewId !== task?.activeChangeRequest);
   const cut = isCutShort(cr);
   return (
-    <div className="cb-msg">
-      <Who name={t.chat.asker.board} ts={m.ts} />
-      <div className="cb-claude bubble-md">
-        <p>{fill(t.chat.bubbles.prRequest, { author: m.board.author, n: m.board.pr })}</p>
+    <div className="cb-msg cb-msg--board">
+      <Who name={asks && onDecide ? t.chat.asker.board : t.chat.bubbles.board} from="board" ts={m.ts} />
+      <BoardCard tone={asks && onDecide ? 'wait' : 'rest'} className="cb-board-text">
+        <div className="cb-head"><Icon name="pull-request" /><span className="cb-title">{fill(t.chat.bubbles.prRequest, { author: m.board.author, n: m.board.pr })}</span></div>
         {cr?.quiet && <p className="muted">{t.chat.bubbles.prRequestQuiet}</p>}
         {cut && <p className="muted">{t.chat.bubbles.prRequestCut}</p>}
-        {asks && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(m.board.reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
-      </div>
+        {asks && onDecide && <button type="button" className="btn btn-amber btn-sm" onClick={() => onDecide(m.board.reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
+      </BoardCard>
     </div>
   );
 }
@@ -264,8 +273,8 @@ export function MessageBubble({ m, onReply = null }) {
   // What a reply quotes: what is on screen, without the spoken summaries, and without the quote you put at its head.
   const quoted = voice ? voice.text : splitQuote(m.text).rest;
   return (
-    <div className={`cb-msg${mine ? ' cb-msg--user' : ''}`}>
-      <Who name={who} ts={m.ts}>
+    <div className={`cb-msg cb-msg--${mine ? 'user' : 'claude'}`}>
+      <Who name={who} from={mine ? 'you' : 'claude'} ts={m.ts}>
         {onReply && quoted?.trim() && (
           <button type="button" className="btn btn-xs cb-reply" title={t.chat.bubbles.replyTitle}
             onClick={() => onReply({ id: m.id, who, ts: m.ts, text: quoted })}><Icon name="reply" /> {t.chat.bubbles.reply}</button>
@@ -312,8 +321,8 @@ export function ThinkingBubble({ task, chat, pending, onAnswer }) {
   const say = (e) => notice(typeof e === 'string' ? e : e.message);
   const planning = Boolean(chat.plan && ['running', 'asking'].includes(chat.plan.status));
   return (
-    <div className="cb-msg">
-      <Who name={planning ? t.chat.bubbles.board : 'Claude'} />{/* i18n-ok: a product name */}
+    <div className={`cb-msg cb-msg--${planning ? 'board' : 'claude'}`}>
+      <Who name={planning ? t.chat.bubbles.board : 'Claude'} from={planning ? 'board' : 'claude'} />{/* i18n-ok: a product name */}
       <div className="cb-thinking" role="status">
         <LiveDot />
         <span className="cb-activity">{chat.activity ?? t.chat.bubbles.thinking}</span>
@@ -363,8 +372,8 @@ export function BlockedBubble({ blocked, messages, onAuthorise }) {
   };
 
   return (
-    <div className="cb-msg">
-      <Who name={t.chat.bubbles.board} ts={blocked.at} />
+    <div className="cb-msg cb-msg--board">
+      <Who name={t.chat.bubbles.board} from="board" ts={blocked.at} />
       <BoardCard tone="wait" className="cb-blocked">
         <div className="cb-head" role="status">
           <Icon name="key" />
