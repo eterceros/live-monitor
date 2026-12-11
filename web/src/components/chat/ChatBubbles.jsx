@@ -189,12 +189,13 @@ export function PendingBubble({ message: m, pending, onOpen }) {
 /** The board saying what it applied without asking, and what still waits. */
 export function AutoAppliedBubble({ m, onDecide = null }) {
   const t = useStrings();
-  const { author, pr, ok, done = [], waiting = 0, reviewId } = m.board;
+  const { author, pr, ok, why, done = [], waiting = 0, reviewId } = m.board;
   return (
     <div className="cb-msg">
       <Who name={t.chat.asker.board} ts={m.ts} />
       <div className="cb-claude bubble-md">
         <p>{fill(ok ? t.chat.bubbles.prAutoOk : t.chat.bubbles.prAutoFailed, { author, n: pr })}</p>
+        {why && <p>{fill(t.chat.bubbles.prAutoWhy, { why })}</p>}
         {ok && <ul>{done.map((summary, i) => <li key={i}>{summary}</li>)}</ul>}
         {waiting > 0 && <p>{plural(waiting, t.chat.bubbles.prAutoWaiting)}</p>}
         {waiting > 0 && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}

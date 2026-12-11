@@ -149,6 +149,7 @@ export default {
     prRequestDecide: 'Punkt für Punkt entscheiden',
     prAutoOk: 'Die klaren Kommentare von {author} zu PR #{n} wurden ohne Nachfrage angewendet: verifiziert und in den Branch gepusht.',
     prAutoFailed: 'Die klaren Kommentare von {author} zu PR #{n} konnten nicht ohne Nachfrage angewendet werden. Nichts wurde gepusht; etwaige Commits bleiben im Worktree.',
+    prAutoWhy: 'Grund: {why}',
     prAutoWaiting: { one: '{n} Punkt wartet auf deine Entscheidung.', other: '{n} Punkte warten auf deine Entscheidung.' },
     delivery: {
       pending: 'erreicht ihn im nächsten Schritt',

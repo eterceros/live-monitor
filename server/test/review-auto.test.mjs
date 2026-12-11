@@ -144,6 +144,8 @@ test('a run that fails or may not start leaves everything to the person', async 
     assert.equal(task.activeChangeRequest, null);
     assert.equal(decide.askedPoints(cr).length, 1);
     assert.equal(said(task)[0].board.ok, false);
+    assert.equal(said(task)[0].board.why, how === 'blocked' ? blocked : how);
+    assert.ok(said(task)[0].text.includes(`Reason: ${said(task)[0].board.why}`));
     pipeline.pipelineHooks.review(task);
     assert.equal(fixesOf(task).length, 1, 'not tried twice');
   }

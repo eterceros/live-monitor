@@ -4538,7 +4538,7 @@ export const fixHooks = { runClaude: (options) => runClaude(options) };
 /** The fix phase, for tests that drive it directly. */
 export const fixPhaseOf = (task, issue, extraContext, options) => fixPhase(task, issue, extraContext, options);
 
-async function fixPhase(task, issue, extraContext = '', { continuing = false } = {}) {
+async function fixPhase(task, issue, extraContext = '', { continuing = false, failedCheck = null } = {}) {
   const cfg = cfgOf(task);
   // The baseline for "did this session do anything": a branch that already
   // carries commits would otherwise report success for a session that changed
@@ -4767,6 +4767,12 @@ async function fixPhase(task, issue, extraContext = '', { continuing = false } =
     store.addLog(task, 'fix', `the session reviewed the branch and added nothing: the fix is taken as complete at ${headAfter.slice(0, 8)}`);
     store.touch(task);
     return;
+  }
+  if (!committed && failedCheck) {
+    // A repair round: the branch may well have commits, so what is wrong is the
+    // check that still fails. The first line stands alone (the chat shows it).
+    const how = result.ok ? 'it ended without a new commit' : `the session ended with an error (${result.error ?? 'unknown'})`;
+    throw new Error(`Verification failed (\`${failedCheck.command.replace(/\s+/g, ' ')}\`) and the retry changed nothing: ${how}.\nLast output:\n${lastLines(failedCheck.tail, 8).slice(-600)}`);
   }
   if (!committed) {
     // Say what actually happened: the session ended and the branch has no
@@ -5407,7 +5413,7 @@ const dependencyError = (reason) =>
  * right: "there is nothing to run on this commit" is the same thing, to every
  * later gate, as "it passed".
  */
-async function testPhase(task, { machine = machineOf(task), full = false } = {}) {
+async function testPhase(task, { machine = machineOf(task), full = false, readIssue = getIssue } = {}) {
   const cfg = cfgOf(task);
   if (!cfg.e2e) {
     store.addLog(task, 'e2e', 'this project defines no config.e2e: there is no suite to run, the phase is skipped');
@@ -5488,7 +5494,7 @@ async function testPhase(task, { machine = machineOf(task), full = false } = {})
               signal: runSignal(task),
               onLine: (l) => store.addLog(task, 'e2e', l),
             });
-            if (!prep.ok) return { ok: false, tail: prep.stderr.slice(-4000) };
+            if (!prep.ok) return { ok: false, tail: prep.stderr.slice(-4000), command: run.prepareCommand };
           }
           // The suite's own `workers: 1` is deliberate — one shared HFS serves the
           // whole run, and more browsers against one database means flaky tests,
@@ -5505,7 +5511,7 @@ async function testPhase(task, { machine = machineOf(task), full = false } = {})
           });
           // One line per run with its verdict and time: what a scope costs, and which one stopped the phase.
           store.addLog(task, 'e2e', `[${run.name}] ${r.ok ? 'passed' : 'FAILED'} in ${Math.round((Date.now() - startedRun) / 1000)} s (attempt ${attempt})`);
-          if (!r.ok) return { ok: false, tail: `${full ? '' : `[${run.name}]\n`}${(r.stdout + '\n' + r.stderr).slice(-6000)}` };
+          if (!r.ok) return { ok: false, tail: `${full ? '' : `[${run.name}]\n`}${(r.stdout + '\n' + r.stderr).slice(-6000)}`, command: testCommand };
         }
         return { ok: true, tail: '' };
       } finally {
@@ -5550,7 +5556,7 @@ async function testPhase(task, { machine = machineOf(task), full = false } = {})
     task.fixIterations = attempt;
     store.addLog(task, 'e2e', `tests failed; handing the failure back to the fix session (iteration ${attempt} of ${cfg.limits.maxFixIterations})`);
     store.setState(task, 'fixing');
-    const issue = await listened(await getIssue(task.issue, task.project), task);
+    const issue = await listened(await readIssue(task.issue, task.project), task);
     // What the earlier rounds already tried, so this one does not repeat the
     // same repair and is told to change strategy instead.
     task.fixAttempts = [...(task.fixAttempts ?? []), { round: attempt, tail: lastLines(testResult.tail, 12), at: new Date().toISOString() }];
@@ -5559,7 +5565,7 @@ async function testPhase(task, { machine = machineOf(task), full = false } = {})
     // the session would fix the test having forgotten what it was asked for.
     const failure = fixFailureBrief(cfg, testResult.tail, task.fixAttempts);
     const cr = activeChangeRequest(task);
-    await fixPhase(task, issue, cr ? `${changeRequestSection(cr)}\n${failure}` : failure);
+    await fixPhase(task, issue, cr ? `${changeRequestSection(cr)}\n${failure}` : failure, { failedCheck: testResult });
     store.setState(task, 'testing');
   }
 }

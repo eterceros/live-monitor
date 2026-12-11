@@ -149,6 +149,7 @@ export default {
     prRequestDecide: 'Décider point par point',
     prAutoOk: 'J’ai appliqué sans demander les commentaires clairs de {author} sur la PR #{n} : vérifiés et poussés sur la branche.',
     prAutoFailed: 'Je n’ai pas pu appliquer sans demander les commentaires clairs de {author} sur la PR #{n}. Rien n’a été poussé ; les commits éventuels restent dans le worktree.',
+    prAutoWhy: 'Raison : {why}',
     prAutoWaiting: { one: '{n} point attend votre décision.', other: '{n} points attendent votre décision.' },
     delivery: {
       pending: 'il le recevra à sa prochaine étape',

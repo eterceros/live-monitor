@@ -219,6 +219,7 @@ async function diffOf(task) {
 function reportAuto(task, cr, ok) {
   const done = (cr.proposal?.points ?? []).filter((p) => cr.auto.ids.includes(p.id)).map((p) => p.summary);
   const waiting = askedPoints(cr).length;
+  const why = ok ? null : String(cr.auto.why).split('\n')[0].slice(0, 200);
   const chat = (task.chats ?? [])[0];
   if (chat) {
     store.pushChat(task, chat, {
@@ -226,8 +227,8 @@ function reportAuto(task, cr, ok) {
       ts: new Date().toISOString(),
       text: ok
         ? `Applied without asking, verified and pushed to PR #${task.prNumber}: ${done.join('; ')}. Waiting for you: ${waiting} point(s).`
-        : `Could not apply ${done.length} clear point(s) on PR #${task.prNumber} without asking; nothing was pushed. Waiting for you: ${waiting} point(s).`,
-      board: { kind: 'prAutoApplied', reviewId: cr.reviewId, author: cr.author, pr: task.prNumber, ok, done, waiting },
+        : `Could not apply ${done.length} clear point(s) on PR #${task.prNumber} without asking; nothing was pushed. Reason: ${why.replace(/\.$/, '')}. Waiting for you: ${waiting} point(s).`,
+      board: { kind: 'prAutoApplied', reviewId: cr.reviewId, author: cr.author, pr: task.prNumber, ok, why, done, waiting },
     });
   }
 }
