@@ -15,7 +15,7 @@ import { formatDateTime } from '../i18n/format.js';
  * agent writes them, but nothing reaches the reviewer until you have seen the
  * words that will carry your name.
  */
-export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, onStart, onIgnore, onWaiting, onDraft, onDiscard, onPublish, pending = false }) {
+export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, onStart, onIgnore, onWaiting, onDraft, onDiscard, onPublish, onDraftAnswer, onPublishAnswer, pending = false }) {
   const t = useStrings();
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) return null;
@@ -23,13 +23,15 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
   const fecha = cr.submittedAt ? formatDateTime(cr.submittedAt) : '';
   const drafts = cr.draftReplies ?? [];
   const drafting = cr.status === 'drafting';
+  const canAnswer = cr.source === 'comments' && cr.status === 'pending' && (!cr.risk || cr.risk.level === 'safe')
+    && (cr.verdict?.points ?? []).some((p) => p.open && p.kind === 'question');
   const danger = isDanger(task, cr);
   const doubtful = cr.risk?.level === 'suspect' && cr.status === 'pending';
 
   return (
     <section className="subpanel">
       <header>
-        <h3><Icon name="note"/> {fill(t.card.crPanel.title, { author: cr.author })}</h3>
+        <h3 title={fill(t.card.crPanel.title, { author: cr.author })}><Icon name="note"/> {fill(t.card.crPanel.title, { author: cr.author })}</h3>
         <div className="sp-actions">
           <a className="btn btn-sm" href={cr.url} target="_blank" rel="noreferrer"><Icon name="external"/> {t.card.crPanel.viewOnGithub}</a>
           <button type="button" className="btn btn-close" onClick={onClose} aria-label={t.common.close} title={t.common.close}><Icon name="x"/></button>
@@ -61,7 +63,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
             </ul>
           </>
         )}
-        {!danger && (cr.source === 'comments' || cr.outsider || doubtful) && cr.status === 'pending' && (
+        {!danger && (cr.source === 'comments' || cr.outsider || doubtful || task.activeChangeRequest === cr.reviewId) && cr.status === 'pending' && (
           <div className="cr-draft-actions">
             {task.activeChangeRequest === cr.reviewId ? (
               <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>
@@ -76,6 +78,30 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
             <button type="button" className="btn btn-md" title={t.card.cr.ignoreTitle} onClick={() => onIgnore(cr.reviewId)}>{t.card.cr.ignore}</button>
           </div>
         )}
+        {canAnswer && (
+          <div className="cr-drafts">
+            {cr.answerDraft && (
+              <div className="cr-draft">
+                <span className="cr-comment-where">{t.card.crPanel.answerDraft}</span>
+                <Markdown text={cr.answerDraft} />
+              </div>
+            )}
+            <div className="cr-draft-actions">
+              {cr.answerDraft && (
+                <button type="button" className="btn btn-primary btn-md" disabled={cr.answerDrafting} onClick={() => onPublishAnswer(cr.reviewId)}>
+                  <Icon name="check-circle"/> {t.card.crPanel.answerPublish}
+                </button>
+              )}
+              <button type="button" className="btn btn-md" disabled={cr.answerDrafting} onClick={() => onDraftAnswer(cr.reviewId)}>
+                {cr.answerDrafting ? <><span className="spinner" /> {t.card.cr.drafting}</>
+                  : <><Icon name="pencil"/> {cr.answerDraft ? t.card.crPanel.redraft : t.card.crPanel.answerWrite}</>}
+              </button>
+              {cr.answerDraft && (
+                <button type="button" className="btn btn-danger btn-sm" onClick={() => onDiscard(cr.reviewId)}>{t.card.crPanel.discard}</button>
+              )}
+            </div>
+          </div>
+        )}
         {(drafts.length > 0 || cr.draftSummary || drafting) && (
           <div className="cr-drafts">
             <h4>
@@ -83,6 +109,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
               {drafting && <span className="spinner" />}
             </h4>
             <p className="muted">{t.card.crPanel.draftsNote}</p>
+            {cr.status === 'needs_attention' && <p className="muted">{t.card.cr.notPushed}</p>}
 
             {drafts.map((d) => (
               <div className="cr-draft" key={d.threadId}>

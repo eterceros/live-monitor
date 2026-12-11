@@ -145,6 +145,7 @@ export default {
     text: 'La branche et les sessions de Claude sont conservées ; y retourner le recrée.',
   },
   publishCr: {
+    answerText: 'Elle sera publiée en commentaire de la PR, en votre nom, pour répondre à @{author}.',
     title: 'Publier dans la PR #{n}',
     titleNoPr: 'Publier dans la PR',
     text: 'Ce qui est encore en attente sera poussé, {replies} seront publiées, les fils seront marqués comme résolus et une relecture sera redemandée à @{author}. C’est visible pour toute l’équipe.',

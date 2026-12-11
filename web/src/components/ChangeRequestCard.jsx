@@ -1,6 +1,5 @@
 import React from 'react';
 import Icon from './Icon.jsx';
-import { api } from '../api.js';
 import { DangerBadge } from './RiskAlert.jsx';
 import { isDanger } from '../awaiting.js';
 import StateButton from './ui/StateButton.jsx';
@@ -27,7 +26,7 @@ const BUSY = ['triaging', 'fixing', 'testing', 'drafting'];
  * review text itself opens in the side panel, because no real review fits
  * legibly in a 304px card.
  */
-export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, onDraft, onStart }) {
+export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, onDraft, onStart, onIgnore }) {
   const t = useStrings();
   const active = task.activeChangeRequest === cr.reviewId;
   const info = { label: t.card.cr.status[cr.status] ?? cr.status, tone: TONE[cr.status] ?? 'idle' };
@@ -50,7 +49,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         <div className="tcc-cr-actions">
           <span className="tcc-cr-active"><Icon name="circle-minus" /> {t.card.risk.noStart}</span>
           <button type="button" className="btn btn-ghost btn-sm" title={t.card.cr.ignoreTitle}
-            onClick={() => api.dismissChangeRequest(task.project, task.issue, cr.reviewId).catch(() => {})}>
+            onClick={() => onIgnore(cr.reviewId)}>
             {t.card.cr.ignore}
           </button>
           <button type="button" className="btn btn-danger btn-sm" onClick={() => onOpen(cr.reviewId)}>
@@ -108,7 +107,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
             a hand. Without this the card would sit pending for ever. */}
         {(cr.source === 'comments' || cr.outsider || doubtful) && ['pending', 'needs_attention', 'fixed'].includes(cr.status) && (
           <button type="button" className="btn btn-ghost btn-sm" title={t.card.cr.ignoreTitle}
-            onClick={() => api.dismissChangeRequest(task.project, task.issue, cr.reviewId).catch(() => {})}>
+            onClick={() => onIgnore(cr.reviewId)}>
             {t.card.cr.ignore}
           </button>
         )}

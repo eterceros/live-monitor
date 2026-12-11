@@ -39,10 +39,11 @@ import {
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
   CLOSE_COMMENT_MAX,
 } from './github.js';
-import { commentRequest, hasBoardMark, markSeen, unseen } from './prfeedback.js';
+import { itemsNow, commentRequest, hasBoardMark, markSeen, unseen } from './prfeedback.js';
 import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.js';
 import { randomBytes } from 'node:crypto';
-import { heldForRisk, screenText, wasNotRead } from './riskscreen.js';
+import { READ_ONLY, answerHooks, answerPrompt, openQuestions, parseAnswer } from './answerdraft.js';
+import { heldForRisk, screenText, wasNotRead, worseRisk } from './riskscreen.js';
 import { publishProblems, assertPublishable } from './language.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
@@ -3206,6 +3207,52 @@ const screen = async (task, cr) => {
   }
 };
 
+/**
+ * The request read on its own and, together, with what the same author already
+ * has waiting: an instruction split in two looks harmless one half at a time.
+ */
+async function screenWithPending(task, request) {
+  const own = await screen(task, request);
+  const authors = (cr) => String(cr.author).split(', ');
+  const pending = (o) => o.status === 'pending' && !o.riskAccepted;
+  const same = (task.changeRequests ?? []).filter((o) => o.reviewId !== request.reviewId && !o.riskAccepted
+    && o.status !== 'superseded' && authors(o).some((a) => authors(request).includes(a)));
+  if (!same.length || own.level === 'harmful') return own;
+  const text = (cr) => [cr.body, ...(cr.comments ?? []).map((c) => c.body)].filter(Boolean).join('\n\n');
+  const joint = await screen(task, { body: [...same, request].map(text).join('\n\n') });
+  // A whole too long or unread says nothing about this one: its own reading stands.
+  if (joint.reasons.includes('unread') || !worseRisk(joint, own)) return own;
+  for (const o of same.filter((x) => pending(x) && worseRisk(joint, x.risk))) {
+    o.risk = joint;
+    o.quiet = false;
+    if (task.activeChangeRequest === o.reviewId) task.activeChangeRequest = null;
+    store.addLog(task, 'cr', `⚠ read together with a newer one, the request by ${o.author} is ${joint.level}`);
+  }
+  return joint;
+}
+
+/**
+ * A comment request whose comments were edited or deleted stops waiting; the
+ * ones left untouched are asked about again with what is new. A harmful one
+ * stays for you to see. Returns those left untouched.
+ */
+function retireStale(task, items) {
+  const again = [];
+  for (const cr of task.changeRequests ?? []) {
+    if (cr.source !== 'comments' || cr.status !== 'pending' || cr.riskAccepted || cr.pinned
+      || cr.risk?.level === 'harmful' || cr.reviewId === task.activeChangeRequest) continue;
+    const { kept, changed } = itemsNow(cr, items);
+    if (!changed) continue;
+    cr.status = 'superseded';
+    again.push(...kept);
+    // Unseen again until a request holds them: a failed lookup must not lose them.
+    for (const c of kept) delete task.seenComments?.[`${c.kind}:${c.id}`];
+    store.addLog(task, 'cr', `request by ${cr.author} withdrawn: its comments were edited or deleted`);
+    store.touch(task);
+  }
+  return again;
+}
+
 /** Keeps what the model read on the request. */
 function applyVerdict(cr, verdict) {
   cr.verdict = verdict ? { points: verdict.points, open: verdict.open, thanksOnly: verdict.thanksOnly } : null;
@@ -3236,14 +3283,21 @@ async function readNewComments(task, headRefOid) {
     store.touch(task);
     return 0;
   }
-  const fresh = unseen(items, task.seenComments, task.commentsBaseline);
+  const written = unseen(items, task.seenComments, task.commentsBaseline);
   const asks = (c) => (c.needsPerson || c.outsider) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest;
-  const waiting = (task.changeRequests ?? []).filter(asks);
-  if (!fresh.length && !waiting.length) return 0;
+  const pendingItems = (task.changeRequests ?? []).some((c) => c.status === 'pending' && c.items?.length);
+  if (!written.length && !pendingItems && !(task.changeRequests ?? []).some(asks)) return 0;
   // Your own account. Unknown when the lookup fails. What the board itself
   // posts answers other requests, so it is never taken as your reply.
-  const me = String(await (feedbackHooks.login ? feedbackHooks.login() : listenedDeps(task, 'cr').login()).catch(() => null) ?? '').toLowerCase();
+  // The last answer stands in for a lookup that fails, or your own reply would be asked about.
+  const looked = await (feedbackHooks.login ? feedbackHooks.login() : listenedDeps(task, 'cr').login()).catch(() => null);
+  if (looked) task.boardLogin = String(looked).toLowerCase();
+  const me = task.boardLogin ?? '';
   const mine = (c) => Boolean(me) && String(c.author).toLowerCase() === me;
+  const again = retireStale(task, items);
+  const fresh = [...written, ...again.filter((c) => !written.some((w) => w.id === c.id && w.kind === c.kind))]
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  const waiting = (task.changeRequests ?? []).filter(asks);
   const replies = items.filter((c) => mine(c) && !c.bot && !hasBoardMark(c.body));
   await settleAnswered(task, waiting, replies, me);
   if (!fresh.length) return 0;
@@ -3272,8 +3326,9 @@ async function readNewComments(task, headRefOid) {
   const request = commentRequest(asked, Date.now());
   // The last thing written in it, edits included: a reply has to be newer.
   request.askedAfter = asked.map((c) => String(c.updatedAt ?? c.createdAt)).sort().at(-1);
-  request.risk = await screen(task, request);
+  request.risk = await screenWithPending(task, request);
   seen();
+  if (!me) request.loginUnknown = true;
   registerChangeRequest(task, request, headRefOid);
   const added = (task.changeRequests ?? []).filter((c) => c.reviewId === request.reviewId && asks(c));
   await settleAnswered(task, added, replies, me);
@@ -3308,14 +3363,15 @@ async function settleAnswered(task, waiting, replies, me) {
     const reply = after.at(-1);
     // Recorded before replies were recognised: your answer to somebody became
     // a request of its own.
-    const echo = !cr.askedAfter && own(cr) && (task.changeRequests ?? [])
+    const echo = (!cr.askedAfter || cr.loginUnknown) && own(cr) && (task.changeRequests ?? [])
       .some((o) => o.needsPerson && o.status === 'pending' && !own(o) && String(o.submittedAt) < String(cr.submittedAt));
     if (!reply && !echo) continue;
     if (reply) {
       // The same replies are read once. With points left open, it keeps waiting.
       const seen = after.map((c) => `${c.id}@${c.updatedAt ?? c.createdAt}`).join(' ');
       if (cr.judged === seen) continue;
-      const verdict = await judge(task, cr.body, after.map((c) => c.body));
+      // What the board posted for you answers too, though its mark hides it above.
+      const verdict = await judge(task, cr.body, [cr.answerPosted, ...after.map((c) => c.body)].filter(Boolean));
       // What you decided while the model was reading stands.
       if (cr.pinned || cr.status !== 'pending' || cr.reviewId === task.activeChangeRequest) continue;
       cr.judged = seen;
@@ -10058,6 +10114,90 @@ export async function draftReviewReplies(issue, reviewId) {
   }
 }
 
+const answerable = (task, reviewId) => {
+  const cr = (task?.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  if (!cr) throw new Error('Unknown change request');
+  if (cr.source !== 'comments' || cr.status !== 'pending' || heldForRisk(cr) || !openQuestions(cr).length) {
+    throw new Error('Only a pending, safe request with an open question can be answered');
+  }
+  return cr;
+};
+
+/** Writes a reply to the questions of a comment request, for you to publish. */
+export async function draftAnswer(issue, reviewId) {
+  assertNoUpgradeRunning();
+  assertNoQuotaHold();
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  assertNotMoving(task);
+  const cr = answerable(task, reviewId);
+  if (crDrafting.has(reviewId)) throw new Error('The reply is already being drafted');
+  if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
+    throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
+  }
+  crDrafting.add(reviewId);
+  cr.answerDrafting = true;
+  store.touch(task);
+  try {
+    let extra = '';
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const result = await (answerHooks.query ?? runClaude)({
+        machine: machineOf(task),
+        cwd: task.worktreePath,
+        ...tunedSession(task, 'reply', { stage: 'cr' }),
+        ...READ_ONLY,
+        maxTurns: 20,
+        onEvent: claudeLogger(task, 'cr'),
+        hooks: mergeHooks(ghGateHooks(task, 'cr'), noGitHubWriteHooks(task, 'cr')),
+        prompt: answerPrompt({ title: task.title, prNumber: task.prNumber, asked: cr.body, questions: openQuestions(cr).map((q) => q.summary) }) + extra,
+      });
+      const text = parseAnswer(result?.resultText);
+      const problems = text ? publishProblems(text) : ['there is no <answer> block'];
+      if (problems.length) {
+        extra = `\n\nYour previous reply could not be published: ${problems.join('; ')}. Write it again, in English.`;
+        continue;
+      }
+      // Withdrawn or handled while it was being written: nothing to keep.
+      if (cr.status !== 'pending' || !openQuestions(cr).length) return cr;
+      cr.answerDraft = text;
+      store.addLog(task, 'cr', `reply to ${cr.author} drafted; read it before publishing`);
+      return cr;
+    }
+    throw new Error('No publishable reply in two attempts; ask in the task chat');
+  } finally {
+    crDrafting.delete(reviewId);
+    delete cr.answerDrafting;
+    store.touch(task);
+  }
+}
+
+/** Posts the drafted reply on the PR: only on your click. */
+export async function publishAnswer(issue, reviewId) {
+  assertNoUpgradeRunning();
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  return readyMutex.runExclusive(keyOf(task), async () => {
+    const cr = answerable(task, reviewId);
+    if (!cr.answerDraft) throw new Error('There is no drafted reply');
+    // Pinned ones are not withdrawn on an edit, so what was asked is checked here.
+    if (cr.items?.length && itemsNow(cr, await feedbackHooks.read(task)).changed) {
+      cr.answerDraft = null;
+      store.touch(task);
+      throw new Error('What was asked has been edited or deleted: draft the reply again');
+    }
+    await commentOnPr(task.prNumber, cr.answerDraft, task.project);
+    cr.answerPosted = cr.answerDraft;
+    cr.answerDraft = null;
+    for (const point of openQuestions(cr)) point.open = false;
+    cr.verdict.open = cr.verdict.points.filter((x) => x.open).length;
+    // Anything else it asks for keeps it waiting.
+    if (!cr.verdict.open) cr.answeredAt = new Date().toISOString();
+    store.addLog(task, 'cr', `reply to ${cr.author} posted on PR #${task.prNumber}`);
+    store.touch(task);
+    return cr;
+  });
+}
+
 /** Throws away the drafts, so the next click writes them from scratch. */
 export function discardReviewReplies(issue, reviewId) {
   assertNoUpgradeRunning();
@@ -10065,6 +10205,7 @@ export function discardReviewReplies(issue, reviewId) {
   const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) throw new Error('Change request desconocido');
   cr.draftReplies = [];
+  cr.answerDraft = null;
   cr.draftSummary = null;
   cr.draftedAt = null;
   store.touch(task);
@@ -10151,9 +10292,10 @@ export async function checkChangeRequests(task) {
   if (reviewDecision === 'APPROVED') {
     for (const cr of task.changeRequests ?? []) {
       // What was only said in comments is not answered by an approval.
-      if (cr.source !== 'comments' && ['fixed', 'needs_attention', 'pending'].includes(cr.status)) cr.status = 'superseded';
+      // A harmful one stays on the card until you ignore it: you should know.
+      if (cr.source !== 'comments' && cr.risk?.level !== 'harmful' && ['fixed', 'needs_attention', 'pending'].includes(cr.status)) cr.status = 'superseded';
     }
-    if ((task.changeRequests ?? []).some((c) => c.reviewId === task.activeChangeRequest && c.source !== 'comments')) task.activeChangeRequest = null;
+    if ((task.changeRequests ?? []).some((c) => c.reviewId === task.activeChangeRequest && c.status === 'superseded')) task.activeChangeRequest = null;
     store.touch(task);
   }
 
@@ -10161,7 +10303,7 @@ export async function checkChangeRequests(task) {
   // Whatever was never read, for lack of a model or recorded before this: now.
   for (const cr of task.changeRequests ?? []) {
     if (cr.status !== 'pending' || cr.riskAccepted || (cr.risk && !wasNotRead(cr))) continue;
-    const risk = await screen(task, cr);
+    const risk = await screenWithPending(task, cr);
     if (cr.status !== 'pending' || cr.riskAccepted) continue;
     cr.risk = risk;
     if (heldForRisk(cr)) {
@@ -10180,7 +10322,7 @@ export async function checkChangeRequests(task) {
     if (trusted === null) continue;
     const outsider = !trusted;
     const request = outsider ? { ...found, outsider } : { ...found };
-    request.risk = await screen(task, request);
+    request.risk = await screenWithPending(task, request);
     // The task may have moved on while the model was reading: next look.
     if (!open()) return 0;
     // Another look may have recorded it meanwhile.

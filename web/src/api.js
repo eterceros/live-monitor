@@ -302,6 +302,10 @@ export const api = {
     send(`${T(project, issue)}/change-requests/${reviewId}/active`, acceptRisk ? { active, acceptRisk } : { active }),
   resolveCr: (project, issue, reviewId, force = false) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/resolve`, { force }),
+  draftCrAnswer: (project, issue, reviewId) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/draft-answer`),
+  publishCrAnswer: (project, issue, reviewId) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/publish-answer`),
   draftCrReplies: (project, issue, reviewId) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/draft-replies`),
   discardCrReplies: (project, issue, reviewId) =>

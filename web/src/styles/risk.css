@@ -48,3 +48,8 @@
 
 .tcc-cr-danger .tcc-cr-author { max-width: 100%; min-width: 0; }
 .risk-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The line under a count stays inside its cell. */
+.kpi-await .kpi-await-sub { max-width: calc(100% - 66px); overflow: hidden; text-overflow: ellipsis; }
+.kpi-await.kpi-danger .kpi-await-sub { max-width: calc(100% - 74px); }
+@media (max-width: 480px) { .kpi-await.kpi-danger .kpi-await-main { white-space: normal; } }
