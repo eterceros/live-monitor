@@ -205,7 +205,8 @@ export function structureProblems(body, headingSets) {
 
   const shape = best.map((h) => `${'#'.repeat(h.level)} ${h.title}`).join(' → ');
   const missing = best[bestMatched];
-  return [`el cuerpo no sigue la estructura que aplica: sigue ${shape} (en ese orden y al mismo nivel; falta \`${'#'.repeat(missing.level)} ${missing.title}\`)`];
+  return [`el cuerpo no sigue la estructura que aplica: sigue ${shape} (en ese orden y al mismo nivel; falta \`${'#'.repeat(missing.level)} ${missing.title}\`).`
+    + ' Si una regla explícita del proyecto fija otras cabeceras, manda esa regla: mantén las suyas'];
 }
 
 /** What to tell the agent so it fixes the body without rewriting the work. */
