@@ -27,8 +27,9 @@ import { nextTap, TAP_SLOP_PX, TAP_IGNORE } from '../doubleTap.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { machineColour } from '../machineColor.js';
 import { DangerBadge } from './RiskAlert.jsx';
-import { dangerRequest, waitingRequest } from '../awaiting.js';
+import { autoAppliedRequest, dangerRequest, waitingRequest } from '../awaiting.js';
 import CardProgress from './CardProgress.jsx';
+import { autoPoints } from '../decide.js';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
 
 /** «ya estaba cubierto» / «descartada» / «duplicada de #N», or null when the
@@ -632,6 +633,12 @@ export default function TaskCard({
         <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
           onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, waitingRequest(task).reviewId); }}>
           <Icon name="note" /> {fill(t.requestWaits, { author: waitingRequest(task).author })}
+        </button>
+      )}
+      {!expanded && !dangerRequest(task) && autoAppliedRequest(task) && (
+        <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
+          onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, autoAppliedRequest(task).reviewId); }}>
+          <Icon name="check-circle" /> {fill(plural(autoPoints(autoAppliedRequest(task)).length, t.requestApplied), { author: autoAppliedRequest(task).author })}
         </button>
       )}
       {rich && canCloseIssue && task.closable && (

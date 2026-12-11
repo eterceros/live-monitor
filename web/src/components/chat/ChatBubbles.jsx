@@ -189,16 +189,44 @@ export function PendingBubble({ message: m, pending, onOpen }) {
 /** The board saying what it applied without asking, and what still waits. */
 export function AutoAppliedBubble({ m, onDecide = null }) {
   const t = useStrings();
-  const { author, pr, ok, why, done = [], waiting = 0, reviewId } = m.board;
+  const bt = t.chat.bubbles;
+  const { author, pr, ok, why, detail, done = [], waiting = 0, reviewId, branch, prUrl, evidence } = m.board;
+  const repoUrl = typeof prUrl === 'string' ? prUrl.replace(/\/pull\/\d+.*$/, '') : null;
+  const moreFiles = (evidence?.filesTotal ?? 0) - (evidence?.files?.length ?? 0);
   return (
     <div className="cb-msg">
       <Who name={t.chat.asker.board} ts={m.ts} />
       <div className="cb-claude bubble-md">
-        <p>{fill(ok ? t.chat.bubbles.prAutoOk : t.chat.bubbles.prAutoFailed, { author, n: pr })}</p>
-        {why && <p>{fill(t.chat.bubbles.prAutoWhy, { why })}</p>}
+        <p>{fill(ok ? bt.prAutoOk : bt.prAutoFailed, { author, n: pr })}</p>
+        {why && <p>{fill(bt.prAutoWhy, { why })}</p>}
+        {detail && <details><summary>{bt.prAutoOutput}</summary><pre>{detail}</pre></details>}
         {ok && <ul>{done.map((summary, i) => <li key={i}>{summary}</li>)}</ul>}
-        {waiting > 0 && <p>{plural(waiting, t.chat.bubbles.prAutoWaiting)}</p>}
-        {waiting > 0 && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
+        {evidence?.commits?.length > 0 && (
+          <>
+            <p><b>{bt.prAutoCommits}</b></p>
+            <ul>
+              {evidence.commits.map((c) => (
+                <li key={c.sha}>
+                  <code>{c.sha.slice(0, 7)}</code> {c.subject}
+                  {repoUrl && <> <a href={`${repoUrl}/commit/${c.sha}`} target="_blank" rel="noreferrer" aria-label={c.sha.slice(0, 7)}>↗</a></>}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {evidence?.files?.length > 0 && (
+          <>
+            <p><b>{bt.prAutoFiles}</b></p>
+            <ul>
+              {evidence.files.map((f) => <li key={f.path}><code>{f.path}</code> +{f.added ?? '?'} −{f.removed ?? '?'}</li>)}
+              {moreFiles > 0 && <li>{fill(bt.prAutoMoreFiles, { n: moreFiles })}</li>}
+            </ul>
+          </>
+        )}
+        {evidence?.command && <p>{fill(bt.prAutoVerified, { command: evidence.command })}</p>}
+        <p>{ok ? fill(bt.prAutoGithubOk, { branch: branch ?? '' }) : bt.prAutoGithubNone}</p>
+        {waiting > 0 && <p>{plural(waiting, bt.prAutoWaiting)}</p>}
+        {waiting > 0 && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(reviewId)}>{bt.prRequestDecide}</button>}
       </div>
     </div>
   );

@@ -158,6 +158,13 @@ export default {
     prAutoFailed: 'No pude aplicar sin preguntar los comentarios claros de {author} en el PR #{n}. No subí nada; si quedaron commits, siguen solo en el worktree.',
     prAutoWhy: 'Motivo: {why}',
     prAutoWaiting: { one: 'Queda {n} punto esperando tu decisión.', other: 'Quedan {n} puntos esperando tu decisión.' },
+    prAutoCommits: 'Commits subidos:',
+    prAutoFiles: 'Archivos cambiados:',
+    prAutoMoreFiles: 'y {n} más',
+    prAutoVerified: 'Verificación, completa, pasó: {command}',
+    prAutoOutput: 'Final de la salida que lo detuvo',
+    prAutoGithubOk: 'En GitHub: solo se subió el commit a la rama {branch}. No se publicó ninguna respuesta, no se fusionó nada y no se creó ningún issue.',
+    prAutoGithubNone: 'En GitHub: no se subió ni se publicó nada.',
     delivery: {
       pending: 'le llegará en su siguiente paso',
       inline: 'entregado a mitad de turno',

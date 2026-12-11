@@ -151,6 +151,13 @@ export default {
     prAutoFailed: 'I could not apply the clear comments by {author} on PR #{n} without asking. Nothing was pushed; any commits stay in the worktree.',
     prAutoWhy: 'Reason: {why}',
     prAutoWaiting: { one: '{n} point waits for your decision.', other: '{n} points wait for your decision.' },
+    prAutoCommits: 'Commits pushed:',
+    prAutoFiles: 'Files changed:',
+    prAutoMoreFiles: 'and {n} more',
+    prAutoVerified: 'Verification, the whole of it, passed: {command}',
+    prAutoOutput: 'End of the output that stopped it',
+    prAutoGithubOk: 'On GitHub: only the push to branch {branch}. No reply, merge or issue was published.',
+    prAutoGithubNone: 'On GitHub: nothing was pushed or published.',
     delivery: {
       pending: 'it will reach it at its next step',
       inline: 'delivered mid-turn',

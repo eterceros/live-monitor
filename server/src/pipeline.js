@@ -6173,6 +6173,36 @@ export async function qaEvidence(task, rel) {
   return machine.fs.readBinary(machine.path.join(dir, ...clean.split('/')));
 }
 
+/**
+ * What an unasked change left on the branch, for the chat to show: the commits
+ * since the run began, the files they touch and the verification that had to
+ * pass. Null when git cannot say; the run never fails for want of it.
+ */
+export async function autoEvidence(task, cr) {
+  try {
+    const machine = machineOf(task);
+    const cwd = task.worktreePath;
+    const range = `${cr.headBefore}..HEAD`;
+    const log = await machine.exec('git', ['log', '--format=%H%x09%s', range], { cwd });
+    const stat = await machine.exec('git', ['diff', '--numstat', range], { cwd });
+    if (!log.ok || !stat.ok) return null;
+    const commits = log.stdout.split('\n').filter(Boolean).slice(0, 10).map((line) => {
+      const [sha, ...subject] = line.split('\t');
+      return { sha, subject: subject.join('\t').slice(0, 200) };
+    });
+    const all = stat.stdout.split('\n').filter(Boolean).map((line) => {
+      const [added, removed, ...path] = line.split('\t');
+      return { path: path.join('\t'), added: /^\d+$/.test(added) ? Number(added) : null, removed: /^\d+$/.test(removed) ? Number(removed) : null };
+    });
+    return {
+      commits,
+      files: all.slice(0, 30),
+      filesTotal: all.length,
+      command: String(cfgOf(task).e2e?.testCommand ?? '').slice(0, 300) || null,
+    };
+  } catch { return null; }
+}
+
 async function headCommit(machine, wtPath) {
   const r = await machine.exec('git', ['rev-parse', 'HEAD'], { cwd: wtPath });
   return r.ok ? r.stdout.trim() : null;
@@ -10048,7 +10078,10 @@ async function runChangeRequestBody(task, cr, phases) {
   task.phase = null;
   store.setState(task, 'waiting_approval');
   store.addLog(task, 'cr', `fix pushed to PR #${task.prNumber}. Press «Ready for review» when you want to hand it back to @${cr.author}`);
-  if (auto) pipelineHooks.endAuto?.(task, cr);
+  if (auto) {
+    cr.auto = { ...cr.auto, evidence: await autoEvidence(task, cr) };
+    pipelineHooks.endAuto?.(task, cr);
+  }
   store.touch(task);
 
   await generateDemoSteps(task, issue).catch((e) =>

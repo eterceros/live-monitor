@@ -111,6 +111,7 @@ export default {
     etaTitle: 'Fase {phase}, {n} de {total}. Estimación hasta la PR',
     etaTitleNoPr: 'Fase {phase}, {n} de {total}. Estimación hasta terminar',
     requestWaits: '@{author} espera tu decisión · Abrir',
+    requestApplied: { one: '@{author}: {n} punto aplicado y subido sin preguntar · Abrir', other: '@{author}: {n} puntos aplicados y subidos sin preguntar · Abrir' },
     wallTitle: 'Tiempo de trabajo del agente en esta tarea',
     reopened: 'Reabierta',
     reopenedTitle: 'El issue se reabrió tras un PR mergeado; el tablero empieza un ciclo nuevo sobre la misma rama',
