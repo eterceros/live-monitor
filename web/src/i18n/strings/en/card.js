@@ -253,6 +253,7 @@ export default {
     answerPublish: 'Publish reply',
     answerWrite: 'Draft a reply',
     quiet: 'It asks for nothing: it does not wait for you.',
+    cut: 'The text reached the board cut short: read the whole review on GitHub.',
     unread: 'The model could not read it (not classified).',
     readBy: 'As read automatically, which can be wrong:',
     keepWaiting: 'Keep waiting',

@@ -4,7 +4,7 @@ import Markdown from './Markdown.jsx';
 import RiskAlert, { DoubtNote } from './RiskAlert.jsx';
 import FollowupDrafts from './FollowupDrafts.jsx';
 import { autoPoints } from '../decide.js';
-import { isDanger } from '../awaiting.js';
+import { isCutShort, isDanger } from '../awaiting.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, splitAround } from '../i18n/index.js';
 import { formatDateTime } from '../i18n/format.js';
@@ -53,6 +53,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, 
         {doubtful && <DoubtNote cr={cr} />}
         {cr.answeredAt && <p className="muted">{t.card.crPanel.answered}</p>}
         {cr.quiet && <p className="muted">{t.card.crPanel.quiet}</p>}
+        {isCutShort(cr) && <p className="muted">{t.card.crPanel.cut}</p>}
         {cr.unread && <p className="muted">{t.card.crPanel.unread}</p>}
         {cr.verdict && (
           <>
@@ -77,7 +78,8 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, 
           <div className="cr-draft-actions">
             {task.activeChangeRequest === cr.reviewId ? (
               <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>
-            ) : (
+            ) : !cr.quiet && (
+              // A request that asks for nothing has nothing to decide: "Keep waiting" below brings it back.
               <button type="button" className="btn btn-primary btn-md" onClick={() => onDecide(cr.reviewId)}>{t.card.crPanel.decide}</button>
             )}
             {cr.source === 'comments' && (

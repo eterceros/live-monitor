@@ -154,6 +154,8 @@ export default {
   bubbles: {
     prRequest: 'Hay comentarios nuevos de {author} en el PR #{n} y esperan tu decisión.',
     prRequestDecide: 'Decidir punto por punto',
+    prRequestQuiet: 'Ya revisado: no pide nada, así que no hay nada que decidir.',
+    prRequestCut: 'El texto llegó cortado al tablero: lee la revisión completa en GitHub.',
     prAutoOk: 'Apliqué sin preguntar los comentarios claros de {author} en el PR #{n}: verificados y subidos a la rama.',
     prAutoFailed: 'No pude aplicar sin preguntar los comentarios claros de {author} en el PR #{n}. No subí nada; si quedaron commits, siguen solo en el worktree.',
     prAutoWhy: 'Motivo: {why}',

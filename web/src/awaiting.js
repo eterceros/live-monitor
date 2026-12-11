@@ -19,6 +19,9 @@ export const draftRequest = (task) => (task?.changeRequests ?? []).find((c) => c
 export const autoAppliedRequest = (task) => (task?.changeRequests ?? []).find((c) => c.auto?.status === 'done'
   && !['resolved', 'superseded'].includes(c.status)) ?? null;
 
+/** Whether the board kept only the start of a review: the server marks where it cut. */
+export const isCutShort = (cr) => typeof cr?.body === 'string' && cr.body.includes('[comment cut]'); // i18n-ok: a marker the server writes, not text for a person
+
 /** The harmful one a task is holding, or null. */
 export const dangerRequest = (task) => (task?.changeRequests ?? []).find((c) => isDanger(task, c)) ?? null;
 
