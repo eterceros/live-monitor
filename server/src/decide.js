@@ -393,8 +393,9 @@ export function reviewTask(task) {
     }
     if (!awaitsDecision(task, cr)) continue;
     const settledNow = ['ready', 'failed'].includes(cr.proposal?.status);
-    // With clear points applied unasked, the chat speaks once it is known what waits.
-    const later = settings.applyClearPointsFor(task.project) && !cr.auto && !heldForRisk(cr) && !settledNow;
+    // The chat speaks once it is known that something waits: a review that asks
+    // for nothing comes out quiet and is never announced. A flagged one is said now.
+    const later = !cr.auto && !heldForRisk(cr) && !settledNow;
     if (cr.autoPending) applyClear(task, cr).catch((e) => store.addLog(task, 'cr', `could not apply without asking: ${e.message}`));
     if (!later && !cr.autoPending) announce(task, cr);
     // A failed one is retried by a click, not on every poll.

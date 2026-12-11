@@ -111,6 +111,7 @@ export default {
     etaTitle: 'Fase {phase}, {n} de {total}. Estimación hasta la PR',
     etaTitleNoPr: 'Fase {phase}, {n} de {total}. Estimación hasta terminar',
     requestWaits: '@{author} espera tu decisión · Abrir',
+    requestDraftsToo: 'También hay borradores listos de otra revisión · Abrir',
     requestApplied: { one: '@{author}: {n} punto aplicado y subido sin preguntar · Abrir', other: '@{author}: {n} puntos aplicados y subidos sin preguntar · Abrir' },
     wallTitle: 'Tiempo de trabajo del agente en esta tarea',
     reopened: 'Reabierta',

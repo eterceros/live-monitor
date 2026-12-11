@@ -109,6 +109,7 @@ export default {
     etaTitle: 'Phase {phase}, {n} sur {total}. Estimation jusqu’à la PR',
     etaTitleNoPr: 'Phase {phase}, {n} sur {total}. Estimation jusqu’à la fin',
     requestWaits: '@{author} attend votre décision · Ouvrir',
+    requestDraftsToo: "Des brouillons d'une autre revue sont aussi prêts · Ouvrir",
     requestApplied: { one: '@{author} : {n} point appliqué et poussé sans demander · Ouvrir', other: '@{author} : {n} points appliqués et poussés sans demander · Ouvrir' },
     wallTitle: 'Temps de travail de l’agent sur cette tâche',
     reopened: 'Rouverte',
