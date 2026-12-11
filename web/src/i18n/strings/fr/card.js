@@ -254,6 +254,7 @@ export default {
     answerPublish: 'Publier la réponse',
     answerWrite: 'Rédiger une réponse',
     quiet: 'Rien n’est demandé : il ne vous attend pas.',
+    cut: 'Le texte est arrivé tronqué sur le tableau : lisez la revue complète sur GitHub.',
     unread: 'Le modèle n’a pas pu le lire (non classé).',
     readBy: 'Selon la lecture automatique, qui peut se tromper :',
     keepWaiting: 'Toujours en attente',

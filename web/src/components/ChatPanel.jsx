@@ -938,7 +938,7 @@ export default function ChatPanel({
           : m.role === 'question' || m.role === 'plan'
             ? <PendingBubble key={m.id ?? i} message={m} pending={pending} onOpen={() => setDismissedId(null)} />
             : m.board?.kind === 'prRequest'
-            ? <ReviewWaitingBubble key={m.id ?? i} m={m} onDecide={onDecideRequest} />
+            ? <ReviewWaitingBubble key={m.id ?? i} m={m} task={task} onDecide={onDecideRequest} />
             : m.board?.kind === 'prAutoApplied'
             ? <AutoAppliedBubble key={m.id ?? i} m={m} onDecide={onDecideRequest} />
             : <MessageBubble key={m.id ?? i} m={m} onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null} />),

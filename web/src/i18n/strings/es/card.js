@@ -258,6 +258,7 @@ export default {
     answerPublish: 'Publicar respuesta',
     answerWrite: 'Redactar respuesta',
     quiet: 'No pide nada: no espera por ti.',
+    cut: 'El texto llegó cortado al tablero: lee la revisión completa en GitHub.',
     unread: 'El modelo no pudo leerlo (sin clasificar).',
     readBy: 'Según la lectura automática, que puede equivocarse:',
     keepWaiting: 'Sigue esperando',

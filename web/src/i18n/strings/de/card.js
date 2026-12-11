@@ -254,6 +254,7 @@ export default {
     answerPublish: 'Antwort veröffentlichen',
     answerWrite: 'Antwort entwerfen',
     quiet: 'Es wird nichts verlangt: es wartet nicht auf dich.',
+    cut: 'Der Text kam gekürzt beim Board an: lies das ganze Review auf GitHub.',
     unread: 'Das Modell konnte es nicht lesen (nicht eingeordnet).',
     readBy: 'Laut automatischer Lektüre, die falsch liegen kann:',
     keepWaiting: 'Weiter warten',

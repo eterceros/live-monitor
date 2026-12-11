@@ -3,6 +3,7 @@ import { api } from '../../api.js';
 import Icon from '../Icon.jsx';
 import Markdown from '../Markdown.jsx';
 import { splitVoice } from '../../voice.js';
+import { isCutShort } from '../../awaiting.js';
 import { splitQuote } from '../../chatQuote.js';
 import { VoiceReplayContext } from '../../voiceReplay.js';
 import Stamp from '../Stamp.jsx';
@@ -233,14 +234,20 @@ export function AutoAppliedBubble({ m, onDecide = null }) {
 }
 
 /** The board saying that a PR got comments: worded here, in the reader's language. */
-export function ReviewWaitingBubble({ m, onDecide = null }) {
+export function ReviewWaitingBubble({ m, task = null, onDecide = null }) {
   const t = useStrings();
+  // Chat is history, so the message stays; whether it still asks for a decision is read from the request as it is now.
+  const cr = (task?.changeRequests ?? []).find((c) => c.reviewId === m.board.reviewId);
+  const asks = !cr || (cr.status === 'pending' && !cr.answeredAt && !cr.quiet && !cr.decidedAt && cr.reviewId !== task?.activeChangeRequest);
+  const cut = isCutShort(cr);
   return (
     <div className="cb-msg">
       <Who name={t.chat.asker.board} ts={m.ts} />
       <div className="cb-claude bubble-md">
         <p>{fill(t.chat.bubbles.prRequest, { author: m.board.author, n: m.board.pr })}</p>
-        {onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(m.board.reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
+        {cr?.quiet && <p className="muted">{t.chat.bubbles.prRequestQuiet}</p>}
+        {cut && <p className="muted">{t.chat.bubbles.prRequestCut}</p>}
+        {asks && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(m.board.reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
       </div>
     </div>
   );

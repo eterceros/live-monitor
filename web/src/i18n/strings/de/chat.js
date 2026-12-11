@@ -147,6 +147,8 @@ export default {
   bubbles: {
     prRequest: 'Neue Kommentare von {author} zum PR #{n} warten auf deine Entscheidung.',
     prRequestDecide: 'Punkt für Punkt entscheiden',
+    prRequestQuiet: 'Bereits gelesen: es wird nichts verlangt, also gibt es nichts zu entscheiden.',
+    prRequestCut: 'Der Text kam gekürzt beim Board an: lies das ganze Review auf GitHub.',
     prAutoOk: 'Die klaren Kommentare von {author} zu PR #{n} wurden ohne Nachfrage angewendet: verifiziert und in den Branch gepusht.',
     prAutoFailed: 'Die klaren Kommentare von {author} zu PR #{n} konnten nicht ohne Nachfrage angewendet werden. Nichts wurde gepusht; etwaige Commits bleiben im Worktree.',
     prAutoWhy: 'Grund: {why}',
