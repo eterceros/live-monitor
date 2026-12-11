@@ -7,9 +7,13 @@ export const isDanger = (task, c) => c.risk?.level === 'harmful' && c.status ===
 /** The change request that waits for a yes or a no, a harmful one first, or null. */
 export const waitingRequest = (task) => {
   const waiting = (task?.changeRequests ?? []).filter((c) =>
-    (c.needsPerson || c.outsider || (c.risk && c.risk.level !== 'safe')) && c.status === 'pending' && !c.answeredAt && !c.quiet && c.reviewId !== task.activeChangeRequest);
+    (c.needsPerson || c.outsider || (c.risk && c.risk.level !== 'safe')) && c.status === 'pending' && !c.answeredAt && !c.quiet && !c.decidedAt && c.reviewId !== task.activeChangeRequest);
   return waiting.find((c) => isDanger(task, c)) ?? waiting[0] ?? null;
 };
+
+/** The decided request whose reply or issue draft waits for a click, or null. */
+export const draftRequest = (task) => (task?.changeRequests ?? []).find((c) => c.status !== 'superseded'
+  && Object.values(c.followups ?? {}).some((f) => f.status === 'ready' || f.status === 'failed')) ?? null;
 
 /** The harmful one a task is holding, or null. */
 export const dangerRequest = (task) => (task?.changeRequests ?? []).find((c) => isDanger(task, c)) ?? null;
@@ -27,8 +31,10 @@ export function awaitingTarget(task) {
   if (chat) return { kind: 'chat', chatId: chat.id };
   for (const reason of task.awaitingYou ?? []) {
     if (reason === 'review') {
-      const cr = waitingRequest(task) ?? (task.changeRequests ?? []).find((c) => c.reviewId === task.activeChangeRequest);
-      if (cr) return { kind: 'cr', reviewId: cr.reviewId };
+      const waiting = waitingRequest(task);
+      const cr = waiting ?? draftRequest(task) ?? (task.changeRequests ?? []).find((c) => c.reviewId === task.activeChangeRequest);
+      // One with its points ready opens the dialog; the rest, the panel.
+      if (cr) return { kind: 'cr', reviewId: cr.reviewId, ...(cr === waiting && !isDanger(task, cr) && cr.proposal?.status === 'ready' ? { decide: true } : {}) };
     }
     // Drafting the closing comment needs the session free.
     if (reason === 'cierre' && !task.chatBusy && !BUSY.includes(task.state) && task.hasWorktree) return { kind: 'close' };

@@ -1332,6 +1332,42 @@ export async function prFeedback(prNumber, projectId) {
   ];
 }
 
+/** How many tasks one activity query covers. */
+const ACTIVITY_BATCH = 40;
+
+/**
+ * When each PR (and its issue) last had activity, in one GraphQL call for many
+ * tasks: the cheap question asked every few minutes, so that the comments are
+ * only read when something moved.
+ *
+ * @param {{ key: string, pr: number, issue?: number }[]} refs
+ * @returns {Promise<Map<string, string>>} key -> stamp; a task GitHub could not answer for is absent
+ */
+export async function prActivity(refs, projectId) {
+  requireProject(projectId, 'prActivity');
+  const [owner, name] = repo(projectId).split('/');
+  const out = new Map();
+  for (let at = 0; at < refs.length; at += ACTIVITY_BATCH) {
+    const batch = refs.slice(at, at + ACTIVITY_BATCH);
+    const fields = batch.map((r, i) => {
+      const pr = `p${i}: pullRequest(number: ${Number(r.pr)}) { updatedAt reviewDecision }`;
+      return r.issue ? `${pr} i${i}: issue(number: ${Number(r.issue)}) { updatedAt }` : pr;
+    }).join(' ');
+    const query = `{ repository(owner: "${owner}", name: "${name}") { ${fields} } }`;
+    const r = await ghFor(projectId, ghRun, ['api', 'graphql', '-f', `query=${query}`], { timeoutMs: GH_TIMEOUT_MS });
+    // `gh` fails when any one alias does, with the others still answered.
+    let data = null;
+    try { data = JSON.parse(r.stdout).data?.repository ?? null; } catch { /* nothing usable */ }
+    if (!data) throw new Error(`gh api graphql (PR activity) failed: ${String(r.stderr).trim().split('\n').pop()}`);
+    batch.forEach((ref, i) => {
+      const pr = data[`p${i}`];
+      if (!pr?.updatedAt) return;
+      out.set(ref.key, `${pr.updatedAt}|${pr.reviewDecision ?? ''}|${data[`i${i}`]?.updatedAt ?? ''}`);
+    });
+  }
+  return out;
+}
+
 /** `admin`, `write`, `read` or `none`: what a login may do on the project's repository. */
 export async function repoPermission(login, projectId) {
   requireProject(projectId, 'repoPermission');

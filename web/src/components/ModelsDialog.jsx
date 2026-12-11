@@ -30,6 +30,7 @@ const ROLE_NAMES = [
   ['qa', 'QA'], // i18n-ok: a phase name, the same in every language
   ['qaPlan', null],
   ['comments', null],
+  ['decide', null],
 ];
 export const ROLE_LABELS = ROLE_NAMES.map(([role, fixed]) => Object.defineProperty(
   [role, fixed], 1, { enumerable: true, get: () => fixed ?? strings().dialogs.models.roles[role] },

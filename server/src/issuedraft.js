@@ -127,18 +127,30 @@ export async function createIssueFromDraft(holder, chatId, { title, body } = {})
   if (t.length > ISSUE_TITLE_MAX) throw httpError(400, `The title is longer than ${ISSUE_TITLE_MAX} characters`);
   if (b.length > BODY_MAX) throw httpError(400, 'The body is too long');
 
+  const lock = `${holderKey(holder.project, holder.machine)}/${chatId}`;
+  const made = await createIssue(holder.project, { title: t, body: b }, lock);
+  store.addChat(holder, chatId, 'assistant', `📌 Tarea creada: #${made.number} ${made.url}`);
+  return made;
+}
+
+/** `gh issue create` of a text a person confirmed, assigned to the watched login. */
+export async function createIssue(project, { title, body } = {}, lock = project) {
+  const t = String(title ?? '').replace(/\s+/g, ' ').trim();
+  const b = String(body ?? '').trim();
+  if (!t) throw httpError(400, 'The title cannot be empty');
+  if (!b) throw httpError(400, 'The body cannot be empty');
+  if (t.length > ISSUE_TITLE_MAX) throw httpError(400, `The title is longer than ${ISSUE_TITLE_MAX} characters`);
+  if (b.length > BODY_MAX) throw httpError(400, 'The body is too long');
   let repoName;
   let assignee;
   let account;
   try {
-    repoName = repo(holder.project);
-    assignee = assigneeOf(holder.project);
-    account = ghEnvFor(holder.project);
+    repoName = repo(project);
+    assignee = assigneeOf(project);
+    account = ghEnvFor(project);
   } catch (e) {
     throw httpError(400, e.message);
   }
-
-  const lock = `${holderKey(holder.project, holder.machine)}/${chatId}`;
   if (creating.has(lock)) throw httpError(409, 'The task is already being created: wait for it to finish');
   creating.add(lock);
   let dir = null;
@@ -164,10 +176,7 @@ export async function createIssueFromDraft(holder, chatId, { title, body } = {})
     }
     const url = String(r.stdout ?? '').match(/https?:\/\/\S+\/issues\/(\d+)/);
     if (!url) throw httpError(502, `gh created the issue but its number could not be read:${String(r.stdout ?? '').trim().slice(0, 200)}`);
-    const number = Number(url[1]);
-    const issueUrl = url[0];
-    store.addChat(holder, chatId, 'assistant', `📌 Tarea creada: #${number} ${issueUrl}`);
-    return { number, url: issueUrl };
+    return { number: Number(url[1]), url: url[0] };
   } finally {
     creating.delete(lock);
     try { if (dir) rmSync(dir, { recursive: true, force: true }); } catch { /* a temp dir is not worth the click */ }

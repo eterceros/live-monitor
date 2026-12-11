@@ -154,6 +154,7 @@ export default {
         title: 'Une PR en attente de revue qui entre en conflit avec sa base est intégrée, testée là où elle a changé et poussée par le tableau. Jamais pendant une phase. Chaque carte peut le changer',
       },
       readComments: { name: 'Lire les commentaires', title: 'Au démarrage ou à la reprise d’une tâche, l’agent lit les commentaires de l’issue écrits par votre compte et par la liste ci-dessous.' },
+      applyClearPoints: { name: 'Appliquer les points clairs', title: 'Quand un point de relecture est vérifié dans le code, causé par cette PR, petit, un changement de code ou de documentation, et que la personne est de confiance, le tableau le modifie, le vérifie et le pousse sur la branche de la PR sans demander. Il ne fusionne jamais et ne publie pas de réponses. Tout le reste est demandé' },
       artifactConfirm: {
         name: 'Confirmer Claude Design',
         title: 'Avant de publier, mettre à jour ou épingler un canevas Claude Design, ou de modifier ses commentaires ou ses données, ou de créer ou modifier un document Claude Docs, le tableau te demande confirmation. Désactivé : il le fait sans demander. Supprimer ne se fait jamais sans demander (un canevas, de plus, seulement depuis un chat en mode plan). Chaque projet peut le changer',

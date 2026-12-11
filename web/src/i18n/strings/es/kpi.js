@@ -11,6 +11,8 @@ export default {
   awaitingNone: 'Nada espera tu decisión',
   awaitingSingle: 'espera tu decisión',
   awaitingMulti: 'esperan tu decisión',
+  verdict: { CHANGES_REQUESTED: 'cambios pedidos', APPROVED: 'aprobado', REVIEW_REQUIRED: 'falta revisión' },
+  openPoints: { one: '{n} punto abierto', other: '{n} puntos abiertos' },
   awaitingMore: 'y {n} más',
   slotsAria: '{used} de {total} tareas activas',
   slotsLabel: 'Tareas activas',

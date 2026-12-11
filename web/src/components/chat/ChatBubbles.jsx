@@ -186,6 +186,38 @@ export function PendingBubble({ message: m, pending, onOpen }) {
   );
 }
 
+/** The board saying what it applied without asking, and what still waits. */
+export function AutoAppliedBubble({ m, onDecide = null }) {
+  const t = useStrings();
+  const { author, pr, ok, why, done = [], waiting = 0, reviewId } = m.board;
+  return (
+    <div className="cb-msg">
+      <Who name={t.chat.asker.board} ts={m.ts} />
+      <div className="cb-claude bubble-md">
+        <p>{fill(ok ? t.chat.bubbles.prAutoOk : t.chat.bubbles.prAutoFailed, { author, n: pr })}</p>
+        {why && <p>{fill(t.chat.bubbles.prAutoWhy, { why })}</p>}
+        {ok && <ul>{done.map((summary, i) => <li key={i}>{summary}</li>)}</ul>}
+        {waiting > 0 && <p>{plural(waiting, t.chat.bubbles.prAutoWaiting)}</p>}
+        {waiting > 0 && onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
+      </div>
+    </div>
+  );
+}
+
+/** The board saying that a PR got comments: worded here, in the reader's language. */
+export function ReviewWaitingBubble({ m, onDecide = null }) {
+  const t = useStrings();
+  return (
+    <div className="cb-msg">
+      <Who name={t.chat.asker.board} ts={m.ts} />
+      <div className="cb-claude bubble-md">
+        <p>{fill(t.chat.bubbles.prRequest, { author: m.board.author, n: m.board.pr })}</p>
+        {onDecide && <button type="button" className="btn btn-primary btn-sm" onClick={() => onDecide(m.board.reviewId)}>{t.chat.bubbles.prRequestDecide}</button>}
+      </div>
+    </div>
+  );
+}
+
 /** One of your messages or Claude's, with its attachments and delivery note. */
 export function MessageBubble({ m, onReply = null }) {
   const t = useStrings();

@@ -8,6 +8,8 @@ export default {
   awaitingNone: 'Nichts wartet auf deine Entscheidung',
   awaitingSingle: 'wartet auf deine Entscheidung',
   awaitingMulti: 'warten auf deine Entscheidung',
+  verdict: { CHANGES_REQUESTED: 'Änderungen angefordert', APPROVED: 'genehmigt', REVIEW_REQUIRED: 'Review fehlt' },
+  openPoints: { one: '{n} offener Punkt', other: '{n} offene Punkte' },
   awaitingMore: 'und {n} weitere',
   slotsAria: '{used} von {total} Aufgaben aktiv',
   slotsLabel: 'Aktive Aufgaben',

@@ -208,7 +208,7 @@ test('S13 the poll screens a new review; a harmful one is recorded but nothing s
   assert.deepEqual(started, []);
 });
 
-test('S14 a review no model read is held, read again at the next look, and starts once safe', async () => {
+test('S14 a review no model read is held, read again at the next look, and waits for you once safe', async () => {
   const task = freshTask();
   answers('meta', { reviewDecision: 'CHANGES_REQUESTED', headRefOid: 'h1' });
   answers('reviews', [review(601)]);
@@ -222,8 +222,9 @@ test('S14 a review no model read is held, read again at the next look, and start
   await checkChangeRequests(task);
   await settled();
   assert.equal(task.changeRequests[0].risk.level, 'safe');
-  assert.equal(task.activeChangeRequest, 601);
-  assert.deepEqual(started, [601]);
+  // Safe, and still yours to decide: no review starts by itself.
+  assert.ok(!task.activeChangeRequest);
+  assert.deepEqual(started, []);
 });
 
 test('S15 read again and found harmful: stays held and loses the turn', async () => {

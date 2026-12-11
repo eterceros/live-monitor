@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { connectWs, api, reportView } from './api.js';
+import { connectWs, api, reportView, reportLanguage } from './api.js';
 import Board from './components/Board.jsx';
 import NoProjectState from './components/NoProjectState.jsx';
 import ImportProjectDialog from './components/ImportProjectDialog.jsx';
@@ -13,6 +13,8 @@ import TimelinePanel from './components/TimelinePanel.jsx';
 import MetricsDialog from './components/MetricsDialog.jsx';
 import ChangeRequestPanel from './components/ChangeRequestPanel.jsx';
 import { awaitingTarget } from './awaiting.js';
+import DecideDialog from './components/DecideDialog.jsx';
+import { needsDecision } from './decide.js';
 import TaskTabs from './components/TaskTabs.jsx';
 import Topbar from './components/topbar/Topbar.jsx';
 import KpiStrip from './components/kpi/KpiStrip.jsx';
@@ -148,6 +150,7 @@ export default function App() {
   // The machines table: { project, focusMachine?, then? }; `then` is what a missing permission blocked.
   const [installFor, setInstallFor] = useState(null);
   const [crView, setCrView] = useState(null);   // { issue, reviewId }
+  const [decideView, setDecideView] = useState(null);   // { project, issue, reviewId }
   const [pollStarting, setPollStarting] = useState(false); // between the click and the first answer
   const [refreshingGit, setRefreshingGit] = useState(false);
   // When `pollInfo.running` was first seen true (for servers that send no startedAt).
@@ -199,6 +202,9 @@ export default function App() {
   const { ask, notice } = useDialog();
   const t = useStrings();
   const say = (e) => notice(typeof e === 'string' ? e : e.message);
+  // The board writes its proposals in the language this browser reads in.
+  const lang = locale();
+  useEffect(() => { reportLanguage(lang); }, [lang]);
 
   useEffect(() => {
     const ws = connectWs({
@@ -975,7 +981,11 @@ export default function App() {
     const target = awaitingTarget(task);
     if (target.kind === 'answer' || target.kind === 'plan') setTaskDialog({ ...key, kind: target.kind });
     else if (target.kind === 'chat') openChat(task.project, task.issue, target.chatId);
-    else if (target.kind === 'cr') { setCrView({ ...key, reviewId: target.reviewId }); side.expand(); }
+    else if (target.kind === 'cr') {
+      setCrView({ ...key, reviewId: target.reviewId });
+      side.expand();
+      if (target.decide) setDecideView({ ...key, reviewId: target.reviewId });
+    }
     else if (target.kind === 'close') {
       setTaskDialog({ ...key, kind: 'close' });
       if (!task.hasClosingDraft || task.closing?.status === 'failed') api.draftClose(task.project, task.issue).catch(say);
@@ -1219,8 +1229,13 @@ export default function App() {
           // Like the other four openers: a panel opened while it is a rail
           // must be seen, and on a phone it must not stay collapsed.
           onOpenCr={(issue, reviewId) => { setCrView({ issue, reviewId }); side.expand(); }}
-          onToggleActiveCr={(issue, reviewId, active) =>
-            api.setActiveCr(activeProject, issue, reviewId, active).catch(say)}
+          onToggleActiveCr={(issue, reviewId, active) => {
+            const task = visible.find((x) => x.issue === issue);
+            const cr = (task?.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+            // Picking a pending one means deciding its points, not starting it whole.
+            if (active && task && needsDecision(task, cr)) setDecideView({ project: activeProject, issue, reviewId });
+            else api.setActiveCr(activeProject, issue, reviewId, active).catch(say);
+          }}
           onIgnoreCr={(issue, reviewId) => api.dismissChangeRequest(activeProject, issue, reviewId).catch(say)}
           onDraftCr={(issue, reviewId) => {
             setCrView({ issue, reviewId });
@@ -1443,6 +1458,7 @@ export default function App() {
               // The board's plan bubble in the chat opens the task's own plan
               // dialog, the same one as the card's «📝 Revisar plan».
               onReviewTaskPlan={() => setTaskDialog({ project: chatTask.project, issue: chatTask.issue, kind: 'plan' })}
+              onDecideRequest={(reviewId) => setDecideView({ project: chatTask.project, issue: chatTask.issue, reviewId })}
               onRenewLogin={requestLoginRenew}
               // Only a task's run has a «Detener»; a project chat has no pipeline.
               onStopTask={chatTask.kind === 'project' ? null : (issue) => stopTask(chatTask.project, issue)}
@@ -1468,7 +1484,12 @@ export default function App() {
               task={crTask}
               reviewId={crView.reviewId}
               onClose={() => setCrView(null)}
-              onAttend={(reviewId, acceptRisk) => api.setActiveCr(crTask.project, crTask.issue, reviewId, true, acceptRisk).catch(say)}
+              onDecide={(reviewId) => setDecideView({ project: crTask.project, issue: crTask.issue, reviewId })}
+              onAcceptRisk={(reviewId) => {
+                api.proposeCr(crTask.project, crTask.issue, reviewId, { language: lang, acceptRisk: true }).catch(say);
+                setDecideView({ project: crTask.project, issue: crTask.issue, reviewId });
+              }}
+              onFollowup={(reviewId, kind, action, body) => api.crFollowup(crTask.project, crTask.issue, reviewId, kind, action, body).catch(say)}
               onStart={() => api.startCr(crTask.project, crTask.issue).catch(say)}
               onWaiting={(reviewId, waiting) => api.setRequestWaiting(crTask.project, crTask.issue, reviewId, waiting).catch(say)}
               onIgnore={(reviewId) => api.dismissChangeRequest(crTask.project, crTask.issue, reviewId).then(() => setCrView(null)).catch(say)}
@@ -1503,6 +1524,14 @@ export default function App() {
                     .then((r) => { if (r?.needsReviewer) notice({ title: t.app.reviewer.missingTitle, text: t.app.reviewer.missingText }); }));
                 });
               }}
+            />
+          )}
+          {decideView && visible.some((x) => x.issue === decideView.issue && x.project === decideView.project) && (
+            <DecideDialog
+              key={`${decideView.project}#${decideView.issue}#${decideView.reviewId}`}
+              task={visible.find((x) => x.issue === decideView.issue && x.project === decideView.project)}
+              reviewId={decideView.reviewId}
+              onClose={() => setDecideView(null)}
             />
           )}
           {logTask && <LogPanel task={logTask} onClose={() => setLogIssue(null)} />}

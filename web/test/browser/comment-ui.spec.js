@@ -120,7 +120,7 @@ for (const lang of LOCALES) {
       const amber = page.locator('.kpi-await:not(.kpi-danger)');
       await expect(amber).toContainText(String(WAITING.length - 1));
       await amber.click();
-      await expect(panel(page).getByRole('button', { name: s.card.crPanel.attend })).toBeEnabled();
+      await expect(panel(page).getByRole('button', { name: s.card.crPanel.decide })).toBeEnabled();
 
       for (const key of WAITING) {
         const t = SCENARIOS[key];
@@ -130,7 +130,7 @@ for (const lang of LOCALES) {
         await expect(line, `${key}: the card names who waits`).toContainText(`@${theCr(key).author}`);
         await line.click();
         await expect(panel(page), key).toContainText(`@${theCr(key).author}`);
-        const act = key === 'harmful' ? s.card.risk.anyway : s.card.crPanel.attend;
+        const act = key === 'harmful' ? s.card.risk.anyway : s.card.crPanel.decide;
         await expect(panel(page).getByRole('button', { name: act }), key).toBeEnabled();
         // The ❓ on the pill goes to the same place.
         await page.locator('aside .subpanel .btn-close').click();
@@ -154,22 +154,34 @@ for (const lang of LOCALES) {
       };
       const last = () => sent.at(-1);
 
+      // Picking a request up asks for its points and starts nothing.
+      const proposed = (issue, id) => ({ path: crPath(issue, id, 'propose'), body: { language: lang, acceptRisk: false } });
+      const decide = async (issue, id) => {
+        await panel(page).getByRole('button', { name: s.card.crPanel.decide }).click();
+        await expect.poll(last).toEqual(proposed(issue, id));
+        await expect(page.getByRole('dialog')).toContainText(s.dialogs.decide.preparing);
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toBeHidden();
+      };
+
       await open('safe');
-      await panel(page).getByRole('button', { name: s.card.crPanel.attend }).click();
-      await expect.poll(last).toEqual({ path: crPath(103, -13, 'active'), body: { active: true } });
+      await decide(103, -13);
       await panel(page).getByRole('button', { name: s.card.crPanel.markAnswered }).click();
       await expect.poll(last).toEqual({ path: crPath(103, -13, 'waiting'), body: { waiting: false } });
       await panel(page).getByRole('button', { name: s.card.cr.ignore, exact: true }).click();
       await expect.poll(last).toEqual({ path: crPath(103, -13, 'dismiss'), body: null });
 
       await open('doubtful');
-      await panel(page).getByRole('button', { name: s.card.crPanel.attend }).click();
-      await expect.poll(last).toEqual({ path: crPath(102, -12, 'active'), body: { active: true } });
+      // Flagged: the dialog asks for the risk before any session reads it.
+      await panel(page).getByRole('button', { name: s.card.crPanel.decide }).click();
+      await page.getByRole('dialog').getByRole('button', { name: s.dialogs.decide.acceptRisk }).click();
+      await expect.poll(last).toEqual({ path: crPath(102, -12, 'propose'), body: { language: lang, acceptRisk: true } });
+      await page.keyboard.press('Escape');
 
       await open('outsider');
       await expect(panel(page).getByRole('button', { name: s.card.crPanel.markAnswered })).toHaveCount(0);
-      await panel(page).getByRole('button', { name: s.card.crPanel.attend }).click();
-      await expect.poll(last).toEqual({ path: crPath(107, 207, 'active'), body: { active: true } });
+      await decide(107, 207);
+      expect(sent.some((r) => r.path.endsWith('/active'))).toBe(false);
     });
 
     test('a harmful request is accepted only after both confirmations', async ({ page }) => {
@@ -209,7 +221,8 @@ for (const lang of LOCALES) {
       await page.getByRole('button', { name: s.understand }).click();
       await page.locator('#risk-word').fill(s.word);
       await page.getByRole('button', { name: s.confirm }).click();
-      await expect.poll(() => sent).toEqual([{ path: crPath(101, -11, 'active'), body: { active: true, acceptRisk: true } }]);
+      await expect.poll(() => sent).toEqual([{ path: crPath(101, -11, 'propose'), body: { language: lang, acceptRisk: true } }]);
+      await page.getByRole('dialog').getByRole('button', { name: textsOf(lang).common.close }).first().click();
 
       // «Ignorar la petición» and «Dejarla retenida».
       await p.getByRole('button', { name: s.keep }).click();
@@ -259,7 +272,8 @@ for (const lang of LOCALES) {
       // Safe pending comment: the toggle activates it.
       c = await expand(103);
       await c.locator('.tcc-cr-actions button').first().click();
-      await expect.poll(() => sent.at(-1)).toEqual({ path: crPath(103, -13, 'active'), body: { active: true } });
+      await expect.poll(() => sent.at(-1)).toEqual({ path: crPath(103, -13, 'propose'), body: { language: lang, acceptRisk: false } });
+      await page.keyboard.press('Escape');
       // Answered and thanks-only: no notice, but «Sigue esperando» brings it back.
       for (const [key, issue, id] of [['answered', 104, -14], ['thanks', 105, -15]]) {
         c = await expand(issue);
@@ -275,6 +289,38 @@ for (const lang of LOCALES) {
       await c.locator('.tcc-cr-open').click();
       await expect(panel(page).locator('.cr-points li.is-open')).toHaveCount(2);
     });
+  });
+}
+
+const POINTS = ['do', 'reply', 'issue', 'ignore', 'do'].map((suggestion, i) => ({ id: `p${i + 1}`, suggestion, summary: `Point ${i + 1}`, reason: 'Because.', quote: `Quote ${i + 1}`, comment: null }));
+const PROPOSED = task(111, 'Tune the cache', {
+  awaitingYou: ['review'], reviewSummary: { decision: 'CHANGES_REQUESTED', openPoints: 5 },
+  changeRequests: [cr({ reviewId: 211, needsPerson: true, author: 'juan', proposal: { status: 'ready', language: 'es', points: POINTS } })],
+});
+
+for (const lang of LOCALES) {
+  test(`${lang}: points are decided page by page, summed up and only then sent`, async ({ page }) => {
+    const s = textsOf(lang);
+    const d = s.dialogs.decide;
+    await page.setViewportSize({ width: 420, height: 900 });
+    const t = { ...PROPOSED, changeRequests: [{ ...PROPOSED.changeRequests[0], proposal: { status: 'ready', language: lang, points: POINTS } }] };
+    const { sent, errors } = await openBoard(page, { lang, tasks: [t] });
+    await expect(page.locator('.kpi-await-sub')).toContainText(s.kpi.verdict.CHANGES_REQUESTED);
+    await page.locator('.kpi-await').click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.locator('.decide-point')).toHaveCount(4);
+    await expect(dialog.locator('.decide-point').nth(2).getByRole('radio').first()).toContainText(d.choice.issue);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/${lang}-decide.png` });
+    await dialog.getByRole('button', { name: d.acceptAll }).click();
+    await expect(dialog.locator('.decide-summary')).toBeVisible();
+    await dialog.getByRole('button', { name: d.back, exact: true }).click();
+    await dialog.getByRole('button', { name: s.chat.question.next }).click();
+    await dialog.locator('.decide-point').getByRole('radio', { name: d.choice.ignore }).click();
+    await dialog.getByRole('button', { name: d.review }).click();
+    expect(sent).toEqual([]);
+    await dialog.getByRole('button', { name: d.start, exact: true }).click();
+    await expect.poll(() => sent).toEqual([{ path: crPath(111, 211, 'decide'), body: { decisions: { p1: 'do', p2: 'reply', p3: 'issue', p4: 'ignore', p5: 'ignore' } } }]);
+    expect(errors).toEqual([]);
   });
 }
 

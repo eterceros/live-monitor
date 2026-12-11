@@ -23,6 +23,16 @@ export function reportView(project, visible = typeof document === 'undefined' ||
   flushView();
 }
 
+// The language this browser reads in: what the board writes its proposals in.
+let wantedLanguage = null;
+function flushLanguage() {
+  if (wantedLanguage && liveSocket?.readyState === WebSocket.OPEN) liveSocket.send(JSON.stringify({ type: 'language', language: wantedLanguage }));
+}
+export function reportLanguage(language) {
+  wantedLanguage = language;
+  flushLanguage();
+}
+
 export function connectWs(handlers) {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   let socket;
@@ -32,7 +42,7 @@ export function connectWs(handlers) {
     socket = new WebSocket(withToken(`${proto}://${location.host}/ws`));
     liveSocket = socket;
     sentView = null;
-    socket.onopen = () => { handlers.onStatus?.(true); flushView(); };
+    socket.onopen = () => { handlers.onStatus?.(true); flushView(); flushLanguage(); };
     socket.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       handlers[msg.type]?.(msg);
@@ -298,6 +308,11 @@ export const api = {
   cancelPoll: () => send('/api/poll/cancel', undefined, 'POST', POLL_TIMEOUT_MS),
   refreshGit: (project) => send('/api/git/refresh', project ? { project } : undefined, 'POST', GIT_TIMEOUT_MS),
   startCr: (project, issue) => send(`${T(project, issue)}/change-requests/start`),
+  proposeCr: (project, issue, reviewId, body) => send(`${T(project, issue)}/change-requests/${reviewId}/propose`, body),
+  decideCr: (project, issue, reviewId, decisions) => send(`${T(project, issue)}/change-requests/${reviewId}/decide`, { decisions }),
+  // `action`: send | redraft | discard; `kind`: reply | issue.
+  crFollowup: (project, issue, reviewId, kind, action, body) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/followups/${kind}/${action}`, body),
   setActiveCr: (project, issue, reviewId, active, acceptRisk = false) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/active`, acceptRisk ? { active, acceptRisk } : { active }),
   resolveCr: (project, issue, reviewId, force = false) =>

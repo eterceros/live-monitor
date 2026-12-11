@@ -41,6 +41,7 @@ const PROJECT_ROWS = [
   projectRow('demo', 'film', 'Demo'), // i18n-ok: a phase name, the same in every language
   projectRow('artifactConfirm', 'palette'),
   projectRow('readComments', 'note'),
+  projectRow('applyClearPoints', 'check-circle'),
 ];
 
 /** Cuts a catalog sentence at its `{holes}` and puts an element where each one is. */

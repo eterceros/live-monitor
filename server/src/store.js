@@ -287,7 +287,12 @@ class Store extends EventEmitter {
       }
       t.demoBusy = false;
       t.qaBusy = false;
-      for (const cr of t.changeRequests ?? []) delete cr.answerDrafting;
+      for (const cr of t.changeRequests ?? []) {
+        delete cr.answerDrafting;
+        // Their sessions died with the process: proposed again at the next look, drafted again on a click.
+        if (cr.proposal?.status === 'running') delete cr.proposal;
+        for (const f of Object.values(cr.followups ?? {})) if (f.status === 'drafting') f.status = 'failed';
+      }
       // What a failed triage was waiting for dies with the process that waited.
       t.waitingOn = null;
       t.creatingWorktree = false;

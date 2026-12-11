@@ -2,6 +2,8 @@ import React from 'react';
 import Icon from './Icon.jsx';
 import Markdown from './Markdown.jsx';
 import RiskAlert, { DoubtNote } from './RiskAlert.jsx';
+import FollowupDrafts from './FollowupDrafts.jsx';
+import { autoPoints } from '../decide.js';
 import { isDanger } from '../awaiting.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, splitAround } from '../i18n/index.js';
@@ -15,7 +17,7 @@ import { formatDateTime } from '../i18n/format.js';
  * agent writes them, but nothing reaches the reviewer until you have seen the
  * words that will carry your name.
  */
-export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, onStart, onIgnore, onWaiting, onDraft, onDiscard, onPublish, onDraftAnswer, onPublishAnswer, pending = false }) {
+export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, onAcceptRisk, onFollowup, onStart, onIgnore, onWaiting, onDraft, onDiscard, onPublish, onDraftAnswer, onPublishAnswer, pending = false }) {
   const t = useStrings();
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) return null;
@@ -24,7 +26,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
   const drafts = cr.draftReplies ?? [];
   const drafting = cr.status === 'drafting';
   const canAnswer = cr.source === 'comments' && cr.status === 'pending' && (!cr.risk || cr.risk.level === 'safe')
-    && (cr.verdict?.points ?? []).some((p) => p.open && p.kind === 'question');
+    && !cr.decidedAt && (cr.verdict?.points ?? []).some((p) => p.open && p.kind === 'question');
   const danger = isDanger(task, cr);
   const doubtful = cr.risk?.level === 'suspect' && cr.status === 'pending';
 
@@ -47,7 +49,7 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
       </p>
 
       <div className="subpanel-body">
-        {danger && <RiskAlert key={cr.reviewId} task={task} cr={cr} onIgnore={onIgnore} onClose={onClose} onAccept={(id) => onAttend(id, true)} />}
+        {danger && <RiskAlert key={cr.reviewId} task={task} cr={cr} onIgnore={onIgnore} onClose={onClose} onAccept={(id) => onAcceptRisk(id)} />}
         {doubtful && <DoubtNote cr={cr} />}
         {cr.answeredAt && <p className="muted">{t.card.crPanel.answered}</p>}
         {cr.quiet && <p className="muted">{t.card.crPanel.quiet}</p>}
@@ -63,12 +65,20 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onAttend, 
             </ul>
           </>
         )}
-        {!danger && (cr.source === 'comments' || cr.outsider || doubtful || task.activeChangeRequest === cr.reviewId) && cr.status === 'pending' && (
+        {autoPoints(cr).length > 0 && (
+          <>
+            <p className="muted">{cr.auto.status === 'running' ? t.card.crPanel.autoApplying : t.card.crPanel.autoApplied}</p>
+            <ul className="cr-points">{autoPoints(cr).map((p) => <li key={p.id}>{p.summary}</li>)}</ul>
+          </>
+        )}
+        {cr.decidedAt && !cr.auto && <p className="muted">{t.card.crPanel.decided}</p>}
+        <FollowupDrafts key={`fu-${cr.reviewId}`} cr={cr} onFollowup={onFollowup} />
+        {!danger && !cr.decidedAt && cr.status === 'pending' && cr.auto?.status !== 'running' && (
           <div className="cr-draft-actions">
             {task.activeChangeRequest === cr.reviewId ? (
               <button type="button" className="btn btn-primary btn-md" onClick={onStart}><Icon name="play"/> {t.card.cr.fix}</button>
             ) : (
-              <button type="button" className="btn btn-primary btn-md" onClick={() => onAttend(cr.reviewId)}>{t.card.crPanel.attend}</button>
+              <button type="button" className="btn btn-primary btn-md" onClick={() => onDecide(cr.reviewId)}>{t.card.crPanel.decide}</button>
             )}
             {cr.source === 'comments' && (
               <button type="button" className="btn btn-md" onClick={() => onWaiting(cr.reviewId, Boolean(cr.answeredAt || cr.quiet))}>

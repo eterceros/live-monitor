@@ -98,7 +98,8 @@ test('a formal review answered from the board: thread replies are not read back,
   const { task, pr } = await finishedTask();
   const rid = gh.review(pr, 'friend', 'Some changes please', 1, 'rename this variable');
   assert.equal(await poll(task), 1);
-  assert.equal(task.activeChangeRequest, rid, 'a listed reviewer is the active one');
+  assert.ok(!task.activeChangeRequest, 'even a listed reviewer waits for you');
+  assert.deepEqual(waiting(task).map((c) => c.reviewId), [rid]);
   assert.equal(fixesOf(task).length, 0, 'auto-start off: nothing ran');
   const cr = await attend(task, rid);
   await publish(task, rid, 'Renamed the variable as asked.', 4);
