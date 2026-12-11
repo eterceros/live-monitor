@@ -72,7 +72,7 @@ test('a text that already validates is left alone, with no note in the log', asy
 });
 
 test('the PR body is the sealed one when the CLI turn that followed the report was an acknowledgement', async () => {
-  const BODY = '## At a glance: before vs. after\n\nBefore: the net lost the plan. After: it keeps it.\n\nCloses #1\n';
+  const BODY = '## At a glance: before vs. after\n\nBefore: the net lost the plan. After: it keeps it.\n\n## Problem\n\nIt lost the plan.\n\n## Fix\n\nIt keeps it.\n\n## Tests\n\nRan them.\n\nCloses #1\n';
   const sent = [];
   let closed = false;
   let sessions = 0;

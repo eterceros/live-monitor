@@ -42,6 +42,12 @@ Qué cambia y **por qué así**: la decisión de diseño, no la lista de líneas
 
 Qué se añadió y qué se corrió, con **nombres reales** copiados del código y de la salida: rutas de archivo, nombres de tests y de specs. Nada de «added unit tests». Si un test ya existía y ahora cubre el caso, dilo. Si algo no se pudo probar, dilo también.`;
 
+/** A backtick fence longer than any run inside `text`, so quoting it cannot be broken. */
+function fenceFor(text) {
+  const longest = Math.max(0, ...(String(text).match(/`+/g) ?? []).map((run) => run.length));
+  return '`'.repeat(Math.max(4, longest + 1));
+}
+
 /**
  * `{{prFormatSection}}`: which structure the PR body takes, decided from what
  * the watched repository says. The precedence is stated to the agent, not
@@ -67,12 +73,15 @@ export function prFormatSectionFor(repoPath) {
     parts.push(templates.length === 1
       ? 'Este repositorio tiene una plantilla de PR. Sigue su estructura (mismas cabeceras, mismo orden) y rellena cada sección con contenido real; no dejes marcadores ni comentarios de la plantilla:\n'
       : 'Este repositorio tiene varias plantillas de PR. Elige la que corresponde a este cambio, sigue su estructura (mismas cabeceras, mismo orden) y rellena cada sección con contenido real:\n');
-    for (const t of templates) parts.push(`Plantilla \`${t.path}\`:\n\`\`\`\`markdown\n${t.text.replace(/\s+$/, '')}\n\`\`\`\`\n`);
+    for (const t of templates) {
+      const fence = fenceFor(t.text);
+      parts.push(`Plantilla \`${t.path}\`:\n${fence}markdown\n${t.text.replace(/\s+$/, '')}\n${fence}\n`);
+    }
     parts.push('Si una regla explícita del proyecto (nivel 1) pide otra estructura, manda esa regla.\n');
   } else {
     parts.push(`Este repositorio no tiene plantilla de PR. Si ninguna regla explícita del proyecto fija otra estructura, usa esta:\n\n${DEFAULT_PR_FORMAT}\n`);
   }
-  parts.push('Sea cual sea el formato, el cuerpo cierra el issue con la línea `Closes #N` descrita al final de este prompt.');
+  parts.push('Sea cual sea el formato, el cuerpo cierra el issue con la línea `Closes #N` descrita en «El cierre».');
   return parts.join('\n');
 }
 

@@ -48,11 +48,20 @@ SOLO el cuerpo del PR, en Markdown, listo para publicarse tal cual: sin preámbu
 
 <<prFormatSection>>
 
+## Imágenes y vídeo
+
+Por defecto el cuerpo **no lleva imágenes, GIFs ni vídeos**. Solo los lleva si lo pide una de estas dos fuentes:
+
+- **El proyecto**: su descriptor, sus guías o su plantilla de PR dicen que un PR los lleva.
+- **Una persona, para este PR**: lo pide en el cuerpo del issue o en sus comentarios, arriba.
+
+Cuando se piden: enlaza solo algo que ya esté alojado y que hayas comprobado que existe. Tú no puedes subir adjuntos (`gh` no lo permite): si no hay nada alojado, deja la sección con una frase, en el idioma del PR, que diga qué archivo falta arrastrar, para que lo suba una persona. **Nunca inventes un enlace** ni subas un archivo al repositorio para tener uno.
+
 ## El cierre
 
-La última línea del cuerpo, sola y **sin backticks ni valla de código**, escrita tal cual como texto plano: Closes #1719
+Una sola línea, **sin backticks ni valla de código**, escrita tal cual como texto plano: Closes #1719
 
-Dentro de un bloque de código GitHub no la lee, y el issue se queda abierto sin que nadie se entere. Si el formato del proyecto tiene un sitio para enlazar el issue, la línea va ahí.
+Dentro de un bloque de código GitHub no la lee, y el issue se queda abierto sin que nadie se entere. Si el formato del proyecto tiene un sitio para enlazar el issue, la línea va ahí; si no lo tiene, es la última línea del cuerpo.
 
 ## Prohibido
 

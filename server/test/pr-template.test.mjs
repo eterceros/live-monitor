@@ -2,17 +2,14 @@
 // Everything happens in temporary directories.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import path from 'node:path';
+
+import { tempDir } from './teardown.mjs';
 
 import { prTemplatesFor, guideFilesFor, MAX_TEMPLATE_CHARS } from '../src/pr-template.js';
 
-function fakeRepo(t) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-prtpl-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+const fakeRepo = () => tempDir('hfsmon-prtpl-');
 
 function write(repo, rel, text) {
   const file = path.join(repo, rel);

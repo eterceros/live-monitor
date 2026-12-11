@@ -6234,9 +6234,10 @@ async function diffSection(task) {
 /**
  * How the Browser QA went, in one line, or nothing when it never ran.
  *
- * The verdict and the counts and no more: the evidence is screenshots and
- * video, and a PR body here carries neither — naming the files would put paths
- * nobody can open into a document a reviewer reads.
+ * The verdict and the counts and no more: the evidence is screenshots and video
+ * on the local disk, and naming those files would put paths nobody can open into
+ * a document a reviewer reads. Whether a body carries media at all is the
+ * prompt's rule (`pr-body.md`).
  */
 function qaSection(task) {
   const results = task.qa?.results;
@@ -6244,7 +6245,7 @@ function qaSection(task) {
   const { passed = 0, failed = 0, unverified = 0 } = results.counts ?? {};
   return `\nBrowser QA sobre esta misma rama: veredicto ${results.verdict ?? 'sin veredicto'}`
     + ` (${passed} paso(s) pasan, ${failed} fallan, ${unverified} sin verificar).`
-    + ' Cuéntalo en una frase si aporta; no enlaces capturas ni vídeos.\n';
+    + ' Cuéntalo en una frase si aporta. Sus capturas y vídeos son ficheros locales: no los enlaces ni cites sus rutas.\n';
 }
 
 /**

@@ -8,9 +8,9 @@ import './isolate.mjs';
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { tempDir } from './teardown.mjs';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
 
@@ -24,7 +24,7 @@ const pipeline = await import('../src/pipeline.js');
 const { draftPrPhase, markReady, composePrBody, noVerificationLine, hasNoVerification } = pipeline;
 
 // A repository with its own PR template, titration-style.
-const TPL_REPO = mkdtempSync(path.join(tmpdir(), 'pr-tpl-'));
+const TPL_REPO = tempDir('pr-tpl-');
 mkdirSync(path.join(TPL_REPO, '.github'));
 writeFileSync(path.join(TPL_REPO, '.github', 'PULL_REQUEST_TEMPLATE.md'),
   '## What changes\n\n## In plain words\n\n## How to verify\n\n## Links\n\n- Closes #\n');
@@ -50,7 +50,6 @@ before(() => {
   config.identity = { ...(config.identity ?? {}), prSignature: '_SIGNATURE-LINE_' };
 });
 after(() => {
-  rmSync(TPL_REPO, { recursive: true, force: true });
   saveProjects(entries());
   config.identity = { ...(config.identity ?? {}), prSignature: savedSignature };
 });

@@ -1,9 +1,9 @@
 import './isolate.mjs';   // first: isolates the data directory
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { tempDir } from './teardown.mjs';
 import { fileURLToPath } from 'node:url';
 
 import { ALLOWED, renderPrompt, e2eRuleFor, NO_QA_NOTE, validatePrompts, setProjectResolver } from '../src/prompts.js';
@@ -129,19 +129,21 @@ test('validatePrompts passes once fix-gaps.md exists', { skip: !existsSync(path.
 
 // --- pr-body: the format comes from the project (issue #106) ---
 
-test('pr-body without a template renders the default format, with no media ban or board name', () => {
+test('pr-body without a template renders the default format, with media off by default and no board name', () => {
   const text = renderPrompt('pr-body', { ...other(PR), prFormatSection: undefined, projectId: undefined, projectContext: '' });
   for (const needle of ['## At a glance: before vs. after', '| | Before | After |', 'Nada de diagramas', '**Before:** paso', '## Problem', '## Fix', '## Tests']) {
     assert.ok(text.includes(needle), `default format should mention ${needle}`);
   }
   assert.ok(!text.includes('hfs-monitor'), 'the shared template must not name the board');
   assert.ok(!/Tu primera línea es exactamente/.test(text));
-  assert.ok(!/Imágenes, vídeos y GIFs/.test(text), 'the media ban belongs to the project descriptor');
+  assert.ok(text.includes('no lleva imágenes, GIFs ni vídeos'), 'media is off by default');
+  assert.ok(text.includes('**El proyecto**') && text.includes('**Una persona, para este PR**'), 'both ways to allow it');
+  assert.ok(text.includes('Nunca inventes un enlace'));
   assert.ok(text.includes('Closes #7'));
 });
 
 test('pr-body with a repository template quotes it and drops the default format', () => {
-  const repo = mkdtempSync(path.join(tmpdir(), 'prfmt-'));
+  const repo = tempDir('prfmt-');
   try {
     mkdirSync(path.join(repo, '.github'));
     writeFileSync(path.join(repo, '.github', 'pull_request_template.md'), '## What changes\n\n## How to verify\n');
@@ -156,6 +158,18 @@ test('pr-body with a repository template quotes it and drops the default format'
     assert.ok(text.includes('Closes #7'));
   } finally {
     setProjectResolver(null);
-    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('pr-body quotes a template with its own long fences without being broken by them', () => {
+  const repo = tempDir('prfence-');
+  const template = '## What changes\n\n````md\n```js\n```\n````\n\n## How to verify\n';
+  writeFileSync(path.join(repo, 'pull_request_template.md'), template);
+  try {
+    setProjectResolver((id) => (id === 'fence' ? { repoPath: repo } : null));
+    const text = renderPrompt('pr-body', { ...PR, projectId: 'fence', projectContext: '' });
+    assert.ok(text.includes(`\n\`\`\`\`\`markdown\n${template.trimEnd()}\n\`\`\`\`\`\n`), 'the outer fence is longer than any inside');
+  } finally {
+    setProjectResolver(null);
   }
 });

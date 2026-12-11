@@ -1,13 +1,11 @@
 /**
  * The shape of a pull request body, checked before it is published.
  *
- * Two things changed at once. The body used to be assembled by the board from
- * the issue and the commits; now an agent writes it, which is the only way it
- * can say what the change actually does — and also the only way it can drift.
- * And a body in this repository carries no media: screenshots and screen
- * recordings were tried and dropped, because they arrive as
- * `user-attachments` links that die with the upload, they cannot be reviewed
- * as text, and half of them were a GIF of a page loading.
+ * The body used to be assembled by the board from the issue and the commits;
+ * now an agent writes it, which is the only way it can say what the change
+ * actually does — and also the only way it can drift. Whether it may carry
+ * images or video depends on what the project or a person asked, so that rule
+ * lives in the prompt (`pr-body.md`) and is not checked here.
  *
  * So this module checks the frame, not the prose, and only what holds for any
  * format: that the body is not empty, that it closes its issue outside code,
@@ -111,7 +109,7 @@ export function prBodyProblems(body, issueNumber) {
     // nothing. What is checked is that the issue really gets closed.
     if (!new RegExp(`${CLOSES}\\s+#${number}(?!\\d)`, 'i').test(prose)) {
       problems.push(`no dice \`Closes #${number}\`, así que el PR no cerrará la issue:`
-        + ` añade una línea propia con exactamente \`Closes #${number}\` (al final del cuerpo, fuera de bloques de código)`);
+        + ` añade una línea propia con exactamente \`Closes #${number}\` (donde el formato enlace el issue, o al final del cuerpo; siempre fuera de bloques de código)`);
     }
   }
 
