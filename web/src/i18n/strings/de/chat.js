@@ -151,6 +151,13 @@ export default {
     prAutoFailed: 'Die klaren Kommentare von {author} zu PR #{n} konnten nicht ohne Nachfrage angewendet werden. Nichts wurde gepusht; etwaige Commits bleiben im Worktree.',
     prAutoWhy: 'Grund: {why}',
     prAutoWaiting: { one: '{n} Punkt wartet auf deine Entscheidung.', other: '{n} Punkte warten auf deine Entscheidung.' },
+    prAutoCommits: 'Gepushte Commits:',
+    prAutoFiles: 'Geänderte Dateien:',
+    prAutoMoreFiles: 'und {n} weitere',
+    prAutoVerified: 'Verifikation, vollständig, bestanden: {command}',
+    prAutoOutput: 'Ende der Ausgabe, die ihn gestoppt hat',
+    prAutoGithubOk: 'Auf GitHub: nur der Push auf den Branch {branch}. Keine Antwort, kein Merge und kein Issue wurde veröffentlicht.',
+    prAutoGithubNone: 'Auf GitHub: nichts wurde gepusht oder veröffentlicht.',
     delivery: {
       pending: 'erreicht ihn im nächsten Schritt',
       inline: 'mitten im Zug zugestellt',

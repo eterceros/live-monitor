@@ -215,20 +215,53 @@ async function diffOf(task) {
   return r.ok && r.stdout.trim() ? r.stdout : null;
 }
 
-/** Says in the chat what was applied without asking, and what still waits. */
+const clip = (text, max) => (text.length > max ? `…${text.slice(-max)}` : text);
+
+/** What the run left, in a line each, for the plain text of the chat message. */
+function evidenceLines(evidence) {
+  if (!evidence) return [];
+  const lines = [];
+  if (evidence.commits?.length) lines.push(`Commits: ${evidence.commits.map((c) => `${c.sha.slice(0, 7)} ${c.subject}`).join('; ')}.`);
+  if (evidence.files?.length) {
+    const more = evidence.filesTotal > evidence.files.length ? ` and ${evidence.filesTotal - evidence.files.length} more` : '';
+    lines.push(`Files: ${evidence.files.map((f) => `${f.path} (+${f.added ?? '?'} -${f.removed ?? '?'})`).join(', ')}${more}.`);
+  }
+  if (evidence.command) lines.push(`Verification, the whole of it, passed: ${evidence.command}.`);
+  return lines;
+}
+
+/**
+ * Says in the chat what was applied without asking, what reached GitHub and
+ * what did not, and what still waits. It is the record of an action nobody was
+ * asked about, so it carries the evidence and not only the verdict.
+ */
 function reportAuto(task, cr, ok) {
   const done = (cr.proposal?.points ?? []).filter((p) => cr.auto.ids.includes(p.id)).map((p) => p.summary);
   const waiting = askedPoints(cr).length;
   const why = ok ? null : String(cr.auto.why).split('\n')[0].slice(0, 200);
+  // The end of what the verification printed, when it is what stopped the run.
+  const detail = ok ? null : clip(String(cr.auto.why).split('\n').slice(1).join('\n').trim(), 1500) || null;
+  const evidence = ok ? (cr.auto.evidence ?? null) : null;
   const chat = (task.chats ?? [])[0];
   if (chat) {
+    const github = ok
+      ? `On GitHub: only the push to branch ${task.branch}. No reply, merge or issue was published.`
+      : 'On GitHub: nothing was pushed or published.';
     store.pushChat(task, chat, {
       role: 'assistant',
       ts: new Date().toISOString(),
-      text: ok
-        ? `Applied without asking, verified and pushed to PR #${task.prNumber}: ${done.join('; ')}. Waiting for you: ${waiting} point(s).`
-        : `Could not apply ${done.length} clear point(s) on PR #${task.prNumber} without asking; nothing was pushed. Reason: ${why.replace(/\.$/, '')}. Waiting for you: ${waiting} point(s).`,
-      board: { kind: 'prAutoApplied', reviewId: cr.reviewId, author: cr.author, pr: task.prNumber, ok, why, done, waiting },
+      text: [
+        ok
+          ? `Applied without asking, verified and pushed to PR #${task.prNumber}: ${done.join('; ')}.`
+          : `Could not apply ${done.length} clear point(s) on PR #${task.prNumber} without asking; nothing was pushed. Reason: ${why.replace(/\.$/, '')}.`,
+        ...evidenceLines(evidence),
+        github,
+        `Waiting for you: ${waiting} point(s).`,
+      ].join(' '),
+      board: {
+        kind: 'prAutoApplied', reviewId: cr.reviewId, author: cr.author, pr: task.prNumber, ok, why, done, waiting,
+        branch: task.branch ?? null, prUrl: task.prUrl ?? null, evidence, detail,
+      },
     });
   }
 }

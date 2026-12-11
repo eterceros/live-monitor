@@ -19,6 +19,7 @@ let proposal = [];
 let trusted = true;
 let blocked = null;
 let outcome = null;
+let evidence = null;
 decide.decideHooks.hasWorktree = async () => true;
 decide.decideHooks.diff = async () => 'diff --git a/a.js b/a.js\n+foo';
 decide.decideHooks.query = async (o) => {
@@ -35,6 +36,7 @@ pipeline.pipelineHooks.runChangeRequest = async (task, cr) => {
   if (outcome) throw new Error(outcome);
   cr.status = 'fixed';
   store.setState(task, 'waiting_approval');
+  if (auto && evidence) cr.auto = { ...cr.auto, evidence };
   if (auto) pipeline.pipelineHooks.endAuto(task, cr, blocked);
 };
 const fixesOf = (task) => fixes.filter((f) => f.issue === task.issue);
@@ -98,6 +100,37 @@ test('the clear points are applied and the rest wait; a later decision does not 
   assert.equal(second.auto, false);
   assert.match(second.brief, /charlie/);
   assert.doesNotMatch(second.brief, /alpha/);
+});
+
+test('the chat keeps the evidence of what was done unasked, and says what GitHub did and did not get', async () => {
+  evidence = {
+    commits: [{ sha: 'abcdef0123456789', subject: 'fix(orders): reject non-number amount' }],
+    files: [{ path: 'orders.js', added: 3, removed: 1 }, { path: 'orders.test.js', added: 8, removed: 0 }],
+    filesTotal: 3,
+    command: 'npm test',
+  };
+  try {
+    const { task } = await reviewed([clear('alpha rename')]);
+    const [message] = said(task);
+    assert.deepEqual(message.board.evidence, evidence);
+    assert.equal(message.board.branch, task.branch);
+    for (const part of [/abcdef0 fix\(orders\)/, /orders\.js \(\+3 -1\)/, /and 1 more/, /whole of it, passed: npm test/, /only the push to branch/, /No reply, merge or issue was published/]) {
+      assert.match(message.text, part);
+    }
+  } finally { evidence = null; }
+});
+
+test('a failed run keeps the end of what stopped it and says nothing reached GitHub', async () => {
+  outcome = 'verification failed: npm test\nthe end of its output\nAssertionError: expected 1';
+  try {
+    const { task } = await reviewed([clear('alpha rename')]);
+    const [message] = said(task);
+    assert.equal(message.board.ok, false);
+    assert.equal(message.board.why, 'verification failed: npm test');
+    assert.match(message.board.detail, /AssertionError: expected 1/);
+    assert.equal(message.board.evidence, null);
+    assert.match(message.text, /nothing was pushed or published/);
+  } finally { outcome = null; }
 });
 
 test('a missing or doubtful field asks', async () => {

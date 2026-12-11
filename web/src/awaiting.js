@@ -15,6 +15,10 @@ export const waitingRequest = (task) => {
 export const draftRequest = (task) => (task?.changeRequests ?? []).find((c) => c.status !== 'superseded'
   && Object.values(c.followups ?? {}).some((f) => f.status === 'ready' || f.status === 'failed')) ?? null;
 
+/** The request whose clear points the board applied and pushed unasked, or null. */
+export const autoAppliedRequest = (task) => (task?.changeRequests ?? []).find((c) => c.auto?.status === 'done'
+  && !['resolved', 'superseded'].includes(c.status)) ?? null;
+
 /** The harmful one a task is holding, or null. */
 export const dangerRequest = (task) => (task?.changeRequests ?? []).find((c) => isDanger(task, c)) ?? null;
 
