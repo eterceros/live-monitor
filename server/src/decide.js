@@ -456,7 +456,9 @@ export async function decide(key, reviewId, decisions) {
 }
 
 const pointsFor = (cr, choice) => askedPoints(cr).filter((p) => cr.decisions?.[p.id] === choice);
-const listed = (points) => points.map((p, i) => `${i + 1}. ${p.quote || p.summary}`).join('\n');
+// A quoted sentence alone can mean nothing («add that check»): the drafts get
+// what the point is about and then the reviewer's words.
+const listed = (points) => points.map((p, i) => `${i + 1}. ${p.summary}${p.quote && p.quote !== p.summary ? `\n   The reviewer's words: ${p.quote}` : ''}`).join('\n');
 
 async function draftReply(task, cr) {
   const prompt = [

@@ -89,6 +89,19 @@ test('only accepted points reach the fix; the reply and the issue wait for a cli
   await assert.rejects(decide.sendFollowup(task.issue, cr.reviewId, 'reply', {}), /already done/);
 });
 
+test('the drafts are told what each point is about, not only the quoted words', async () => {
+  const { task, cr } = await reviewed([
+    point('add a test for the new type check', 'reply', { quote: 'And a test for it.' }),
+    point('retry the upload', 'issue', { quote: 'One more thing.' }),
+  ]);
+  const before = prompts.length;
+  await decide.decide(task.issue, cr.reviewId, { p1: 'reply', p2: 'issue' });
+  await decide.sessionsSettled();
+  const sent = prompts.slice(before).map((o) => o.prompt).join('\n');
+  assert.match(sent, /add a test for the new type check\n\s+The reviewer's words: And a test for it\./);
+  assert.match(sent, /retry the upload\n\s+The reviewer's words: One more thing\./);
+});
+
 test('with no change accepted no fix runs, and everything ignored closes the request', async () => {
   const one = await reviewed([point('delta rewrite', 'do')]);
   await decide.decide(one.task.issue, one.cr.reviewId, { p1: 'ignore' });
