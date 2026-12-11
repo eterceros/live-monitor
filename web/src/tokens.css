@@ -162,6 +162,11 @@
   --on-amber: #0b0f14;                                  /* text on solid amber */
   --danger-solid: #c92f33;                              /* solid destructive confirm */
   --amber-soft-fg: #fbcb71;                             /* sub-title of the "waiting for you" count */
+  /* who speaks in the chat: you, Claude, the board (label + time colour) */
+  --who-you: var(--accent);
+  --who-claude: #e08a68;
+  --who-board: var(--amber-soft-fg);
+  --font-reading: Charter, 'Bitstream Charter', 'Sitka Text', Cambria, Georgia, serif;
   --project-card: #2a2737;                              /* the project chat's card */
 
   /* charts */
@@ -285,6 +290,9 @@
   --on-amber: #ffffff;                 /* #9a6200 is dark: white text, 4.9:1 */
   --danger-solid: #c42f2f;
   --amber-soft-fg: #7a4d00;
+  --who-you: #005b6d;
+  --who-claude: #a8421d;
+  --who-board: #7a4d00;
   --on-solid-soft: rgba(255, 255, 255, 0.92);
 
   /* charts */

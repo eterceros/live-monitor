@@ -48,9 +48,9 @@ test('only Claude is rendered as Markdown; you and Claude are told apart at a gl
   assert.match(src, /const voice = m\.role === 'assistant' \? splitVoice\(m\.text\) : null/);
   assert.equal((src.match(/<Markdown /g) ?? []).length, 1);
   // Direction A of the design canvas: your bubble is accent-tinted with an accent bar on the right; Claude has a grey bar on the left.
-  assert.match(css, /\.cb-user \{[^}]*background: color-mix\(in srgb, var\(--accent\) 10%, var\(--col\)\)/);
-  assert.match(css, /\.cb-user \{[^}]*box-shadow: inset -3px 0 0 var\(--accent\)/);
-  assert.match(css, /\.cb-claude \{[^}]*box-shadow: inset 2px 0 0 var\(--line-strong\)/);
+  assert.match(css, /\.cb-user \{[^}]*background: color-mix\(in srgb, var\(--accent\) 14%, var\(--col\)\)/);
+  assert.match(css, /\.cb-user \{[^}]*border: 2px solid var\(--accent\)/);
+  assert.match(css, /\.cb-claude \{[^}]*border-left: 6px solid var\(--who-claude\)/);
   assert.doesNotMatch(css, /\.cb-claude \{[^}]*accent/, 'Claude carries no cyan');
 });
 
@@ -67,9 +67,9 @@ test('no old aliases in the bubbles', () => {
   assert.doesNotMatch(src, /className="stop /);
 });
 
-test('a waiting board card carries the amber stripe', () => {
-  assert.match(css, /\.cb-board--wait \{[^}]*color-mix\(in srgb, var\(--amber\) 8%, var\(--card\)\)/);
-  assert.match(css, /inset 3px 0 0 var\(--amber\)/);
+test('a waiting board card is framed in amber', () => {
+  assert.match(css, /\.cb-board--wait \{[^}]*color-mix\(in srgb, var\(--amber\) 10%, var\(--card\)\)/);
+  assert.match(css, /\.cb-board--wait \{[^}]*border: 2px solid var\(--amber\)/);
 });
 
 test('a pending question that is not the live one stays at rest', () => {
