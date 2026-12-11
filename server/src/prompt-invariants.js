@@ -43,7 +43,7 @@
  * be trusted.
  *
  * Only templates that carry `{{projectContext}}` can hold entries — `fix`,
- * `triage` and `plan-task` today. That is not a convention, it is where the
+ * `triage`, `plan-task` and `pr-body` today. That is not a convention, it is where the
  * block is inserted: inside the value of that variable, never appended to the
  * end of a render. `prompt-invariants.test.mjs` checks the table against
  * `ALLOWED` so an entry for a template without the variable is caught there.

@@ -8,6 +8,9 @@ import './isolate.mjs';
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { tempDir } from './teardown.mjs';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
 
@@ -20,6 +23,12 @@ const { ensureClosesLine } = await import('../src/prbody.js');
 const pipeline = await import('../src/pipeline.js');
 const { draftPrPhase, markReady, composePrBody, noVerificationLine, hasNoVerification } = pipeline;
 
+// A repository with its own PR template, titration-style.
+const TPL_REPO = tempDir('pr-tpl-');
+mkdirSync(path.join(TPL_REPO, '.github'));
+writeFileSync(path.join(TPL_REPO, '.github', 'PULL_REQUEST_TEMPLATE.md'),
+  '## What changes\n\n## In plain words\n\n## How to verify\n\n## Links\n\n- Closes #\n');
+
 const SUITE = { relativeCwd: '.', installCommand: 'npm install', testCommand: 'npm test', env: { CI: '1' } };
 const base = (id, extra = {}) => ({
   id, name: id, repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot,
@@ -29,6 +38,7 @@ const entries = () => [
   { id: 'hfs', name: 'hfs', repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot, repo: config.github.repo ?? null, assignee: config.github.assignee, reviewer: config.github.reviewer, overrides: {} },
   base('bare-en'),
   base('bare-es', { language: 'es' }),
+  base('tpl', { repoPath: TPL_REPO }),
   base('suite', { overrides: { e2e: SUITE, stack: null }, reviewer: 'alice' }),
   base('noreviewer', { lastReviewer: 'bob' }),
   base('sig-empty', { overrides: { e2e: SUITE, stack: null, identity: { prSignature: '' } } }),
@@ -162,7 +172,7 @@ test('la fase de pruebas se salta sin test command, lo dice y marca verification
 // ---------------------------------------------------------------------------
 // composePrBody: la sesión de verdad, contra el SDK de mentira
 
-const GOOD_BODY = '## At a glance: before vs. after\n\nBefore: it crashed. After: it works.\n';
+const GOOD_BODY = '## At a glance: before vs. after\n\nBefore: it crashed. After: it works.\n\n## Problem\n\nIt crashed.\n\n## Fix\n\nIt works.\n\n## Tests\n\nRan them.\n';
 const uuidOf = (s) => s.sent[0]?.uuid;
 const tick = () => new Promise((resolve) => { setImmediate(resolve); });
 
@@ -220,13 +230,57 @@ test('composePrBody: un cuerpo en español en un proyecto en inglés se pide otr
 
 test('composePrBody: un proyecto en español no se rechaza por el idioma', async () => {
   const task = taskOf('bare-es');
-  const spanish = `## At a glance: before vs. after\n\nAntes el servicio fallaba siempre. Ahora funciona y además respeta las opciones.\n`;
+  const spanish = `## At a glance: before vs. after\n\nAntes el servicio fallaba siempre. Ahora funciona y además respeta las opciones.\n\n## Problem\n\nFallaba.\n\n## Fix\n\nAhora funciona.\n\n## Tests\n\nSe probó.\n`;
   const sdk = fakeSdk([spanish]);
   try {
     const body = await composePrBody(task, issueOf(task));
     assert.equal(sdk.state.prompts.length, 1);
     assert.match(body, /Sin verificación automática/);
     assert.match(body, new RegExp(`Closes #${task.issue}\\b`));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: a project with its own PR template gets a body in that structure accepted at once', async () => {
+  const task = taskOf('tpl');
+  const own = '## What changes\n\nIt works now.\n\n## In plain words\n\nIt no longer crashes.\n\n## Architecture decisions\n\nNone.\n\n## How to verify\n\nRun it.\n\n## Links\n\n- Closes #' + task.issue + '\n';
+  const sdk = fakeSdk([own]);
+  try {
+    const body = await composePrBody(task, issueOf(task));
+    assert.equal(sdk.state.prompts.length, 1, 'no second attempt');
+    assert.ok(body.startsWith('## What changes'), body);
+    assert.ok(!body.includes('At a glance'));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: a project with no template still gets the default format', async () => {
+  const task = taskOf('bare-en');
+  const sdk = fakeSdk([GOOD_BODY]);
+  try {
+    const body = await composePrBody(task, issueOf(task));
+    assert.equal(sdk.state.prompts.length, 1);
+    assert.ok(body.startsWith('## At a glance: before vs. after'));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: a body off the default structure is asked for again, then accepted with a warning', async () => {
+  const task = taskOf('bare-en');
+  const off = '## Summary\n\nIt works now.\n\nCloses #' + task.issue + '\n';
+  const sdk = fakeSdk([off, off]);
+  try {
+    const body = await composePrBody(task, issueOf(task));
+    assert.equal(sdk.state.prompts.length, 2, 'asked once more');
+    assert.ok(body && body.startsWith('## Summary'), String(body));
+    assert.equal(task.prBody, body, 'not the fallback body');
+    assert.ok(task.log.some((l) => /does not follow the expected structure/.test(l.line)));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: a body that fails the hard checks twice still falls back', async () => {
+  const task = taskOf('bare-en');
+  const sdk = fakeSdk(['## At a glance: before vs. after\n\n```\nunclosed\n', '## At a glance: before vs. after\n\n```\nunclosed\n']);
+  try {
+    assert.equal(await composePrBody(task, issueOf(task)), null);
+    assert.equal(task.prBody, null);
   } finally { sdk.restore(); }
 });
 

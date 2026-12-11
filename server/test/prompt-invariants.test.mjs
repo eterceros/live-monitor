@@ -79,7 +79,7 @@ test('la tabla se valida sola y no repite ids', () => {
 });
 
 test('solo declara plantillas que pueden llevar el bloque', () => {
-  assert.deepEqual(CARRIERS, ['triage', 'fix', 'plan-task'],
+  assert.deepEqual(CARRIERS, ['triage', 'fix', 'pr-body', 'plan-task'],
     'cambió qué plantillas tienen `{{projectContext}}`: revisa dónde se inyecta el respaldo');
 
   for (const [projectId, byTemplate] of Object.entries(PROMPT_INVARIANTS)) {
@@ -131,6 +131,7 @@ const SIN_DESCRIPTOR = {
     'hfs/fix/r6-specs-dirty',
     'hfs/fix/explicit-staging',
   ],
+  'pr-body': [],
   'plan-task': ['hfs/plan-task/check-per-crate'],
 };
 
@@ -161,7 +162,9 @@ test('sin descriptor, el respaldo repone las frases que las plantillas soltaron'
       `${template}.md: el respaldo no repuso lo que se esperaba. Si una frase volvió a la `
       + 'plantilla, quítala de esta lista; si dejó de reponerse sin volver a ninguna parte, es '
       + 'una degradación del prompt.');
-    assert.ok(text.includes(BACKSTOP_HEADING), `falta la cabecera del bloque en ${template}.md`);
+    // Sin entradas en el inventario no hay bloque que insertar.
+    assert.equal(text.includes(BACKSTOP_HEADING), SIN_DESCRIPTOR[template].length > 0,
+      `cabecera del bloque en ${template}.md`);
     for (const entry of invariantsFor('hfs', template)) {
       if (!SIN_DESCRIPTOR[template].includes(entry.id)) continue;
       assert.ok(text.includes(invariantText(entry)),

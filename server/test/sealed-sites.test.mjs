@@ -98,7 +98,7 @@ const readTagged = (t) => (t.includes(TAGGED) ? { ok: true, value: { fine: true 
 const VERDICT = `TRIAGE_RESULT: ${JSON.stringify({ complexity: 'simple', reason: 'r', summary: 'Una línea.' })}`;
 const ADVISOR_PLAN = `${ADVISOR_PLAN_HEADING}\n\n${'Enfoque, archivos y orden, partes en paralelo y riesgos a vigilar. '.repeat(10)}`.trim();
 const WAITING = 'Los subagentes siguen explorando; continúo con el plan cuando informen.';
-const BODY = '## At a glance: before vs. after\n\nBefore: the net lost the plan. After: it keeps it.\n';
+const BODY = '## At a glance: before vs. after\n\nBefore: the net lost the plan. After: it keeps it.\n\n## Problem\n\nIt lost the plan.\n\n## Fix\n\nIt keeps it.\n\n## Tests\n\nRan them.\n';
 const STEPS = `## Preparación\n\nHaz esto.\n\n## Pasos\n\n1. Abre la URL.\n${PLAN_LINE}`;
 const REPLIES = 'Done.\nREVIEW_REPLIES: {"replies":[{"threadId":"T1","body":"Fixed in the latest commit."}],"summary":"All threads are addressed."}';
 
