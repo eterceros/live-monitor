@@ -59,6 +59,7 @@ import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from '.
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
 import { hasScopes, planScopes, describePlan } from './testscope.js';
 import { withVoiceRule } from './voice.js';
+import { takeAnswerMark } from './answermark.js';
 import { IDLE_PR_STATES, decide as decideConflict, pickToStart, maxParallelOf, maxAttemptsOf, unsafeConflicts, resolutionNotes } from './conflicts.js';
 import { choosePrTitle, prTypeFor, PR_TITLE_MAX } from './prtitle.js';
 import { canAutoStart, modeOf, resumeStateFor, keepsForced, newestFirst, SETTABLE_MODES } from './mode.js';
@@ -84,7 +85,7 @@ import { condenseVideo } from './video.js';
 import { continuationBrief } from './fixbrief.js';
 import { resolveModel } from './models.js';
 import { normalizeQuestions, validateAnswers, describeAnswers, boardQuestion, readBoardDecision } from './questions.js';
-import { PLANS_DIR, planDirFor, pickPlanFile, skipMessage, reviseMessage, approveMessage, timeoutMessage } from './plans.js';
+import { PLANS_DIR, planDirFor, pickPlanFile, skipMessage, movedOnMessage, reviseMessage, approveMessage, timeoutMessage } from './plans.js';
 import {
   newPlanRecord, applySelection, runPlan, stopPlan, continuePlan, planSummaryLine, parallelismReportLine,
 } from './planexec.js';
@@ -6745,7 +6746,11 @@ export function chatHooks(task, chat, live) {
         const parts = [];
         const news = drainNews(chat);
         if (news) parts.push(`[Aviso del tablero, mientras trabajabas]\n${news}`);
-        for (const note of drainNotes(chat)) {
+        // Not on the call that parks a question or a plan: a message typed
+        // then releases the question first (`releaseQuestionForChat`), and
+        // «entregado a mitad de turno» must not be claimed before it happens.
+        const asking = input?.tool_name === 'AskUserQuestion' || input?.tool_name === 'ExitPlanMode';
+        for (const note of asking ? [] : drainNotes(chat)) {
           parts.push(`[Mensaje del usuario, mientras trabajabas — contéstale en tu respuesta y sigue]\n${note.text}${attachmentsNote(note.attachments)}`);
           markDelivery(task, chat, note.messageId, 'inline');
         }
@@ -7230,6 +7235,105 @@ async function findPlan(task, chat, live, input) {
 }
 
 /**
+ * Closes what a chat was waiting on: the parked call gets its result, the card
+ * its final state, the chat stops saying it waits. Shared by the dialog's
+ * answer and by a message typed in the chat that leaves the question behind.
+ */
+function settlePending(task, chat, live, entry, message, result, patch) {
+  live.pending.delete(chat.pending.id);
+  chat.pending = null;
+  chat.activity = 'pensando…';
+  store.updateChat(task, chat, message, { patch: { ...patch, decidedAt: new Date().toISOString() } });
+  store.touch(task);
+  entry.resolve(result);
+}
+
+/**
+ * A question of Claude's must never hold the conversation: a message typed
+ * while it waits releases the parked call (closing the dialog means «not now»,
+ * and questions may pile up unanswered for good). The board cannot tell whether
+ * the message answers the question, so it does not guess: the message rides in
+ * the release itself, with its files and the voice rule, and Claude is told to
+ * open its reply with {@link ANSWER_MARK} only if it does. The card reads
+ * «released» and waits for that reply (`awaitsMark`); `settleAnswerMark` turns
+ * it into «answered in the chat» when the mark comes.
+ *
+ * The board's own questions and the plan are not touched: a loose line of text
+ * must never approve a command, and a plan has its own review.
+ *
+ * @returns {boolean} whether the message went with the release; `false` when
+ *   nothing was waiting any more, and then it goes the usual way.
+ */
+function releaseQuestionForChat(task, chat, { text = '', attachments = [], voice = false } = {}) {
+  const live = liveChats.get(liveKey(ownerKeyOf(task), chat.id));
+  const entry = live?.pending.get(chat.pending.id);
+  const card = chat.messages.find((m) => m.id === chat.pending.messageId);
+  if (!entry || !card) {
+    // Nobody is waiting on it any more: a stale mark must not hold the chat.
+    if (live) expirePending(task, chat, live, 'the process was gone');
+    else { chat.pending = null; store.touch(task); }
+    return false;
+  }
+  // Only the last released card waits for the mark.
+  disarmAnswerMark(task, chat);
+  const reply = (files, failed = '') => ({ behavior: 'deny', message: withVoiceRule(movedOnMessage(text, `${attachmentsNote(files)}${failed}`), voice) });
+  // The question is claimed now (the dialog's answer must lose from here on),
+  // but the files reach Claude where it reads them, as in a turn: on a runner,
+  // `putAttachment` copies them and hands back the path there. The parked call
+  // waits for that copy; a copy that fails still releases it, saying so.
+  const result = attachments.length
+    ? Promise.resolve()
+      .then(() => {
+        const machine = machineOf(task);
+        return Promise.all(attachments.map(async (a) => ({ ...a, path: await machine.putAttachment(ownerDirName(task), a.path, a.name) })));
+      })
+      .then((files) => reply(files), (e) => {
+        store.addLog(task, 'chat', `⚠️ «${chat.title}»: the files of the message typed in the chat could not be copied (${reasonOf(e)})`);
+        return reply([], `\n\nEl usuario adjuntó archivos que no se pudieron copiar a esta máquina (${attachments.map((a) => a.name).join(', ')}): díselo si los necesitas.`);
+      })
+    : reply([]);
+  settlePending(task, chat, live, entry, card, result, {
+    status: 'skipped', via: 'chat', awaitsMark: true, chatText: String(text).trim().slice(0, CHAT_TEXT_MAX),
+  });
+  // The call's own result is that release, addressed to Claude: the activity
+  // tree shows what was typed instead, as a call that went fine.
+  if (card.toolUseId) (live.releasedCalls ??= new Map()).set(card.toolUseId, String(text).trim());
+  store.addLog(task, 'chat', `«${chat.title}»: the question was released by a message typed in the chat`);
+  return true;
+}
+
+/** How much of the typed message a card quotes once it answered the question. */
+const CHAT_TEXT_MAX = 300;
+
+/** The released card still waiting to learn whether the message answered it. */
+const armedCard = (chat) => chat.messages.findLast((m) => m.role === 'question' && m.awaitsMark === true);
+
+/**
+ * The window for the mark closes: the turn ended, the session closed, a new
+ * turn starts (after a restart, too: the flag is on the card, on disk). The
+ * card keeps its neutral «released».
+ */
+function disarmAnswerMark(task, chat) {
+  for (const m of chat.messages) {
+    if (m.role === 'question' && m.awaitsMark === true) store.updateChat(task, chat, m, { patch: { awaitsMark: false } });
+  }
+}
+
+/**
+ * A text of Claude's while a released card waits: with the mark, the card says
+ * the chat answered it. Without, nothing changes yet — the reply may open with
+ * a line, a tool call, and only then the text that carries the mark — and the
+ * card keeps waiting until the turn ends (`disarmAnswerMark`).
+ */
+function settleAnswerMark(task, chat, marked) {
+  if (!marked) return;
+  const card = armedCard(chat);
+  if (!card) return;
+  store.updateChat(task, chat, card, { patch: { awaitsMark: false, answeredViaChat: true } });
+  store.addLog(task, 'chat', `«${chat.title}»: Claude says the message typed in the chat answered the question`);
+}
+
+/**
  * The person answered: a question (`answers` / `skip`), or a plan
  * (`approve` + `selected` / `revise` + `feedback`). First answer wins; a
  * second one, or one for a question that is gone, is refused with 409.
@@ -7247,14 +7351,7 @@ export async function answerChatPending(issue, chatId, body = {}, { placed = [] 
   const message = chat.messages.find((m) => m.id === chat.pending.messageId);
   if (!entry || !message) { if (live) expirePending(task, chat, live, 'the process was gone'); else { chat.pending = null; store.touch(task); } throw gone(); }
 
-  const settle = (result, patch) => {
-    live.pending.delete(body.id);
-    chat.pending = null;
-    chat.activity = 'pensando…';
-    store.updateChat(task, chat, message, { patch: { ...patch, decidedAt: new Date().toISOString() } });
-    store.touch(task);
-    entry.resolve(result);
-  };
+  const settle = (result, patch) => settlePending(task, chat, live, entry, message, result, patch);
 
   if (entry.kind === 'question') {
     if (body.decision === 'skip') {
@@ -8517,6 +8614,7 @@ function onChatEvent(task, chat, live, ev) {
 
     case 'turn_end':
       chat.lastTurnAt = new Date().toISOString();
+      disarmAnswerMark(task, chat);
       if (!live.session.busy) {
         forgetOpencodeCalls(live);
         dropIfEmpty(task, chat, live.activity);
@@ -8536,7 +8634,12 @@ function onChatEvent(task, chat, live, ev) {
       // `noteClosableOf` reads it when the turn ends and the card offers the
       // button. Left in, the bubble would show raw JSON — which is exactly
       // what the day the line shipped without a reader looked like.
-      const said = stripTaggedLine(ev.text, 'CLOSABLE');
+      // The mark of a reply that answered a released question
+      // (`answermark.js`): always removed, read only while a card waits for
+      // it, and before any return below — it may be the whole block.
+      const { text: unmarked, marked } = takeAnswerMark(ev.text);
+      settleAnswerMark(task, chat, marked);
+      const said = stripTaggedLine(unmarked, 'CLOSABLE');
       if (!said.trim()) return;   // the line was the whole message
       // A turn the process started by itself (a background command finished)
       // tends to re-announce the same pending question, word for word, after
@@ -8592,6 +8695,7 @@ function onChatEvent(task, chat, live, ev) {
       // its tree would spin in the panel for good (seen on #1069).
       for (const stop of live.tails.values()) stop();
       live.tails.clear();
+      disarmAnswerMark(task, chat);
       // A question parked in that process can never be answered either.
       if (chat.pending && clearsWithTurn(chat.pending)) expirePending(task, chat, live, 'the session closed');
       let cut = 0;
@@ -8626,6 +8730,16 @@ function onChatEvent(task, chat, live, ev) {
   // file: the path of that Write is the surest way to find the plan back.
   if (ev.kind === 'tool' && chat.planMode && !ev.parentId && (ev.name === 'Write' || ev.name === 'Edit') && ev.args?.file_path) {
     live.planFile = ev.args.file_path;
+  }
+
+  // An AskUserQuestion released by a message typed in the chat ends «denied»
+  // with the instruction Claude reads (and the mark in it). That is not a
+  // failure, and not for the panel or the stored tree: the item shows what was
+  // typed and ends done. Claude got the full text already.
+  if (ev.kind === 'tool_end' && !ev.parentId && live.releasedCalls?.has(ev.id)) {
+    const typed = live.releasedCalls.get(ev.id);
+    live.releasedCalls.delete(ev.id);
+    ev = { ...ev, ok: true, denied: false, structured: null, output: typed };
   }
 
   // A late event aimed at an old project-chat turn whose detail went cold:
@@ -8715,7 +8829,7 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
   // whose first message was `/model` used to be called «model».
   const command = parseCommand(text);
   const own = command && boardCommand(command.name);
-  if (own) {
+  if (own && !own.asks) {
     runBoardCommand(task, chat, own.name, command.args);
     return;
   }
@@ -8746,6 +8860,13 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
   // turn, which is where the conversation picks up.
   const planRunning = ['running', 'asking'].includes(chat.plan?.status);
   const lk = liveKey(ownerKeyOf(task), chat.id);
+  // A question of Claude's does not block what is typed: it is released, and
+  // the message reaches Claude inside the release, at once.
+  if (!command && !chat.blocked && chat.pending?.kind === 'question' && chat.pending.source !== 'board'
+    && releaseQuestionForChat(task, chat, { text, attachments, voice })) {
+    markDelivery(task, chat, message.id, 'inline');
+    return;
+  }
   // A blocked chat (a project not authorised on its runner) holds a message
   // back: what is typed meanwhile waits behind it, and no turn starts.
   if (chat.blocked || planRunning || starting.has(lk) || (chat.busy && liveChats.get(lk)?.session.alive)) {
@@ -8761,7 +8882,23 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
     store.updateChat(task, chat, message, { patch: { delivery: 'pending' } });
     return;
   }
+  // `/pending` is a request, not a command: it goes to the model as a message
+  // (the quota gate and the busy refusal above already treated it as a command).
+  if (own?.asks) {
+    runTurn(task, chat, pendingRequest(command.args), [], { voice, command: null });
+    return;
+  }
   runTurn(task, chat, text, attachments, { voice, command });
+}
+
+/**
+ * What `/pending` is turned into: the fixed request of `chat-pending.md`. `about`
+ * is the time and first words of an older message of Claude's, when the button was
+ * pressed on one that is not the last.
+ */
+export function pendingRequest(about = '') {
+  const which = String(about ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  return renderPrompt('chat-pending', { about: which ? `\n\nMe refiero a un mensaje tuyo anterior (hora y primeras palabras): ${which}` : '' });
 }
 
 /** How long the session's command list may take before the menu makes do without it. */
@@ -8789,7 +8926,7 @@ function noteCommandDone(task, chat, live, name, resultText) {
     store.addChat(task, chat.id, 'assistant', `⚠️ /${name} failed: ${turn.compactError}`);
     return;
   }
-  const out = String(resultText ?? '').trim();
+  const out = takeAnswerMark(String(resultText ?? '')).text.trim();
   if (out) {
     store.addChat(task, chat.id, 'assistant', out);
     return;
@@ -8971,6 +9108,7 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
   // stay behind it.
   if (chat.blocked) return;
   if (!text && !(chat.notes ?? []).length) return;
+  disarmAnswerMark(task, chat);
   // A slash command (`{ name, args }`, from `sendChat`): sent alone, see below.
   const command = opts.command ?? null;
   const holder = isHolder(task);

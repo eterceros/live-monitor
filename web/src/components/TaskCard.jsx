@@ -27,7 +27,7 @@ import { nextTap, TAP_SLOP_PX, TAP_IGNORE } from '../doubleTap.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { machineColour } from '../machineColor.js';
 import { DangerBadge } from './RiskAlert.jsx';
-import { autoAppliedRequest, dangerRequest, waitingRequest } from '../awaiting.js';
+import { autoAppliedRequest, dangerRequest, draftRequest, waitingRequest } from '../awaiting.js';
 import CardProgress from './CardProgress.jsx';
 import { autoPoints } from '../decide.js';
 import { fill, plural, splitAround, strings } from '../i18n/index.js';
@@ -633,6 +633,12 @@ export default function TaskCard({
         <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
           onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, waitingRequest(task).reviewId); }}>
           <Icon name="note" /> {fill(t.requestWaits, { author: waitingRequest(task).author })}
+        </button>
+      )}
+      {!expanded && !dangerRequest(task) && waitingRequest(task) && draftRequest(task) && draftRequest(task).reviewId !== waitingRequest(task).reviewId && (
+        <button type="button" className="btn btn-ghost btn-sm tc-ask-line"
+          onClick={(e) => { e.stopPropagation(); h.onOpenCr(task.issue, draftRequest(task).reviewId); }}>
+          <Icon name="pencil" /> {t.requestDraftsToo}
         </button>
       )}
       {!expanded && !dangerRequest(task) && autoAppliedRequest(task) && (

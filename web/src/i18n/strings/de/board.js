@@ -109,6 +109,7 @@ export default {
     etaTitle: 'Phase {phase}, {n} von {total}. Schätzung bis zum PR',
     etaTitleNoPr: 'Phase {phase}, {n} von {total}. Schätzung bis zum Ende',
     requestWaits: '@{author} wartet auf deine Entscheidung · Öffnen',
+    requestDraftsToo: 'Entwürfe einer anderen Review liegen auch bereit · Öffnen',
     requestApplied: { one: '@{author}: {n} Punkt ohne Nachfrage angewendet und gepusht · Öffnen', other: '@{author}: {n} Punkte ohne Nachfrage angewendet und gepusht · Öffnen' },
     wallTitle: 'Arbeitszeit des Agenten an dieser Aufgabe',
     reopened: 'Wieder geöffnet',

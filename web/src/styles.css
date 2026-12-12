@@ -591,6 +591,8 @@ mark.hit { background: rgba(79, 142, 247, 0.3); color: inherit; border-radius: 2
   background: var(--card); border: 1px solid var(--card-border); border-radius: var(--r-md);
   padding: 9px 10px; color: var(--text); font: inherit; cursor: pointer;
 }
+.option-card { user-select: text; -webkit-user-select: text; }
+.option-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .option-card:hover { border-color: var(--line-strong); }
 .option-card.is-on { border-color: var(--accent); background: var(--info-bg); }
 .option-mark {

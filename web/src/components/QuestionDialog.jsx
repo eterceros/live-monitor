@@ -94,6 +94,8 @@ function ChoiceDialog({
   const answered = (question) => answerOf(question) !== null;
   const allAnswered = questions.every(answered);
 
+  // The option cards are not buttons, so their words can be selected and copied: a click that ends a drag over text picks nothing.
+  const hasSelection = () => (window.getSelection?.()?.toString() ?? '') !== '';
   const pick = (label) => setDraft((prev) => {
     const cur = prev[q.question];
     if (label === OTHER) return { ...prev, [q.question]: { ...cur, useOther: !cur.useOther, picked: q.multiSelect ? cur.picked : [] } };
@@ -219,16 +221,18 @@ function ChoiceDialog({
             const on = d.picked.includes(o.label);
             return (
               <div className="option-wrap" key={o.label}>
-                <button type="button"
+                <div tabIndex={0}
                   className={`option-card ${on ? 'is-on' : ''} ${isRecommended(o.label) ? 'is-recommended' : ''}`}
                   role={q.multiSelect ? 'checkbox' : 'radio'} aria-checked={on}
-                  onClick={() => pick(o.label)} onMouseEnter={() => setHover(o.label)} onMouseLeave={() => setHover(null)}>
+                  onClick={() => { if (!hasSelection()) pick(o.label); }}
+                  onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(o.label); } }} /* i18n-ok: key names, not text for a person */
+                  onMouseEnter={() => setHover(o.label)} onMouseLeave={() => setHover(null)}>
                   <span className={`option-mark ${q.multiSelect ? 'is-box' : ''}`} aria-hidden="true">{on ? (q.multiSelect ? <Icon name="check" /> : <Icon name="dot" />) : ''}</span>
                   <span className="option-text">
                     <span className="option-label">{bareLabel(o.label)}{isRecommended(o.label) && <span className="option-reco">{t.chat.question.recommended}</span>}</span>
                     {o.description && <span className="option-desc">{o.description}</span>}
                   </span>
-                </button>
+                </div>
                 <ListenButton voice={voice} id={`${SPOKEN}${tab}:${o.label}`} text={optionSpeech(o, t.chat.question.recommended)}
                   label={fill(t.chat.question.listenOption, { label: bareLabel(o.label) })} className="option-listen" onStart={dictation.abort} />
               </div>

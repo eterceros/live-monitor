@@ -523,6 +523,18 @@ export default function ChatPanel({
   // message that opened a day, and a cached divider would stay behind it.
   const dividers = dayDividers(messages);
 
+  // The last of Claude's own messages: the only one «Responder» may paint amber.
+  const lastClaudeId = [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null;
+  // «Responder» on a message of Claude's: it asks Claude, through the usual way of sending, to ask what is
+  // pending in a dialog (`/pendientes`, which the server turns into that request). With a dialog already
+  // open it opens it again instead. `about` names the message when it is not the last.
+  const askPending = (about) => {
+    if (!chat || !ready) return;
+    if (pending) { setDismissedId(null); return; }
+    if (chat.busy) return;
+    onSend(chat.id, about ? `/pendientes ${about}` : '/pendientes', [], { voice: voiceOn && voiceSupported });
+  };
+
   const send = async () => {
     const body = text.trim();
     if ((!body && !files.length) || !ready || sending || !chat) return;
@@ -941,7 +953,12 @@ export default function ChatPanel({
             ? <ReviewWaitingBubble key={m.id ?? i} m={m} task={task} onDecide={onDecideRequest} />
             : m.board?.kind === 'prAutoApplied'
             ? <AutoAppliedBubble key={m.id ?? i} m={m} onDecide={onDecideRequest} />
-            : <MessageBubble key={m.id ?? i} m={m} onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null} />),
+            : <MessageBubble
+              key={m.id ?? i} m={m}
+              onReply={ready ? (q) => { setQuote(q); composer.textareaRef.current?.focus(); } : null}
+              onAsk={ready ? askPending : null} last={m.id === lastClaudeId} idle={!chat?.busy && !chat?.blocked && !pending}
+              askBusy={Boolean(chat?.busy) && !pending}
+            />),
         ])}
         {chat?.busy && <ThinkingBubble task={task} chat={chat} pending={pending} onAnswer={() => setDismissedId(null)} />}
         {chat?.blocked && !chat.busy && (
@@ -1060,7 +1077,7 @@ export default function ChatPanel({
               : dictation.listening
                 ? t.chat.listening
                 : pending
-                  ? t.chat.panel.placeholderPending
+                  ? (pending.source === 'board' || pending.kind !== 'question') ? t.chat.panel.placeholderPendingBoard : t.chat.panel.placeholderPending
                   : chat?.blocked
                     ? t.chat.panel.placeholderBlocked
                   : chat?.plan && ['running', 'asking'].includes(chat.plan.status)

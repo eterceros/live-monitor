@@ -76,6 +76,18 @@ test('mergeCommandList: the board first, then the CLI minus what the board answe
   assert.deepEqual(mergeCommandList().map((c) => c.source), BOARD_COMMANDS.map(() => 'board'));
 });
 
+test('/pending and its alias /pendientes are the board\'s, but ask Claude instead of being answered', () => {
+  assert.equal(boardCommand('pending').name, 'pending');
+  assert.equal(boardCommand('Pendientes').name, 'pending');
+  assert.equal(boardCommand('pendientes').asks, true);
+  assert.ok(BOARD_COMMANDS.filter((c) => c.asks).every((c) => c.name === 'pending'), 'only this one is turned into a message');
+  const row = mergeCommandList().find((c) => c.name === 'pending');
+  assert.deepEqual(row.aliases, ['pendientes']);
+  assert.equal(row.source, 'board');
+  assert.match(helpText(), /\/pending \[time first words\] \(also \/pendientes\)/);
+  assert.deepEqual(filterCommands(mergeCommandList(SDK), 'pend').map((c) => c.name), ['pending']);
+});
+
 test('helpText names every board command', () => {
   const text = helpText();
   for (const c of BOARD_COMMANDS) assert.match(text, new RegExp(`/${c.name}\\b`));

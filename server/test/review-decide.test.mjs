@@ -71,6 +71,14 @@ test('a review waits for you, says so in the chat and gets a suggestion per poin
   assert.throws(() => pipeline.setActiveChangeRequest(task.issue, cr.reviewId), /point by point/);
 });
 
+test('a review that asks for nothing is never announced as waiting', async () => {
+  const { task, cr } = await reviewed([point('thanks', 'info')]);
+  assert.equal(cr.quiet, true);
+  assert.equal(task.chats[0]?.messages.filter((m) => m.board?.kind === 'prRequest').length ?? 0, 0);
+  pipeline.pipelineHooks.review(task);
+  assert.equal(task.chats[0]?.messages.filter((m) => m.board?.kind === 'prRequest').length ?? 0, 0, 'not on a later look either');
+});
+
 test('only accepted points reach the fix; the reply and the issue wait for a click', async () => {
   const { task, cr } = await reviewed(four);
   await assert.rejects(decide.decide(task.issue, cr.reviewId, { p1: 'do' }), /Every point/);

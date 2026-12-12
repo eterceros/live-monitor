@@ -10,6 +10,8 @@
  * Pure functions: the file system is the caller's.
  */
 
+import { ANSWER_MARK } from './answermark.js';
+
 /** Relative to the worktree root. `tmp/` is gitignored in hfs. */
 export const PLANS_DIR = 'tmp/hfsmon-plans';
 
@@ -37,6 +39,15 @@ export function pickPlanFile(names, { before = [], hint = null } = {}) {
 
 export const skipMessage = () =>
   'El usuario prefiere no contestar esa pregunta: decide tú con tu mejor criterio, dilo en una línea, y sigue adelante.';
+
+/**
+ * The release of a question by a message typed in the chat: the message rides
+ * in it, so Claude reads the question and what was typed at once, and its next
+ * text is the reply to it. `extra` is what the message brought along (its
+ * attachments, the voice rule), already written.
+ */
+export const movedOnMessage = (typed = '', extra = '') =>
+  `La persona no contestó esta pregunta en el diálogo y escribió en el chat:\n\n${typed}${extra}\n\nContéstale a ese mensaje. Si contesta a esta pregunta, empieza tu respuesta con la marca exacta ${ANSWER_MARK}; si no, no la pongas. Puedes volver a preguntar más tarde si sigue haciendo falta.`;
 
 export const reviseMessage = (feedback) =>
   `El usuario pide cambios en el plan:\n\n${feedback}\n\nRevisa el plan con eso en cuenta, reescribe el archivo del plan y vuelve a llamar a ExitPlanMode.`;

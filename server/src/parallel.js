@@ -81,6 +81,8 @@ export const PARALLEL_SCOPE = {
   'close-issue': { exempt: 'runs with only Read and Grep: no subagent tool to fan out with' },
   'chat-rules': 'edit',
   'chat-project-rules': 'edit',
+  // A short request that asks a question or answers in one line: nothing to fan out.
+  'chat-pending': { exempt: 'a one-line request to ask what is pending: nothing to fan out' },
   // `tools: []`: nothing to run at all.
   'issue-draft': { exempt: 'runs with no tools: nothing to fan out' },
   // A turn without tools, right before a task leaves the machine.

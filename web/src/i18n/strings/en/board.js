@@ -109,6 +109,7 @@ export default {
     etaTitle: 'Phase {phase}, {n} of {total}. Estimate until the PR',
     etaTitleNoPr: 'Phase {phase}, {n} of {total}. Estimate until it finishes',
     requestWaits: '@{author} waits for your decision · Open',
+    requestDraftsToo: 'Drafts of an earlier review are ready too · Open',
     requestApplied: { one: '@{author}: {n} point applied and pushed without asking · Open', other: '@{author}: {n} points applied and pushed without asking · Open' },
     wallTitle: 'Time the agent has worked on this task',
     reopened: 'Reopened',
