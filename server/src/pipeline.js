@@ -7276,8 +7276,23 @@ function releaseQuestionForChat(task, chat, { text = '', attachments = [], voice
   }
   // Only the last released card waits for the mark.
   disarmAnswerMark(task, chat);
-  const message = withVoiceRule(movedOnMessage(text, attachmentsNote(attachments)), voice);
-  settlePending(task, chat, live, entry, card, { behavior: 'deny', message }, {
+  const reply = (files, failed = '') => ({ behavior: 'deny', message: withVoiceRule(movedOnMessage(text, `${attachmentsNote(files)}${failed}`), voice) });
+  // The question is claimed now (the dialog's answer must lose from here on),
+  // but the files reach Claude where it reads them, as in a turn: on a runner,
+  // `putAttachment` copies them and hands back the path there. The parked call
+  // waits for that copy; a copy that fails still releases it, saying so.
+  const result = attachments.length
+    ? Promise.resolve()
+      .then(() => {
+        const machine = machineOf(task);
+        return Promise.all(attachments.map(async (a) => ({ ...a, path: await machine.putAttachment(ownerDirName(task), a.path, a.name) })));
+      })
+      .then((files) => reply(files), (e) => {
+        store.addLog(task, 'chat', `⚠️ «${chat.title}»: the files of the message typed in the chat could not be copied (${reasonOf(e)})`);
+        return reply([], `\n\nEl usuario adjuntó archivos que no se pudieron copiar a esta máquina (${attachments.map((a) => a.name).join(', ')}): díselo si los necesitas.`);
+      })
+    : reply([]);
+  settlePending(task, chat, live, entry, card, result, {
     status: 'skipped', via: 'chat', awaitsMark: true, chatText: String(text).trim().slice(0, CHAT_TEXT_MAX),
   });
   store.addLog(task, 'chat', `«${chat.title}»: the question was released by a message typed in the chat`);
@@ -7302,14 +7317,17 @@ function disarmAnswerMark(task, chat) {
 }
 
 /**
- * Claude's first text after the release: with the mark, the card says the chat
- * answered it; without, it stays «released». Either way it waits no more.
+ * A text of Claude's while a released card waits: with the mark, the card says
+ * the chat answered it. Without, nothing changes yet — the reply may open with
+ * a line, a tool call, and only then the text that carries the mark — and the
+ * card keeps waiting until the turn ends (`disarmAnswerMark`).
  */
 function settleAnswerMark(task, chat, marked) {
+  if (!marked) return;
   const card = armedCard(chat);
   if (!card) return;
-  store.updateChat(task, chat, card, { patch: marked ? { awaitsMark: false, answeredViaChat: true } : { awaitsMark: false } });
-  if (marked) store.addLog(task, 'chat', `«${chat.title}»: Claude says the message typed in the chat answered the question`);
+  store.updateChat(task, chat, card, { patch: { awaitsMark: false, answeredViaChat: true } });
+  store.addLog(task, 'chat', `«${chat.title}»: Claude says the message typed in the chat answered the question`);
 }
 
 /**

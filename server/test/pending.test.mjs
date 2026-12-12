@@ -407,14 +407,27 @@ test('marca presente: se quita del texto y la tarjeta pasa a «respondida por el
   assert.doesNotMatch(chat.title, /respondida/i);
 });
 
-test('marca ausente: la tarjeta queda neutra («soltada») y una marca posterior ya no cuenta', async () => {
+test('marca ausente: la tarjeta sigue esperando mientras dura el turno y al cerrarse queda neutra («soltada»)', async () => {
   const { task, chat, live, card } = await released('y el deploy de ayer?');
   say(task, chat, live, 'El deploy de ayer salió bien.');
+  assert.equal(card.awaitsMark, true, 'un texto sin marca no cierra la ventana');
+  assert.equal(card.answeredViaChat, undefined);
+  live.session.busy = true;
+  pipeline.onChatEventOf(task, chat, live, { kind: 'turn_end' });
   assert.equal(card.awaitsMark, false);
-  assert.equal(card.answeredViaChat, undefined);
   say(task, chat, live, '<respondida/> otra cosa');
-  assert.equal(lastSaid(chat), 'otra cosa', 'se quita igualmente');
+  assert.equal(lastSaid(chat), 'otra cosa', 'fuera de la ventana solo se quita');
   assert.equal(card.answeredViaChat, undefined);
+});
+
+test('marca en un bloque posterior del mismo turno (tras una frase y una herramienta): cambia la tarjeta', async () => {
+  const { task, chat, live, card } = await released('la A');
+  say(task, chat, live, 'Lo miro un momento.');
+  pipeline.onChatEventOf(task, chat, live, { kind: 'tool', id: 't1', name: 'Read', parentId: null, input: 'a.js', args: { file_path: 'a.js' } });
+  say(task, chat, live, '<respondida/>Vale, voy con la A.');
+  assert.equal(card.answeredViaChat, true);
+  assert.equal(card.awaitsMark, false);
+  assert.equal(lastSaid(chat), 'Vale, voy con la A.');
 });
 
 test('marca con espacios y saltos delante, en mayúsculas o con espacio antes de la barra', async () => {
@@ -446,7 +459,7 @@ test('marca en medio del texto: no es la marca, se conserva tal cual y la tarjet
   say(task, chat, live, 'Si contestaba, pondría <respondida/> al principio.');
   assert.equal(lastSaid(chat), 'Si contestaba, pondría <respondida/> al principio.');
   assert.equal(card.answeredViaChat, undefined);
-  assert.equal(card.awaitsMark, false, 'el primer texto cierra la espera');
+  assert.equal(card.awaitsMark, true, 'no era la marca: la tarjeta sigue esperando hasta que acabe el turno');
 });
 
 test('sin tarjeta soltada: la marca se quita y no pasa nada más', async () => {
@@ -519,6 +532,41 @@ test('lo escrito lleva sus adjuntos y la regla de voz dentro de la suelta', asyn
   assert.ok(message.indexOf('<respondida/>') < message.indexOf('[Modo voz]'), 'la regla de voz va al final');
   assert.deepEqual(lastUser(chat).attachments, ['shot.png']);
   assert.equal((chat.notes ?? []).length, 0);
+});
+
+test('en un runner, los adjuntos de lo escrito llegan con la ruta de esa máquina (putAttachment)', async () => {
+  const { machineOf } = await import('../src/machine.js');
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  const proto = Object.getPrototypeOf(machineOf(task));
+  const saved = proto.putAttachment;
+  const calls = [];
+  proto.putAttachment = async (scope, localPath, name) => { calls.push([scope, localPath, name]); return `/runner/att/${scope}/${name}`; };
+  try {
+    const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+    await until(() => chat.pending?.id === 'q1', 'q1');
+    pipeline.sendChat(task.issue, chat.id, 'mira esto', [{ name: 'shot.png', path: 'C:/board/uploads/shot.png' }]);
+    assert.equal(chat.pending, null, 'la pregunta se suelta ya, sin esperar a la copia');
+    await assert.rejects(pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', answers: { '¿Qué enfoque?': 'A' } }), (e) => e.code === 'PENDING_GONE');
+    const { message } = await parked;
+    assert.deepEqual(calls, [[String(task.issue), 'C:/board/uploads/shot.png', 'shot.png']]);
+    assert.match(message, new RegExp(`- /runner/att/${task.issue}/shot\\.png`));
+    assert.doesNotMatch(message, /C:\/board\/uploads/);
+
+    // Una copia que falla suelta la pregunta igual, y lo dice sin rutas.
+    proto.putAttachment = async () => { throw new Error('runner caído'); };
+    const again = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q2'));
+    await until(() => chat.pending?.id === 'q2', 'q2');
+    pipeline.sendChat(task.issue, chat.id, 'y esta', [{ name: 'otra.png', path: 'C:/board/uploads/otra.png' }]);
+    const failed = await again;
+    assert.equal(failed.behavior, 'deny');
+    assert.match(failed.message, /y esta/);
+    assert.match(failed.message, /no se pudieron copiar[^\n]*otra\.png/);
+    assert.doesNotMatch(failed.message, /C:\/board\/uploads/);
+  } finally {
+    proto.putAttachment = saved;
+  }
 });
 
 test('el estado de la tarjeta (neutra o respondida por el chat) llega al disco como el resto', async () => {

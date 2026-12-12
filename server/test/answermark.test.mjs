@@ -17,6 +17,27 @@ test('after a leading spoken summary it counts, and the summary stays first', ()
   assert.deepEqual(takeAnswerMark('<voz>Hecho.</voz>\n<respondida/>'), { text: '<voz>Hecho.</voz>', marked: true });
 });
 
+test('after several leading spoken summaries it counts too', () => {
+  assert.deepEqual(takeAnswerMark('<voz>Uno.</voz>\n<voz>Dos.</voz>\n<respondida/>\nDetalle.'), { text: '<voz>Uno.</voz>\n<voz>Dos.</voz>\n\nDetalle.', marked: true });
+  const text = '<voz>Uno.</voz> texto <voz>Dos.</voz><respondida/>';
+  assert.deepEqual(takeAnswerMark(text), { text, marked: false }, 'text between them: not leading');
+});
+
+test('with an explicit closing tag, nothing of it is left', () => {
+  assert.deepEqual(takeAnswerMark('<respondida></respondida> Sí.'), { text: 'Sí.', marked: true });
+  assert.deepEqual(takeAnswerMark('<respondida/></respondida>\nSí.'), { text: 'Sí.', marked: true });
+  assert.deepEqual(takeAnswerMark('<respondida>Sí, la A.</respondida>'), { text: 'Sí, la A.', marked: true });
+  assert.deepEqual(takeAnswerMark('<voz>Vale.</voz><respondida></ respondida>Sí.'), { text: '<voz>Vale.</voz>\n\nSí.', marked: true });
+});
+
+test('in bold it counts, and no stray asterisks are left', () => {
+  assert.deepEqual(takeAnswerMark('**<respondida/>** Sí.'), { text: 'Sí.', marked: true });
+  assert.deepEqual(takeAnswerMark('**<respondida/>**'), { text: '', marked: true });
+  assert.deepEqual(takeAnswerMark('__<respondida/>__\n\nSí.'), { text: 'Sí.', marked: true });
+  // The bold opened before the mark wraps the reply: it stays the reply's.
+  assert.deepEqual(takeAnswerMark('**<respondida/> Sí, la A.**'), { text: '**Sí, la A.**', marked: true });
+});
+
 test('anywhere else it is not the mark and the text is left as written', () => {
   for (const text of ['Vale. <respondida/>', 'Pondría <respondida/> al principio.', '<voz>a</voz> texto <respondida/>', '<voz>a</voz> b <voz>c</voz><respondida/>', '`<respondida/>` es la marca', '<respondidas/> no']) {
     assert.deepEqual(takeAnswerMark(text), { text, marked: false }, text);

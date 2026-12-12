@@ -417,7 +417,7 @@ test('GET commands: with no worktree the board\'s own, `complete: false`, and no
   const got = await call('GET', `${H}/chats/${summary.chats[0].id}/commands`);
   assert.equal(got.status, 200);
   assert.equal(got.body.complete, false);
-  assert.deepEqual(got.body.commands.map((c) => [c.name, c.source]), [['clear', 'board'], ['model', 'board'], ['plan', 'board'], ['help', 'board']]);
+  assert.deepEqual(got.body.commands.map((c) => [c.name, c.source]), [['clear', 'board'], ['model', 'board'], ['plan', 'board'], ['help', 'board'], ['pending', 'board']]);
   assert.deepEqual(Object.keys(got.body.commands[0]).sort(), ['aliases', 'argumentHint', 'description', 'name', 'source']);
   assert.equal((await call('GET', H)).body.worktreePath ?? null, null, 'asking built no worktree');
 
