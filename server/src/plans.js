@@ -38,6 +38,9 @@ export function pickPlanFile(names, { before = [], hint = null } = {}) {
 export const skipMessage = () =>
   'El usuario prefiere no contestar esa pregunta: decide tú con tu mejor criterio, dilo en una línea, y sigue adelante.';
 
+export const movedOnMessage = () =>
+  'La persona no respondió a esta pregunta ahora y siguió con otra cosa: continúa con lo que escribió (te llega a continuación). Puedes volver a preguntar más tarde si sigue haciendo falta.';
+
 export const reviseMessage = (feedback) =>
   `El usuario pide cambios en el plan:\n\n${feedback}\n\nRevisa el plan con eso en cuenta, reescribe el archivo del plan y vuelve a llamar a ExitPlanMode.`;
 

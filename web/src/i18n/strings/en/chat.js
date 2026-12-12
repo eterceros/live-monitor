@@ -133,7 +133,8 @@ export default {
     promptLabel: 'Type a prompt for {chat} of {owner}',
     promptChatFallback: 'the chat',
     placeholderNoWorktree: 'Create the worktree to be able to write…',
-    placeholderPending: 'It is waiting for you: answer above, or type and it will reach it later',
+    placeholderPending: 'It is waiting for you: answer above or keep typing, no need to answer it',
+    placeholderPendingBoard: 'It is waiting for you: answer above, or type and it will reach it later',
     placeholderPlanRunning: 'The board is running the plan: what you type reaches the chat when it closes',
     placeholderBusy: 'It is working: what you type reaches it at its next step, without interrupting it',
     placeholderPlanMode: 'Plan mode: Claude only reads and proposes until you approve',
@@ -169,6 +170,7 @@ export default {
     qStatus: {
       pending: 'waiting for your answer',
       answered: 'answered',
+      skippedChat: 'unanswered: you went on with something else',
       skipped: 'Claude decided',
       expired: 'unanswered, Claude went on with its own judgment',
     },

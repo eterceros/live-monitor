@@ -14,10 +14,12 @@ process.env.HFSMON_NO_AUTOSTART = '1';
 let pipeline;
 let store;
 let config;
+let chats;
 before(async () => {
   pipeline = await import('../src/pipeline.js');
   ({ store } = await import('../src/store.js'));
   ({ config } = await import('../src/config.js'));
+  chats = await import('../src/chats.js');
   pipeline.planHooks.runChatPlan = async () => {};   // an approval must not launch sessions here
 });
 
@@ -233,4 +235,143 @@ test('parar una tarea de fondo la marca «stopping» y le pide a la sesión un T
   await assert.rejects(pipeline.stopBackground(task.issue, chat.id, 'b2'), (e) => e.status === 400);
   assert.equal(tree.items[1].status, 'running');
   await assert.rejects(pipeline.stopBackground(task.issue, chat.id, 'no-existe'), (e) => e.status === 400);
+});
+
+// Un diálogo pendiente nunca bloquea seguir conversando: lo que se escribe
+// libera la herramienta aparcada como «omitida» y el mensaje sigue su camino.
+function liveTurn(task, chat) {
+  const live = pipeline.liveEntryOf(task, chat);
+  live.session = { alive: true, close() {}, setPermissionMode: async () => {} };   // un turno vivo, como mientras la herramienta espera
+  chat.busy = true;
+  return live;
+}
+const lastUser = (chat) => chat.messages.filter((m) => m.role === 'user').at(-1);
+
+test('escribir con una pregunta de Claude abierta la libera como omitida y el mensaje llega como uno normal', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+  await until(() => chat.pending?.id === 'q1', 'q1');
+  const card = chat.messages.find((m) => m.role === 'question');
+
+  pipeline.sendChat(task.issue, chat.id, 'mejor cuéntame otra cosa');
+  const result = await parked;
+  assert.equal(result.behavior, 'deny');
+  assert.match(result.message, /siguió con otra cosa/);
+  assert.equal(chat.pending, null);
+  assert.equal(card.status, 'skipped');
+  assert.equal(card.via, 'chat');
+  assert.equal(card.questions[0].question, '¿Qué enfoque?', 'el texto de las preguntas se conserva');
+  // El mensaje no se quedó detrás de la herramienta: es una nota normal, que el
+  // siguiente paso del turno recoge.
+  assert.equal(chat.notes.length, 1);
+  assert.equal(lastUser(chat).delivery, 'pending');
+  const hook = pipeline.chatHooks(task, chat, live).PreToolUse[0].hooks[0];
+  const out = await hook({ tool_name: 'Read', tool_use_id: 'r1', tool_input: {} });
+  assert.match(out.hookSpecificOutput.additionalContext, /mejor cuéntame otra cosa/);
+  assert.equal(lastUser(chat).delivery, 'inline');
+  // La tarjeta ya no se puede responder: 409.
+  await assert.rejects(pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', answers: { '¿Qué enfoque?': 'A' } }), (e) => e.code === 'PENDING_GONE');
+});
+
+test('el hook de AskUserQuestion o ExitPlanMode no recoge notas: nada sale «entregado a mitad de turno» antes de tiempo', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  pipeline.sendChat(task.issue, chat.id, 'una nota');
+  const hook = pipeline.chatHooks(task, chat, live).PreToolUse[0].hooks[0];
+  for (const tool_name of ['AskUserQuestion', 'ExitPlanMode']) {
+    assert.deepEqual(await hook({ tool_name, tool_use_id: 'x', tool_input: {} }), {});
+    assert.equal(chat.notes.length, 1);
+    assert.equal(lastUser(chat).delivery, 'pending');
+  }
+});
+
+test('una pregunta del tablero no se toca: un texto suelto no aprueba nada y va a la cola', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  liveTurn(task, chat);
+  const runs = [];
+  const saved = pipeline.adminHooks.run;
+  pipeline.adminHooks.run = async (machine, command) => { runs.push(command); return { ok: true, code: 0, stdout: '', stderr: '' }; };
+  try {
+    pipeline.setChatSuperuser(task.issue, chat.id, true);
+    const call = pipeline.adminToolOf(task, chat).handler({ command: 'whoami', reason: 'x' }, {});
+    await until(() => String(chat.pending?.id ?? '').startsWith('admin:'), 'the admin card');
+    const id = chat.pending.id;
+    pipeline.sendChat(task.issue, chat.id, 'Run it');
+    assert.equal(chat.pending?.id, id, 'la pregunta del tablero sigue esperando');
+    assert.equal(chat.notes.length, 1);
+    assert.equal(lastUser(chat).delivery, 'pending');
+    assert.deepEqual(runs, []);
+    const card = chat.messages.find((m) => m.id === chat.pending.messageId);
+    await pipeline.answerChatPending(task.issue, chat.id, { id, answers: { [card.questions[0].question]: 'Reject' } });
+    assert.match((await call).content[0].text, /did not approve/);
+    assert.deepEqual(runs, []);
+  } finally {
+    pipeline.adminHooks.run = saved;
+    pipeline.setChatSuperuser(task.issue, chat.id, false);
+  }
+});
+
+test('un comando con la pregunta abierta no la libera; el plan pendiente tampoco', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+  await until(() => chat.pending?.id === 'q1', 'q1');
+  pipeline.sendChat(task.issue, chat.id, '/compact');
+  assert.equal(chat.pending?.id, 'q1');
+  assert.equal(chat.notes.length, 0);
+  await pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', decision: 'skip' });
+  await parked;
+
+  const dir = path.join(task.worktreePath, 'tmp', 'hfsmon-plans', chat.id);
+  mkdirSync(dir, { recursive: true });
+  const plan = `## De un vistazo\n\nHoy el importador se traga el fichero entero en memoria antes de escribir nada, y con un bundle grande el servidor se queda sin RAM y muere a media importación. Después lo lee por trozos y va escribiendo, así que la memoria deja de crecer con el tamaño del fichero. Se toca la capa de persistencia, en el camino de escritura por lotes.\n\nWORK_PLAN: {"tasks":[{"id":"t1","what":"uno","files":["a.rs"],"dependsOn":[],"check":"true"}]}\n`;
+  writeFileSync(path.join(dir, 'p.md'), plan);
+  live.planFile = path.join(dir, 'p.md');
+  const planCall = pipeline.chatCanUseTool(task, chat, live, 'ExitPlanMode', {}, ctx('x1'));
+  await until(() => chat.pending?.id === 'x1', 'x1');
+  pipeline.sendChat(task.issue, chat.id, 'Dale, apruébalo');
+  assert.equal(chat.pending?.id, 'x1', 'un texto suelto nunca aprueba el plan');
+  assert.equal(chat.notes.length, 1);
+  await pipeline.answerChatPending(task.issue, chat.id, { id: 'x1', decision: 'revise', feedback: 'no' });
+  assert.equal((await planCall).behavior, 'deny');
+});
+
+test('carrera: lo primero en llegar gana, el diálogo o el mensaje', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  // El diálogo gana: el mensaje es una nota normal y la respuesta queda como es.
+  const first = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+  await until(() => chat.pending?.id === 'q1', 'q1');
+  await pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', answers: { '¿Qué enfoque?': 'B' } });
+  pipeline.sendChat(task.issue, chat.id, 'y otra cosa');
+  assert.equal((await first).behavior, 'allow');
+  assert.equal(chat.messages.find((m) => m.toolUseId === 'q1').status, 'answered');
+  assert.equal(chat.notes.length, 1);
+  // El mensaje gana: la respuesta tardía del diálogo se rechaza con 409.
+  const second = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q2'));
+  await until(() => chat.pending?.id === 'q2', 'q2');
+  pipeline.sendChat(task.issue, chat.id, 'otra más');
+  await assert.rejects(pipeline.answerChatPending(task.issue, chat.id, { id: 'q2', answers: { '¿Qué enfoque?': 'A' } }), (e) => e.code === 'PENDING_GONE');
+  assert.equal((await second).behavior, 'deny');
+});
+
+test('la pregunta de un chat no se libera por lo que se escribe en otro', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  const other = chats.addChatTo(task, {});
+  liveTurn(task, other);
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+  await until(() => chat.pending?.id === 'q1', 'q1');
+  pipeline.sendChat(task.issue, other.id, 'en el otro chat');
+  assert.equal(chat.pending?.id, 'q1');
+  assert.equal(other.notes.length, 1);
+  await pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', decision: 'skip' });
+  await parked;
 });

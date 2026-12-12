@@ -75,3 +75,10 @@ test('a waiting board card is framed in amber', () => {
 test('a pending question that is not the live one stays at rest', () => {
   assert.match(src, /<BoardCard tone=\{live \? 'wait' : 'rest'\}/);
 });
+
+test('a question left behind by typing in the chat says so and keeps its words', () => {
+  assert.match(src, /m\.status === 'skipped' && m\.via === 'chat'\) \{?\s*\n?\s*statusText = t\.chat\.bubbles\.qStatus\.skippedChat/);
+  assert.match(src, /m\.status === 'skipped' && m\.via === 'chat' && m\.questions\.map/);
+  assert.equal(E('chat.bubbles.qStatus.skippedChat'), 'sin responder: seguiste con otra cosa');
+  assert.match(E('chat.panel.placeholderPending'), /sigue escribiendo/);
+});

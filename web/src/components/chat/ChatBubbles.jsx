@@ -154,6 +154,8 @@ export function PendingBubble({ message: m, pending, onOpen }) {
       // The publish question has its own wording: «no se publicó» is the fact that matters.
       if (m.status === 'expired') statusText = PUBLISH_COPY.unanswered;
       else if (m.status === 'answered') statusText = PUBLISH_COPY.answered;
+    } else if (m.status === 'skipped' && m.via === 'chat') {
+      statusText = t.chat.bubbles.qStatus.skippedChat;
     } else if (m.status === 'answered' && n === 1) {
       statusText = t.chat.bubbles.qAnswered;
     }
@@ -188,6 +190,7 @@ export function PendingBubble({ message: m, pending, onOpen }) {
         {isQ && m.status === 'answered' && m.attachments?.length > 0 && (
           <div className="cb-attached">{m.attachments.map((a) => <span key={a}><Icon name="paperclip" /> {a}</span>)}</div>
         )}
+        {isQ && m.status === 'skipped' && m.via === 'chat' && m.questions.map((q) => <div className="cb-line cb-line--quiet" key={q.question}><b>{q.header}</b> · {q.question}</div>)}
         {isQ && waiting && !live && !publish && <div className="cb-line cb-line--quiet">{m.questions.map((q) => q.header).join(' · ')}</div>}
         {!isQ && m.progress && <div className="cb-progress">{m.progress}</div>}
         {!isQ && m.status === 'revise' && m.feedback && <div className="cb-line cb-line--quiet">«{m.feedback}»</div>}

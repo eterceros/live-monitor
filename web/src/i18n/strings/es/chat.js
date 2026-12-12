@@ -140,7 +140,8 @@ export default {
     promptLabel: 'Escribe un prompt para {chat} de {owner}',
     promptChatFallback: 'el chat',
     placeholderNoWorktree: 'Crea el worktree para poder escribir…',
-    placeholderPending: 'Te está esperando: responde arriba, o escribe y le llegará después',
+    placeholderPending: 'Te está esperando: responde arriba o sigue escribiendo, no hace falta contestarla',
+    placeholderPendingBoard: 'Te está esperando: responde arriba, o escribe y le llegará después',
     placeholderPlanRunning: 'El tablero ejecuta el plan: lo que escribas le llega al chat al cerrar',
     placeholderBusy: 'Está trabajando: lo que escribas le llega en su siguiente paso, sin cortarlo',
     placeholderPlanMode: 'Modo plan: Claude solo lee y propone hasta que apruebes',
@@ -176,6 +177,7 @@ export default {
     qStatus: {
       pending: 'esperando tu respuesta',
       answered: 'respondidas',
+      skippedChat: 'sin responder: seguiste con otra cosa',
       skipped: 'Claude decidió',
       expired: 'sin responder, Claude siguió con su criterio',
     },

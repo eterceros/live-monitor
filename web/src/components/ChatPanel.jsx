@@ -1060,7 +1060,7 @@ export default function ChatPanel({
               : dictation.listening
                 ? t.chat.listening
                 : pending
-                  ? t.chat.panel.placeholderPending
+                  ? (pending.source === 'board' || pending.kind !== 'question') ? t.chat.panel.placeholderPendingBoard : t.chat.panel.placeholderPending
                   : chat?.blocked
                     ? t.chat.panel.placeholderBlocked
                   : chat?.plan && ['running', 'asking'].includes(chat.plan.status)
