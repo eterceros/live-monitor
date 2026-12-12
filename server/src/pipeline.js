@@ -7295,6 +7295,9 @@ function releaseQuestionForChat(task, chat, { text = '', attachments = [], voice
   settlePending(task, chat, live, entry, card, result, {
     status: 'skipped', via: 'chat', awaitsMark: true, chatText: String(text).trim().slice(0, CHAT_TEXT_MAX),
   });
+  // The call's own result is that release, addressed to Claude: the activity
+  // tree shows what was typed instead, as a call that went fine.
+  if (card.toolUseId) (live.releasedCalls ??= new Map()).set(card.toolUseId, String(text).trim());
   store.addLog(task, 'chat', `«${chat.title}»: the question was released by a message typed in the chat`);
   return true;
 }
@@ -8727,6 +8730,16 @@ function onChatEvent(task, chat, live, ev) {
   // file: the path of that Write is the surest way to find the plan back.
   if (ev.kind === 'tool' && chat.planMode && !ev.parentId && (ev.name === 'Write' || ev.name === 'Edit') && ev.args?.file_path) {
     live.planFile = ev.args.file_path;
+  }
+
+  // An AskUserQuestion released by a message typed in the chat ends «denied»
+  // with the instruction Claude reads (and the mark in it). That is not a
+  // failure, and not for the panel or the stored tree: the item shows what was
+  // typed and ends done. Claude got the full text already.
+  if (ev.kind === 'tool_end' && !ev.parentId && live.releasedCalls?.has(ev.id)) {
+    const typed = live.releasedCalls.get(ev.id);
+    live.releasedCalls.delete(ev.id);
+    ev = { ...ev, ok: true, denied: false, structured: null, output: typed };
   }
 
   // A late event aimed at an old project-chat turn whose detail went cold:

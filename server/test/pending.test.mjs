@@ -589,3 +589,47 @@ test('el estado de la tarjeta (neutra o respondida por el chat) llega al disco c
   assert.doesNotMatch(n, /answeredViaChat/);
   assert.ok(disk.includes('"text":"Vale."') && !disk.includes('<respondida/>Vale'), 'la marca no se guarda en el historial');
 });
+
+// La herramienta soltada por el chat, en el grupo de actividad: su resultado es
+// la instrucción para Claude (con la marca), que no se muestra ni se guarda, y
+// no es un fallo. Otra pregunta rechazada sigue contando como tal.
+test('la AskUserQuestion soltada por el chat sale en la actividad como hecha, con lo escrito, en vivo y en disco', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  pipeline.onChatEventOf(task, chat, live, { kind: 'turn_start' });
+  const tree = live.activity;
+  const ev = (e) => pipeline.onChatEventOf(task, chat, live, e);
+  ev({ kind: 'tool', id: 'q1', name: 'AskUserQuestion', parentId: null, input: '¿Qué enfoque?', args: { questions } });
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+  await until(() => chat.pending?.id === 'q1', 'q1');
+  pipeline.sendChat(task.issue, chat.id, 'la rápida, la A');
+  const { message } = await parked;
+  assert.match(message, /<respondida\/>/, 'Claude recibe la instrucción entera');
+  ev({ kind: 'tool_end', id: 'q1', parentId: null, ok: false, output: message, structured: message, denied: false });
+
+  // Otra pregunta rechazada por otro motivo («Que decida Claude») sigue siendo un error.
+  ev({ kind: 'tool', id: 'q2', name: 'AskUserQuestion', parentId: null, input: '¿Qué enfoque?', args: { questions } });
+  const other = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q2'));
+  await until(() => chat.pending?.id === 'q2', 'q2');
+  await pipeline.answerChatPending(task.issue, chat.id, { id: 'q2', decision: 'skip' });
+  const skipped = await other;
+  ev({ kind: 'tool_end', id: 'q2', parentId: null, ok: false, output: skipped.message, structured: null, denied: false });
+
+  const q1 = tree.items.find((i) => i.id === 'q1');
+  const q2 = tree.items.find((i) => i.id === 'q2');
+  assert.equal(q1.status, 'done', 'no cuenta como fallida');
+  assert.equal(q1.output, 'la rápida, la A');
+  assert.doesNotMatch(JSON.stringify(q1), /respondida|escribió en el chat/);
+  assert.equal(q2.status, 'error');
+  assert.match(q2.output, /mejor criterio/);
+
+  store.flush();
+  const { readdirSync, readFileSync, statSync } = await import('node:fs');
+  const all = [];
+  const walk = (dir) => { for (const n of readdirSync(dir)) { const f = path.join(dir, n); if (statSync(f).isDirectory()) walk(f); else all.push(readFileSync(f, 'utf8')); } };
+  walk(dataDir);
+  const disk = all.join('\n');
+  assert.ok(disk.includes(JSON.stringify(q1)), 'el elemento se guarda como se ve: hecho y con lo escrito');
+  assert.ok(!disk.includes('escribió en el chat:'), 'la instrucción no llega al disco');
+});
