@@ -25,13 +25,18 @@ async function mount(page, messages = MESSAGES, claudes = 1) {
 test('your messages and Claude\'s do not look alike', async ({ page }) => {
   const errors = await mount(page);
   const look = await page.evaluate(() => {
-    const pick = (sel) => { const s = getComputedStyle(document.querySelector(sel)); return { bg: s.backgroundColor, shadow: s.boxShadow }; };
+    const pick = (sel) => {
+      const s = getComputedStyle(document.querySelector(sel));
+      return { bg: s.backgroundColor, top: s.borderTopWidth, left: s.borderLeftWidth, style: s.borderTopStyle, colour: s.borderTopColor };
+    };
     return { user: pick('.cb-user'), claude: pick('.cb-claude') };
   });
   expect(look.user.bg).not.toBe(look.claude.bg);
-  expect(look.user.shadow).toMatch(/inset/);
-  expect(look.claude.shadow).toMatch(/inset/);
-  expect(look.user.shadow).not.toBe(look.claude.shadow);
+  // Yours: a 2px accent (cyan) border all round. Claude's: a thin border and a 6px bar on the left.
+  expect(look.user).toMatchObject({ top: '2px', left: '2px', style: 'solid' });
+  expect(look.claude.left).toBe('6px');
+  expect(look.claude.top).not.toBe('2px');
+  expect(look.user.colour).not.toBe(look.claude.colour);
   expect(errors).toEqual([]);
 });
 
@@ -124,6 +129,23 @@ test('a message that is only spoken has both buttons, and «Citar» quotes what 
   await expect(msg.locator('.cb-ask')).toHaveClass(/cb-btn--hot/);
   await msg.locator('.cb-quote-btn').click();
   await expect(page.locator('.cp-quote-excerpt')).toHaveText('Ya está hecho. Dime si lo subo.');
+});
+
+test('a question released by the chat reads neutral, and «respondida por el chat» with the quote once Claude marked it', async ({ page }) => {
+  const card = (id, extra) => ({
+    id, role: 'question', status: 'skipped', via: 'chat', ts: '2026-12-04T10:01:00', chatText: 'La rápida',
+    questions: [{ question: 'Which approach?', header: 'Approach', multiSelect: false, options: [{ label: 'Fast', description: 'f' }, { label: 'Slow', description: 's' }] }],
+    ...extra,
+  });
+  await mount(page, [card('q1', {}), card('q2', { answeredViaChat: true }), ...MESSAGES]);
+  const cards = page.locator('.bubble-question');
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(0).locator('.cb-status')).toHaveText('soltada: continuaste por el chat');
+  await expect(cards.nth(0)).toContainText('Which approach?');
+  await expect(cards.nth(0)).not.toContainText('La rápida');
+  await expect(cards.nth(1).locator('.cb-status')).toHaveText('respondida por el chat');
+  await expect(cards.nth(1)).toContainText('Which approach?');
+  await expect(cards.nth(1).locator('.cb-line--answer')).toHaveText('«La rápida»');
 });
 
 test('the active chat tab is accent-tinted with a bar on top', async ({ page }) => {

@@ -156,7 +156,9 @@ export function PendingBubble({ message: m, pending, onOpen }) {
       if (m.status === 'expired') statusText = PUBLISH_COPY.unanswered;
       else if (m.status === 'answered') statusText = PUBLISH_COPY.answered;
     } else if (m.status === 'skipped' && m.via === 'chat') {
-      statusText = t.chat.bubbles.qStatus.skippedChat;
+      // Released by a message typed in the chat: «answered» only when Claude
+      // said so (the mark), otherwise the neutral fact.
+      statusText = m.answeredViaChat ? t.chat.bubbles.qStatus.answeredChat : t.chat.bubbles.qStatus.releasedChat;
     } else if (m.status === 'answered' && n === 1) {
       statusText = t.chat.bubbles.qAnswered;
     }
@@ -192,6 +194,7 @@ export function PendingBubble({ message: m, pending, onOpen }) {
           <div className="cb-attached">{m.attachments.map((a) => <span key={a}><Icon name="paperclip" /> {a}</span>)}</div>
         )}
         {isQ && m.status === 'skipped' && m.via === 'chat' && m.questions.map((q) => <div className="cb-line cb-line--quiet" key={q.question}><b>{q.header}</b> · {q.question}</div>)}
+        {isQ && m.status === 'skipped' && m.via === 'chat' && m.answeredViaChat && m.chatText && <div className="cb-line cb-line--answer"><Icon name="check" className="cb-ok" /><span>«{m.chatText}»</span></div>}
         {isQ && waiting && !live && !publish && <div className="cb-line cb-line--quiet">{m.questions.map((q) => q.header).join(' · ')}</div>}
         {!isQ && m.progress && <div className="cb-progress">{m.progress}</div>}
         {!isQ && m.status === 'revise' && m.feedback && <div className="cb-line cb-line--quiet">«{m.feedback}»</div>}

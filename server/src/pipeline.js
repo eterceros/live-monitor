@@ -59,6 +59,7 @@ import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from '.
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
 import { hasScopes, planScopes, describePlan } from './testscope.js';
 import { withVoiceRule } from './voice.js';
+import { takeAnswerMark } from './answermark.js';
 import { IDLE_PR_STATES, decide as decideConflict, pickToStart, maxParallelOf, maxAttemptsOf, unsafeConflicts, resolutionNotes } from './conflicts.js';
 import { choosePrTitle, prTypeFor, PR_TITLE_MAX } from './prtitle.js';
 import { canAutoStart, modeOf, resumeStateFor, keepsForced, newestFirst, SETTABLE_MODES } from './mode.js';
@@ -7249,13 +7250,21 @@ function settlePending(task, chat, live, entry, message, result, patch) {
 
 /**
  * A question of Claude's must never hold the conversation: a message typed
- * while it waits is not its answer (closing the dialog means «not now», and
- * questions may pile up unanswered for good), so the parked call is released as
- * skipped and the message goes on as any other. The card keeps its questions.
+ * while it waits releases the parked call (closing the dialog means «not now»,
+ * and questions may pile up unanswered for good). The board cannot tell whether
+ * the message answers the question, so it does not guess: the message rides in
+ * the release itself, with its files and the voice rule, and Claude is told to
+ * open its reply with {@link ANSWER_MARK} only if it does. The card reads
+ * «released» and waits for that reply (`awaitsMark`); `settleAnswerMark` turns
+ * it into «answered in the chat» when the mark comes.
+ *
  * The board's own questions and the plan are not touched: a loose line of text
  * must never approve a command, and a plan has its own review.
+ *
+ * @returns {boolean} whether the message went with the release; `false` when
+ *   nothing was waiting any more, and then it goes the usual way.
  */
-function releaseQuestionForChat(task, chat) {
+function releaseQuestionForChat(task, chat, { text = '', attachments = [], voice = false } = {}) {
   const live = liveChats.get(liveKey(ownerKeyOf(task), chat.id));
   const entry = live?.pending.get(chat.pending.id);
   const card = chat.messages.find((m) => m.id === chat.pending.messageId);
@@ -7263,10 +7272,44 @@ function releaseQuestionForChat(task, chat) {
     // Nobody is waiting on it any more: a stale mark must not hold the chat.
     if (live) expirePending(task, chat, live, 'the process was gone');
     else { chat.pending = null; store.touch(task); }
-    return;
+    return false;
   }
-  settlePending(task, chat, live, entry, card, { behavior: 'deny', message: movedOnMessage() }, { status: 'skipped', via: 'chat' });
-  store.addLog(task, 'chat', `«${chat.title}»: the question was left unanswered; the person went on with something else`);
+  // Only the last released card waits for the mark.
+  disarmAnswerMark(task, chat);
+  const message = withVoiceRule(movedOnMessage(text, attachmentsNote(attachments)), voice);
+  settlePending(task, chat, live, entry, card, { behavior: 'deny', message }, {
+    status: 'skipped', via: 'chat', awaitsMark: true, chatText: String(text).trim().slice(0, CHAT_TEXT_MAX),
+  });
+  store.addLog(task, 'chat', `«${chat.title}»: the question was released by a message typed in the chat`);
+  return true;
+}
+
+/** How much of the typed message a card quotes once it answered the question. */
+const CHAT_TEXT_MAX = 300;
+
+/** The released card still waiting to learn whether the message answered it. */
+const armedCard = (chat) => chat.messages.findLast((m) => m.role === 'question' && m.awaitsMark === true);
+
+/**
+ * The window for the mark closes: the turn ended, the session closed, a new
+ * turn starts (after a restart, too: the flag is on the card, on disk). The
+ * card keeps its neutral «released».
+ */
+function disarmAnswerMark(task, chat) {
+  for (const m of chat.messages) {
+    if (m.role === 'question' && m.awaitsMark === true) store.updateChat(task, chat, m, { patch: { awaitsMark: false } });
+  }
+}
+
+/**
+ * Claude's first text after the release: with the mark, the card says the chat
+ * answered it; without, it stays «released». Either way it waits no more.
+ */
+function settleAnswerMark(task, chat, marked) {
+  const card = armedCard(chat);
+  if (!card) return;
+  store.updateChat(task, chat, card, { patch: marked ? { awaitsMark: false, answeredViaChat: true } : { awaitsMark: false } });
+  if (marked) store.addLog(task, 'chat', `«${chat.title}»: Claude says the message typed in the chat answered the question`);
 }
 
 /**
@@ -8550,6 +8593,7 @@ function onChatEvent(task, chat, live, ev) {
 
     case 'turn_end':
       chat.lastTurnAt = new Date().toISOString();
+      disarmAnswerMark(task, chat);
       if (!live.session.busy) {
         forgetOpencodeCalls(live);
         dropIfEmpty(task, chat, live.activity);
@@ -8569,7 +8613,12 @@ function onChatEvent(task, chat, live, ev) {
       // `noteClosableOf` reads it when the turn ends and the card offers the
       // button. Left in, the bubble would show raw JSON — which is exactly
       // what the day the line shipped without a reader looked like.
-      const said = stripTaggedLine(ev.text, 'CLOSABLE');
+      // The mark of a reply that answered a released question
+      // (`answermark.js`): always removed, read only while a card waits for
+      // it, and before any return below — it may be the whole block.
+      const { text: unmarked, marked } = takeAnswerMark(ev.text);
+      settleAnswerMark(task, chat, marked);
+      const said = stripTaggedLine(unmarked, 'CLOSABLE');
       if (!said.trim()) return;   // the line was the whole message
       // A turn the process started by itself (a background command finished)
       // tends to re-announce the same pending question, word for word, after
@@ -8625,6 +8674,7 @@ function onChatEvent(task, chat, live, ev) {
       // its tree would spin in the panel for good (seen on #1069).
       for (const stop of live.tails.values()) stop();
       live.tails.clear();
+      disarmAnswerMark(task, chat);
       // A question parked in that process can never be answered either.
       if (chat.pending && clearsWithTurn(chat.pending)) expirePending(task, chat, live, 'the session closed');
       let cut = 0;
@@ -8780,8 +8830,12 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
   const planRunning = ['running', 'asking'].includes(chat.plan?.status);
   const lk = liveKey(ownerKeyOf(task), chat.id);
   // A question of Claude's does not block what is typed: it is released, and
-  // the message goes the usual way below.
-  if (!command && !chat.blocked && chat.pending?.kind === 'question' && chat.pending.source !== 'board') releaseQuestionForChat(task, chat);
+  // the message reaches Claude inside the release, at once.
+  if (!command && !chat.blocked && chat.pending?.kind === 'question' && chat.pending.source !== 'board'
+    && releaseQuestionForChat(task, chat, { text, attachments, voice })) {
+    markDelivery(task, chat, message.id, 'inline');
+    return;
+  }
   // A blocked chat (a project not authorised on its runner) holds a message
   // back: what is typed meanwhile waits behind it, and no turn starts.
   if (chat.blocked || planRunning || starting.has(lk) || (chat.busy && liveChats.get(lk)?.session.alive)) {
@@ -8841,7 +8895,7 @@ function noteCommandDone(task, chat, live, name, resultText) {
     store.addChat(task, chat.id, 'assistant', `⚠️ /${name} failed: ${turn.compactError}`);
     return;
   }
-  const out = String(resultText ?? '').trim();
+  const out = takeAnswerMark(String(resultText ?? '')).text.trim();
   if (out) {
     store.addChat(task, chat.id, 'assistant', out);
     return;
@@ -9023,6 +9077,7 @@ async function runTurn(task, chat, text, attachments = [], opts = {}) {
   // stay behind it.
   if (chat.blocked) return;
   if (!text && !(chat.notes ?? []).length) return;
+  disarmAnswerMark(task, chat);
   // A slash command (`{ name, args }`, from `sendChat`): sent alone, see below.
   const command = opts.command ?? null;
   const holder = isHolder(task);

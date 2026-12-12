@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import es from '../../web/src/i18n/strings/es.js';
 import { splitVoice } from '../../web/src/voice.js';
-const E = (p) => { const v = p.split('.').reduce((o, k) => o?.[k], es); assert.equal(typeof v, 'string', `missing es key ${p}`); return v; };
+const E = (p, must = true) => { const v = p.split('.').reduce((o, k) => o?.[k], es); if (must) assert.equal(typeof v, 'string', `missing es key ${p}`); return v; };
 
 // The web has no browser runner: these read the source as text.
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -114,9 +114,28 @@ test('a pending question that is not the live one stays at rest', () => {
   assert.match(src, /<BoardCard tone=\{live \? 'wait' : 'rest'\}/);
 });
 
-test('a question left behind by typing in the chat says so and keeps its words', () => {
-  assert.match(src, /m\.status === 'skipped' && m\.via === 'chat'\) \{?\s*\n?\s*statusText = t\.chat\.bubbles\.qStatus\.skippedChat/);
+test('a question released by typing in the chat reads neutral, keeps its words, and says «answered» only with the mark', () => {
+  assert.match(src, /m\.status === 'skipped' && m\.via === 'chat'\) \{[\s\S]{0,200}?statusText = m\.answeredViaChat \? t\.chat\.bubbles\.qStatus\.answeredChat : t\.chat\.bubbles\.qStatus\.releasedChat/);
   assert.match(src, /m\.status === 'skipped' && m\.via === 'chat' && m\.questions\.map/);
-  assert.equal(E('chat.bubbles.qStatus.skippedChat'), 'sin responder: seguiste con otra cosa');
+  assert.match(src, /m\.via === 'chat' && m\.answeredViaChat && m\.chatText && /, 'the typed text is quoted only once it answered');
+  assert.doesNotMatch(src, /skippedChat/, 'the old «sin responder» label is gone');
+  assert.equal(E('chat.bubbles.qStatus.releasedChat'), 'soltada: continuaste por el chat');
+  assert.equal(E('chat.bubbles.qStatus.answeredChat'), 'respondida por el chat');
+  assert.equal(E('chat.bubbles.qStatus.skippedChat', false), undefined);
   assert.match(E('chat.panel.placeholderPending'), /sigue escribiendo/);
+});
+
+test('the released-question labels exist in the four languages', async () => {
+  const want = {
+    en: ['released: you carried on in the chat', 'answered in the chat'],
+    es: ['soltada: continuaste por el chat', 'respondida por el chat'],
+    fr: ['libérée : tu as continué dans le chat', 'répondue dans le chat'],
+    de: ['freigegeben: du hast im Chat weitergemacht', 'im Chat beantwortet'],
+  };
+  for (const [lang, [released, answered]] of Object.entries(want)) {
+    const { default: s } = await import(`../../web/src/i18n/strings/${lang}.js`);
+    assert.equal(s.chat.bubbles.qStatus.releasedChat, released, lang);
+    assert.equal(s.chat.bubbles.qStatus.answeredChat, answered, lang);
+    assert.equal(s.chat.bubbles.qStatus.skippedChat, undefined, lang);
+  }
 });

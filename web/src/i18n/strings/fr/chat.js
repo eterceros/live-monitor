@@ -170,7 +170,8 @@ export default {
     qStatus: {
       pending: 'en attente de ta réponse',
       answered: 'répondues',
-      skippedChat: 'sans réponse : tu es passé à autre chose',
+      releasedChat: 'libérée : tu as continué dans le chat',
+      answeredChat: 'répondue dans le chat',
       skipped: 'Claude a décidé',
       expired: 'sans réponse, Claude a continué selon son jugement',
     },

@@ -258,18 +258,18 @@ test('escribir con una pregunta de Claude abierta la libera como omitida y el me
   pipeline.sendChat(task.issue, chat.id, 'mejor cuéntame otra cosa');
   const result = await parked;
   assert.equal(result.behavior, 'deny');
-  assert.match(result.message, /siguió con otra cosa/);
+  // El mensaje viaja dentro de la suelta, con la instrucción de la marca: Claude
+  // ve la pregunta y lo escrito a la vez, y su siguiente texto es la respuesta.
+  assert.match(result.message, /escribió en el chat:\n\nmejor cuéntame otra cosa\n/);
+  assert.match(result.message, /empieza tu respuesta con la marca exacta <respondida\/>; si no, no la pongas/);
   assert.equal(chat.pending, null);
   assert.equal(card.status, 'skipped');
   assert.equal(card.via, 'chat');
+  assert.equal(card.awaitsMark, true);
+  assert.equal(card.answeredViaChat, undefined);
   assert.equal(card.questions[0].question, '¿Qué enfoque?', 'el texto de las preguntas se conserva');
-  // El mensaje no se quedó detrás de la herramienta: es una nota normal, que el
-  // siguiente paso del turno recoge.
-  assert.equal(chat.notes.length, 1);
-  assert.equal(lastUser(chat).delivery, 'pending');
-  const hook = pipeline.chatHooks(task, chat, live).PreToolUse[0].hooks[0];
-  const out = await hook({ tool_name: 'Read', tool_use_id: 'r1', tool_input: {} });
-  assert.match(out.hookSpecificOutput.additionalContext, /mejor cuéntame otra cosa/);
+  // No queda además como nota: ya llegó, en línea.
+  assert.equal((chat.notes ?? []).length, 0);
   assert.equal(lastUser(chat).delivery, 'inline');
   // La tarjeta ya no se puede responder: 409.
   await assert.rejects(pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', answers: { '¿Qué enfoque?': 'A' } }), (e) => e.code === 'PENDING_GONE');
@@ -374,4 +374,170 @@ test('la pregunta de un chat no se libera por lo que se escribe en otro', async 
   assert.equal(other.notes.length, 1);
   await pipeline.answerChatPending(task.issue, chat.id, { id: 'q1', decision: 'skip' });
   await parked;
+});
+
+// La marca <respondida/>: Claude la pone al principio de su respuesta cuando lo
+// escrito contestaba la pregunta soltada. El tablero la quita siempre y solo la
+// lee mientras una tarjeta soltada la espera.
+const say = (task, chat, live, text) => pipeline.onChatEventOf(task, chat, live, { kind: 'text', text });
+const lastSaid = (chat) => chat.messages.filter((m) => m.role === 'assistant').at(-1)?.text;
+async function released(text = 'la A, la rápida', id = 'q1', setup = null) {
+  const task = setup?.task ?? freshTask();
+  const chat = setup?.chat ?? task.chats[0];
+  const live = setup?.live ?? liveTurn(task, chat);
+  live.ownTurn = true;
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx(id));
+  await until(() => chat.pending?.id === id, id);
+  const card = chat.messages.find((m) => m.toolUseId === id);
+  pipeline.sendChat(task.issue, chat.id, text);
+  const result = await parked;
+  return { task, chat, live, card, result };
+}
+
+test('marca presente: se quita del texto y la tarjeta pasa a «respondida por el chat» con lo escrito', async () => {
+  const { task, chat, live, card } = await released();
+  say(task, chat, live, '<respondida/>\n\nVale, voy con la A.');
+  assert.equal(lastSaid(chat), 'Vale, voy con la A.');
+  assert.equal(card.status, 'skipped', 'no es una respuesta del diálogo');
+  assert.equal(card.via, 'chat');
+  assert.equal(card.answeredViaChat, true);
+  assert.equal(card.awaitsMark, false);
+  assert.equal(card.chatText, 'la A, la rápida');
+  assert.ok(!chat.messages.some((m) => /respondida/i.test(m.text ?? '')), 'la marca no llega al chat');
+  assert.doesNotMatch(chat.title, /respondida/i);
+});
+
+test('marca ausente: la tarjeta queda neutra («soltada») y una marca posterior ya no cuenta', async () => {
+  const { task, chat, live, card } = await released('y el deploy de ayer?');
+  say(task, chat, live, 'El deploy de ayer salió bien.');
+  assert.equal(card.awaitsMark, false);
+  assert.equal(card.answeredViaChat, undefined);
+  say(task, chat, live, '<respondida/> otra cosa');
+  assert.equal(lastSaid(chat), 'otra cosa', 'se quita igualmente');
+  assert.equal(card.answeredViaChat, undefined);
+});
+
+test('marca con espacios y saltos delante, en mayúsculas o con espacio antes de la barra', async () => {
+  for (const text of ['  \n <RESPONDIDA/> Sí.', '\n<Respondida />\nSí.', '<respondida>Sí.']) {
+    const { task, chat, live, card } = await released();
+    say(task, chat, live, text);
+    assert.equal(lastSaid(chat), 'Sí.', JSON.stringify(text));
+    assert.equal(card.answeredViaChat, true, JSON.stringify(text));
+  }
+});
+
+test('marca sola en el bloque: no deja burbuja vacía y la tarjeta cambia igual', async () => {
+  const { task, chat, live, card } = await released();
+  const before = chat.messages.filter((m) => m.role === 'assistant').length;
+  say(task, chat, live, '  <respondida/>  ');
+  assert.equal(chat.messages.filter((m) => m.role === 'assistant').length, before);
+  assert.equal(card.answeredViaChat, true);
+});
+
+test('marca justo tras un <voz> inicial: cuenta, y el resumen hablado se conserva', async () => {
+  const { task, chat, live, card } = await released();
+  say(task, chat, live, '<voz>Hecho, voy con la A.</voz>\n<respondida/>\nEl detalle va aquí.');
+  assert.equal(lastSaid(chat), '<voz>Hecho, voy con la A.</voz>\n\nEl detalle va aquí.');
+  assert.equal(card.answeredViaChat, true);
+});
+
+test('marca en medio del texto: no es la marca, se conserva tal cual y la tarjeta queda neutra', async () => {
+  const { task, chat, live, card } = await released();
+  say(task, chat, live, 'Si contestaba, pondría <respondida/> al principio.');
+  assert.equal(lastSaid(chat), 'Si contestaba, pondría <respondida/> al principio.');
+  assert.equal(card.answeredViaChat, undefined);
+  assert.equal(card.awaitsMark, false, 'el primer texto cierra la espera');
+});
+
+test('sin tarjeta soltada: la marca se quita y no pasa nada más', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  live.ownTurn = true;
+  say(task, chat, live, '<respondida/>Hola.');
+  assert.equal(lastSaid(chat), 'Hola.');
+  assert.ok(!chat.messages.some((m) => m.role === 'question'));
+});
+
+test('un texto de Claude antes de la suelta no cambia nada; la tarjeta soltada sigue esperando la marca', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  live.ownTurn = true;
+  say(task, chat, live, '<respondida/>Antes de preguntar.');
+  assert.equal(lastSaid(chat), 'Antes de preguntar.');
+  const { card } = await released('la B', 'q1', { task, chat, live });
+  assert.equal(card.awaitsMark, true);
+  assert.equal(card.answeredViaChat, undefined);
+});
+
+test('dos sueltas seguidas: solo la última espera la marca y solo ella cambia', async () => {
+  const first = await released('nada de eso');
+  const second = await released('la A', 'q2', first);
+  assert.equal(first.card.awaitsMark, false, 'la primera ya no espera');
+  assert.equal(second.card.awaitsMark, true);
+  say(first.task, first.chat, first.live, '<respondida/>Vale, la A.');
+  assert.equal(second.card.answeredViaChat, true);
+  assert.equal(first.card.answeredViaChat, undefined);
+});
+
+test('en un turno que el proceso arrancó solo (ownTurn falso) la marca se lee antes del deduplicado', async () => {
+  const { task, chat, live, card } = await released();
+  live.ownTurn = false;
+  say(task, chat, live, '<respondida/>Voy con la A.');
+  assert.equal(card.answeredViaChat, true);
+  assert.equal(lastSaid(chat), 'Voy con la A.');
+  // Lo mismo dicho otra vez, con o sin marca, sigue siendo un repetido.
+  const count = chat.messages.length;
+  say(task, chat, live, '<respondida/>Voy con la A.');
+  assert.equal(chat.messages.length, count);
+});
+
+test('fin de turno o cierre de la sesión con la tarjeta esperando: queda neutra y una marca tardía no cuenta', async () => {
+  for (const ev of [{ kind: 'turn_end' }, { kind: 'session_closed' }]) {
+    const { task, chat, live, card } = await released();
+    live.session.busy = true;   // un turn_end con la sesión aún ocupada: sin el resto del cierre
+    pipeline.onChatEventOf(task, chat, live, ev);
+    assert.equal(card.awaitsMark, false, ev.kind);
+    live.ownTurn = true;
+    say(task, chat, live, '<respondida/>Tarde.');
+    assert.equal(card.answeredViaChat, undefined, ev.kind);
+    assert.equal(lastSaid(chat), 'Tarde.', ev.kind);
+  }
+});
+
+test('lo escrito lleva sus adjuntos y la regla de voz dentro de la suelta', async () => {
+  const task = freshTask();
+  const chat = task.chats[0];
+  const live = liveTurn(task, chat);
+  const parked = pipeline.chatCanUseTool(task, chat, live, 'AskUserQuestion', { questions }, ctx('q1'));
+  await until(() => chat.pending?.id === 'q1', 'q1');
+  pipeline.sendChat(task.issue, chat.id, 'mira esto', [{ name: 'shot.png', path: '/att/shot.png' }], { voice: true });
+  const { message } = await parked;
+  assert.match(message, /mira esto\n\nEl usuario adjuntó estos archivos[\s\S]*- \/att\/shot\.png/);
+  assert.match(message, /\[Modo voz\]/);
+  assert.ok(message.indexOf('<respondida/>') < message.indexOf('[Modo voz]'), 'la regla de voz va al final');
+  assert.deepEqual(lastUser(chat).attachments, ['shot.png']);
+  assert.equal((chat.notes ?? []).length, 0);
+});
+
+test('el estado de la tarjeta (neutra o respondida por el chat) llega al disco como el resto', async () => {
+  const marked = await released('la A');
+  say(marked.task, marked.chat, marked.live, '<respondida/>Vale.');
+  const neutral = await released('otra cosa');
+  say(neutral.task, neutral.chat, neutral.live, 'Bien.');
+  store.flush();
+  const { readdirSync, readFileSync, statSync } = await import('node:fs');
+  const all = [];
+  const walk = (dir) => { for (const n of readdirSync(dir)) { const f = path.join(dir, n); if (statSync(f).isDirectory()) walk(f); else all.push(readFileSync(f, 'utf8')); } };
+  walk(dataDir);
+  const disk = all.join('\n');
+  const m = JSON.stringify(marked.card);
+  const n = JSON.stringify(neutral.card);
+  assert.ok(disk.includes(m), 'la respondida se guarda con su campo');
+  assert.ok(disk.includes(n), 'la neutra se guarda tal cual');
+  assert.match(m, /"awaitsMark":false/);
+  assert.match(m, /"answeredViaChat":true/);
+  assert.doesNotMatch(n, /answeredViaChat/);
+  assert.ok(disk.includes('"text":"Vale."') && !disk.includes('<respondida/>Vale'), 'la marca no se guarda en el historial');
 });
