@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-// The chat's look (design canvas, direction A) and «Responder», against the
+// The chat's look (design canvas, direction A), «Citar» and «Responder», against the
 // real panel mounted by panel.jsx with /api mocked.
 
 const MESSAGES = [
@@ -8,7 +8,7 @@ const MESSAGES = [
   { id: 'a1', role: 'assistant', text: '<voz>Short summary.</voz>\n\nThe bug is in **how** the group is awaited.', ts: '2026-12-04T10:03:00' },
 ];
 
-async function mount(page, messages = MESSAGES) {
+async function mount(page, messages = MESSAGES, claudes = 1) {
   await page.routeWebSocket('**/ws', () => {});
   await page.route('**/api/**', (route) => {
     const url = new URL(route.request().url());
@@ -18,7 +18,7 @@ async function mount(page, messages = MESSAGES) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/test/browser/panel.html');
-  await expect(page.locator('.cb-claude')).toHaveCount(1);
+  await expect(page.locator('.cb-claude')).toHaveCount(claudes);
   return errors;
 }
 
@@ -35,13 +35,13 @@ test('your messages and Claude\'s do not look alike', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('«Responder» quotes the message, sends the quote with the text, and the chip goes away', async ({ page }) => {
+test('«Citar» quotes the message, sends the quote with the text, and the chip goes away', async ({ page }) => {
   await mount(page);
   const claude = page.locator('.cb-msg').filter({ has: page.locator('.cb-claude') });
-  const reply = claude.locator('.cb-reply');
-  await expect(reply).toHaveCSS('opacity', '0');
-  await claude.hover();
+  // Always there at the foot of Claude's message, with no hover needed.
+  const reply = claude.locator('.cb-foot .cb-quote-btn');
   await expect(reply).toHaveCSS('opacity', '1');
+  await expect(reply).toContainText('Citar');
   await reply.click();
   const chip = page.locator('.cp-quote');
   await expect(chip).toContainText('Claude');
@@ -59,6 +59,8 @@ test('«Responder» quotes the message, sends the quote with the text, and the c
 test('the ✕ drops the quote; a command goes out without it and keeps it', async ({ page }) => {
   await mount(page);
   const mine = page.locator('.cb-msg--user');
+  // In your own message it stays in the head line, shown on hover.
+  await expect(mine.locator('.cb-reply')).toHaveCSS('opacity', '0');
   await mine.hover();
   await mine.locator('.cb-reply').click();
   await expect(page.locator('.cp-quote')).toContainText('Why does the test fail on Linux?');
@@ -82,6 +84,46 @@ test('a sent reply shows its quote inside your bubble', async ({ page }) => {
   await expect(quote.locator('.cb-quote-who')).toHaveText('Claude · 10:03');
   await expect(page.locator('.cb-user').last()).toContainText('And on macOS?');
   await expect(page.locator('.cb-user').last()).not.toContainText('> Claude');
+});
+
+test('«Responder» and «Citar» sit side by side at the foot of Claude, grey when nothing seems pending, and «Responder» asks with /pendientes', async ({ page }) => {
+  await mount(page);
+  const foot = page.locator('.cb-claude').locator('xpath=following-sibling::div[contains(@class,"cb-foot")]');
+  const [ask, quote] = [foot.locator('.cb-ask'), foot.locator('.cb-quote-btn')];
+  await expect(ask).toContainText('Responder');
+  await expect(ask).not.toHaveClass(/cb-btn--hot/);
+  const [a, q] = await Promise.all([ask.boundingBox(), quote.boundingBox()]);
+  expect(a.height).toBe(30);
+  expect(q.height).toBe(30);
+  expect(a.x + a.width).toBeLessThan(q.x);
+  await ask.click();
+  const sent = await page.evaluate(() => window.harnessLog);
+  expect(sent.map((e) => e.text)).toEqual(['/pendientes']);
+});
+
+test('«Responder» is amber with its own icon and title when the last message waits for you; an older one stays grey and names itself', async ({ page }) => {
+  await mount(page, [
+    { id: 'a0', role: 'assistant', text: 'Primero decide esto. Dime si lo subo.', ts: '2026-12-04T10:00:00' },
+    { id: 'a1', role: 'assistant', text: 'Listo. ¿Lo subo ahora?', ts: '2026-12-04T10:03:00' },
+  ], 2);
+  const asks = page.locator('.cb-ask');
+  await expect(asks).toHaveCount(2);
+  await expect(asks.nth(0)).not.toHaveClass(/cb-btn--hot/);
+  await expect(asks.nth(1)).toHaveClass(/cb-btn--hot/);
+  await expect(asks.nth(1)).toHaveCSS('font-weight', '700');
+  await expect(asks.nth(0)).toHaveCSS('font-weight', '600');
+  expect(await asks.nth(1).getAttribute('title')).not.toBe(await asks.nth(0).getAttribute('title'));
+  await asks.nth(0).click();
+  const sent = await page.evaluate(() => window.harnessLog);
+  expect(sent.map((e) => e.text)).toEqual(['/pendientes 10:00 Primero decide esto. Dime si lo subo.']);
+});
+
+test('a message that is only spoken has both buttons, and «Citar» quotes what was said', async ({ page }) => {
+  await mount(page, [{ id: 'a1', role: 'assistant', text: '<voz>Ya está hecho. Dime si lo subo.</voz>', ts: '2026-12-04T10:03:00' }]);
+  const msg = page.locator('.cb-msg--claude');
+  await expect(msg.locator('.cb-ask')).toHaveClass(/cb-btn--hot/);
+  await msg.locator('.cb-quote-btn').click();
+  await expect(page.locator('.cp-quote-excerpt')).toHaveText('Ya está hecho. Dime si lo subo.');
 });
 
 test('the active chat tab is accent-tinted with a bar on top', async ({ page }) => {

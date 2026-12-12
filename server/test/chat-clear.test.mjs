@@ -328,11 +328,55 @@ test('a command typed while the chat works is answered, not parked as a note', w
   chat.notes = [];
 }));
 
+test('/pendientes is not answered by the board: it becomes the fixed request and goes as a message, with no title', withReadyHolder(async (h) => {
+  const chat = chats.addChatTo(h, { title: 'Untitled' });
+  chat.notes = [];
+  sent.length = 0;
+  reply = (prompt, session) => {
+    session.onEvent?.({ kind: 'text', text: 'Nada pendiente.' });
+    return { ok: true, sessionId: 'sess-p', toolCounts: {}, resultText: 'Nada pendiente.' };
+  };
+  pipeline.sendChat(HK(), chat.id, '/pendientes');
+  await turnDone(h, chat, () => sent.length === 1 && texts(chat).length === 2);
+  assert.match(sent[0], /Revisa lo que quedó pendiente de mi parte en tu último mensaje/);
+  assert.match(sent[0], /diálogo de preguntas/);
+  assert.doesNotMatch(sent[0], /\{\{/, 'no placeholder left');
+  assert.doesNotMatch(sent[0], /Me refiero/, 'on the last message there is nothing to point at');
+  assert.notEqual(sent[0], '/pendientes', 'the command itself is not what reaches the model');
+  assert.equal(chat.title, 'Untitled', 'a request names nothing');
+  assert.equal(texts(chat)[0], '/pendientes', 'what you typed stays in the thread');
+
+}));
+
+test('/pending on an older message adds its time and first words, so Claude knows which one', withReadyHolder(async (h) => {
+  const chat = chats.addChatTo(h, { title: 'Untitled' });
+  chat.notes = [];
+  sent.length = 0;
+  reply = (prompt, session) => {
+    session.onEvent?.({ kind: 'text', text: 'Nada pendiente.' });
+    return { ok: true, sessionId: 'sess-p', toolCounts: {}, resultText: 'Nada pendiente.' };
+  };
+  pipeline.sendChat(HK(), chat.id, '/pending 10:03 El fallo está en');
+  await turnDone(h, chat, () => sent.length === 1 && texts(chat).length === 2);
+  assert.match(sent[0], /Me refiero a un mensaje tuyo anterior \(hora y primeras palabras\): 10:03 El fallo está en/);
+}));
+
+test('/pendientes while the chat works is refused like any command, and waits for no one', withReadyHolder(async (h) => {
+  const chat = chats.addChatTo(h, { title: 'Untitled' });
+  sent.length = 0;
+  chat.plan = { status: 'running' };
+  pipeline.sendChat(HK(), chat.id, '/pendientes');
+  assert.deepEqual(chat.notes ?? [], []);
+  assert.equal(texts(chat)[1], '⚠️ Commands cannot run while the chat is working; stop it or wait.');
+  assert.equal(sent.length, 0);
+  chat.plan = null;
+}));
+
 test('chatCommands: the board\'s alone without a worktree; the merged list with a session', async () => {
   const task = freshTask();
   const partial = await pipeline.chatCommands(`hfs#${task.issue}`, task.chats[0].id);
   assert.equal(partial.complete, false);
-  assert.deepEqual(partial.commands.map((c) => c.source), ['board', 'board', 'board', 'board']);
+  assert.deepEqual(partial.commands.map((c) => c.source), ['board', 'board', 'board', 'board', 'board']);
   assert.equal(task.worktreePath ?? null, null, 'no worktree was built for the list');
 
   const h = holder();

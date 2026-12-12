@@ -1,0 +1,1 @@
+Revisa lo que quedó pendiente de mi parte en tu último mensaje. Pregúntamelo con el diálogo de preguntas: en cada punto dame una línea de contexto y marca tu opción recomendada. No hagas nada más hasta que responda. Si no hay nada pendiente, dímelo en una sola línea, sin usar herramientas.<<about>>

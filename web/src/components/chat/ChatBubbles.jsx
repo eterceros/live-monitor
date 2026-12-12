@@ -4,7 +4,8 @@ import Icon from '../Icon.jsx';
 import Markdown from '../Markdown.jsx';
 import { splitVoice } from '../../voice.js';
 import { isCutShort } from '../../awaiting.js';
-import { splitQuote } from '../../chatQuote.js';
+import { splitQuote, timeOf } from '../../chatQuote.js';
+import { probablyAsks } from '../../pendingHint.js';
 import { VoiceReplayContext } from '../../voiceReplay.js';
 import Stamp from '../Stamp.jsx';
 import LiveDot from '../ui/LiveDot.jsx';
@@ -265,8 +266,42 @@ export function ReviewWaitingBubble({ m, task = null, onDecide = null }) {
   );
 }
 
-/** One of your messages or Claude's, with its attachments and delivery note. */
-export function MessageBubble({ m, onReply = null }) {
+/** The first words of a text, enough for Claude to tell which of its messages is meant. */
+const firstWords = (text, n = 8) => String(text ?? '').replace(/\s+/g, ' ').trim().split(' ').slice(0, n).join(' ');
+
+/**
+ * The foot of one of Claude's messages: «Responder» asks Claude, in a dialog,
+ * for what is left pending (amber when the message probably waits for you,
+ * grey when not) and «Citar» puts the message in the box as a quote. Both are
+ * always there, side by side on the right; colour is not the only difference,
+ * the icon, the weight and the title change too.
+ */
+function MessageFoot({ onAsk, onQuote, hot, busy }) {
+  const t = useStrings();
+  const b = t.chat.bubbles;
+  return (
+    <div className="cb-foot">
+      {onAsk && (
+        <button type="button" className={`cb-btn cb-ask${hot ? ' cb-btn--hot' : ''}`} disabled={busy}
+          title={busy ? b.askBusy : hot ? b.askHotTitle : b.askTitle} onClick={onAsk}>
+          <Icon name={hot ? 'help-circle' : 'reply'} /> {b.ask}
+        </button>
+      )}
+      {onQuote && (
+        <button type="button" className="cb-btn cb-quote-btn" title={b.quoteTitle} onClick={onQuote}><Icon name="message" /> {b.quote}</button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One of your messages or Claude's, with its attachments and delivery note.
+ * `onReply` quotes it; `onAsk(about)` asks Claude for what is pending (`about`
+ * is empty on the last message, and the time and first words on an older one);
+ * `last` says it is Claude's last message and `idle` that the chat is free: only then can «Responder»
+ * turn amber, and only if the phrase rule (`pendingHint.js`) finds something pending. `askBusy` turns it off while Claude works.
+ */
+export function MessageBubble({ m, onReply = null, onAsk = null, last = false, idle = false, askBusy = false }) {
   const t = useStrings();
   const replay = useContext(VoiceReplayContext);
   const mine = m.role === 'user';
@@ -274,13 +309,15 @@ export function MessageBubble({ m, onReply = null }) {
   const voice = m.role === 'assistant' ? splitVoice(m.text) : null;
   const who = mine ? t.chat.bubbles.you : 'Claude'; // i18n-ok: a product name
   // What a reply quotes: what is on screen, without the spoken summaries, and without the quote you put at its head.
-  const quoted = voice ? voice.text : splitQuote(m.text).rest;
+  // A message that is only `<voz>` has nothing written: what it said aloud is what there is to quote.
+  const quoted = voice ? (voice.text || voice.spoken.join('\n\n')) : splitQuote(m.text).rest;
+  const quoteIt = onReply && quoted?.trim() ? () => onReply({ id: m.id, who, ts: m.ts, text: quoted }) : null;
   return (
     <div className={`cb-msg cb-msg--${mine ? 'user' : 'claude'}`}>
       <Who name={who} from={mine ? 'you' : 'claude'} ts={m.ts}>
-        {onReply && quoted?.trim() && (
-          <button type="button" className="btn btn-xs cb-reply" title={t.chat.bubbles.replyTitle}
-            onClick={() => onReply({ id: m.id, who, ts: m.ts, text: quoted })}><Icon name="reply" /> {t.chat.bubbles.reply}</button>
+        {mine && quoteIt && (
+          <button type="button" className="btn btn-xs cb-reply" title={t.chat.bubbles.quoteTitle}
+            onClick={quoteIt}><Icon name="message" /> {t.chat.bubbles.quote}</button>
         )}
       </Who>
       {/* Claude writes Markdown, and printed raw it read as stray
@@ -313,6 +350,12 @@ export function MessageBubble({ m, onReply = null }) {
         )}
         {m.delivery && DELIVERY_ICON[m.delivery] && <div className="cb-delivery"><Icon name={DELIVERY_ICON[m.delivery]} /> {t.chat.bubbles.delivery[m.delivery]}</div>}
       </div>
+      {!mine && (onAsk || quoteIt) && (
+        <MessageFoot
+          hot={last && idle && probablyAsks(voice ? [voice.text, ...voice.spoken] : m.text)} busy={askBusy} onQuote={quoteIt}
+          onAsk={onAsk ? () => onAsk(last ? '' : `${timeOf(m.ts)} ${firstWords(quoted)}`.trim()) : null}
+        />
+      )}
     </div>
   );
 }

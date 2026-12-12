@@ -8748,7 +8748,7 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
   // whose first message was `/model` used to be called «model».
   const command = parseCommand(text);
   const own = command && boardCommand(command.name);
-  if (own) {
+  if (own && !own.asks) {
     runBoardCommand(task, chat, own.name, command.args);
     return;
   }
@@ -8797,7 +8797,23 @@ export function sendChat(issue, chatId, text, attachments = [], { voice = false 
     store.updateChat(task, chat, message, { patch: { delivery: 'pending' } });
     return;
   }
+  // `/pending` is a request, not a command: it goes to the model as a message
+  // (the quota gate and the busy refusal above already treated it as a command).
+  if (own?.asks) {
+    runTurn(task, chat, pendingRequest(command.args), [], { voice, command: null });
+    return;
+  }
   runTurn(task, chat, text, attachments, { voice, command });
+}
+
+/**
+ * What `/pending` is turned into: the fixed request of `chat-pending.md`. `about`
+ * is the time and first words of an older message of Claude's, when the button was
+ * pressed on one that is not the last.
+ */
+export function pendingRequest(about = '') {
+  const which = String(about ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  return renderPrompt('chat-pending', { about: which ? `\n\nMe refiero a un mensaje tuyo anterior (hora y primeras palabras): ${which}` : '' });
 }
 
 /** How long the session's command list may take before the menu makes do without it. */

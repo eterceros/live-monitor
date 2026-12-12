@@ -7,7 +7,8 @@
  * model as conversation, as it always did.
  *
  * Three families, decided in this order:
- *   - the board's own (`BOARD_COMMANDS`): answered by the board, never sent;
+ *   - the board's own (`BOARD_COMMANDS`): answered by the board, never sent
+ *     (but an `asks` one is turned into a fixed request to Claude and sent as a message);
  *   - the ones the board keeps for itself (`DENIED`, plus whatever the CLI
  *     tags as terminal-only): refused with a pointer to the board's control —
  *     run inside the SDK they would change the session behind the chat's back
@@ -32,6 +33,8 @@ export const BOARD_COMMANDS = [
   { name: 'model', aliases: [], argumentHint: '[name]', description: 'Show or switch this chat\'s model' },
   { name: 'plan', aliases: [], argumentHint: '[on|off]', description: 'Show or switch plan mode for this chat' },
   { name: 'help', aliases: [], argumentHint: '', description: 'What the chat\'s commands do' },
+  // Not answered by the board: it becomes a fixed request to Claude (`pendingRequest`) and goes as a message.
+  { name: 'pending', aliases: ['pendientes'], argumentHint: '[time first words]', description: 'Ask Claude to ask you, in a dialog, what is left pending on your side', asks: true },
 ];
 
 /** The board command a name (or alias) stands for, or null. Case-insensitive. */

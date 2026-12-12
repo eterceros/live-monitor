@@ -118,6 +118,8 @@ export const ALLOWED = {
   'chat-project-rules': ['text', 'siblings', 'attachments', 'githubPublishRule', 'machineNote', 'shellRule', 'tmpRule', 'processRule', 'parallel', 'project', 'repo', 'baseBranch', 'worktreePath', 'machine'],
   // The one-shot, no-tools query that drafts an issue from a project chat's transcript.
   'issue-draft': ['transcript'],
+  // `/pending`: a fixed request to the chat's session; `about` names the message it is about, or is empty.
+  'chat-pending': ['about'],
   // Sent to a session right before its task leaves the machine: no tools, just memory.
   handoff: [],
   'qa-plan': ['issueNumber', 'issueTitle', 'branch', 'issueBody', 'initialPlan', 'previousAttempt', 'diffStat', 'e2eTail', 'stackSection', 'parallel', 'processRule', 'qaPlan', 'baseBranch'],
