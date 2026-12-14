@@ -6,7 +6,7 @@ import { taskEnv, isTaskWorktree } from './taskenv.js';
 import { recordComposeProjects } from './taskdocker.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
-import { repoStackText, loadRepoStack } from './repo-stack.js';
+import { repoStackText, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -46,9 +46,9 @@ const reservedOn = (machine) => {
 /**
  * The stack definition in force **for one project**: the servers to build and
  * run, or `null` when there are none. A stack the board sets for the project
- * (`overrides.stack`, not `null`) wins; otherwise the repository's own
- * `.board/stack.json` (`repo-stack.js`); otherwise what the board's
- * configuration says.
+ * (`overrides.stack`, not `null`) wins; otherwise the machine's own file, then
+ * the repository's `.board/stack.json` (both in `repo-stack.js`); otherwise what
+ * the board's configuration says.
  *
  * **Every read of the stack in this module goes through here**, and that is the
  * whole point. The board watches a second project (app-b: Python + Vite,
@@ -67,21 +67,25 @@ const reservedOn = (machine) => {
  * mutating what it hands back changes nothing anywhere.
  *
  * @param {string} projectId
- * @param {string} [machine] the machine whose main checkout holds the repo file.
+ * @param {string} [machine] the machine whose recipe files are read.
  * @returns {Object|null}
  * @throws {Error} if no project is registered under `projectId` — a task whose
  *   project vanished from the registry must not silently run on hfs's stack —
- *   or (`code: 'repo_stack'`) if the repository's file cannot be used.
+ *   or (`code: 'repo_stack'`) if a recipe file cannot be used.
  */
 export function stackConfig(projectId, machine = 'local') {
   const board = configSectionFor(projectId, 'stack') ?? null;
   if (projectOf(projectId).overrides?.stack) return board;
-  return repoStack(projectId, machine) ?? board;
+  for (const source of SOURCES) {
+    const stack = fileStack(projectId, machine, source);
+    if (stack) return stack;
+  }
+  return board;
 }
 
-/** The repository's recipe, parsed and checked, or `null` when it has none. */
-function repoStack(projectId, machine) {
-  const found = repoStackText(projectId, machine);
+/** A recipe file, parsed and checked, or `null` when there is none. */
+function fileStack(projectId, machine, source) {
+  const found = repoStackText(projectId, machine, source);
   if (!found) return null;
   let stack;
   let problem;
@@ -98,19 +102,21 @@ function repoStack(projectId, machine) {
   return stack;
 }
 
-/** Reads a runner's repo file again before {@link stackConfig} is asked about this task. */
+/** Reads a runner's recipe files again before {@link stackConfig} is asked about this task. */
 async function loadTaskStack(task) {
   if (projectOf(task.project)?.overrides?.stack) return;
   await loadRepoStack(task.project, task.machine ?? 'local');
 }
 
 /** What to say when a project has no servers to run. Clear beats a `TypeError`. */
-const NO_STACK = 'Este proyecto no define config.stack: no hay servidores que levantar';
+const noStack = (projectId) => 'Este proyecto no define config.stack: no hay servidores que levantar. '
+  + `Crea su receta de arranque en ${machineStackHint(projectId)}, en la máquina de la tarea, sin añadir archivos al repositorio del proyecto `
+  + '(formato: docs/project-stack.md de live-monitor)';
 
 /** The stack definition, or a refusal that says why there is none. */
 function requireStack(task) {
   const stack = stackConfig(task.project, task.machine ?? 'local');
-  if (!stack) throw Object.assign(new Error(NO_STACK), { status: 409 });
+  if (!stack) throw Object.assign(new Error(noStack(task.project)), { status: 409 });
   const problem = stackProblem(stack);
   if (problem) throw Object.assign(new Error(`invalid config.stack: ${problem}`), { status: 409 });
   // A command service may omit its label: the name stands in.

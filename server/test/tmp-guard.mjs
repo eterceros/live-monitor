@@ -29,5 +29,7 @@ if (!process.env.HFSMON_TEST_TMP) {
   process.env.TMPDIR = root;
   process.env.TMP = root;
   process.env.TEMP = root;
+  // Never the person's own stack recipes (`repo-stack.js`).
+  process.env.HFSMON_STACKS_DIR = path.join(root, 'no-stacks');
   process.on('exit', () => drop(root));
 }
