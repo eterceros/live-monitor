@@ -4,7 +4,9 @@ import { isRunnerOffline } from './runner-client.js';
 import { serviceEnv } from './stack-env.js';
 import { taskEnv, isTaskWorktree } from './taskenv.js';
 import { recordComposeProjects } from './taskdocker.js';
-import { configSectionFor } from './projects.js';
+import { configSectionFor, projectOf } from './projects.js';
+import { config } from './config.js';
+import { repoStackText, loadRepoStack } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -43,7 +45,10 @@ const reservedOn = (machine) => {
 
 /**
  * The stack definition in force **for one project**: the servers to build and
- * run, or `null` when there are none.
+ * run, or `null` when there are none. A stack the board sets for the project
+ * (`overrides.stack`, not `null`) wins; otherwise the repository's own
+ * `.board/stack.json` (`repo-stack.js`); otherwise what the board's
+ * configuration says.
  *
  * **Every read of the stack in this module goes through here**, and that is the
  * whole point. The board watches a second project (app-b: Python + Vite,
@@ -62,20 +67,49 @@ const reservedOn = (machine) => {
  * mutating what it hands back changes nothing anywhere.
  *
  * @param {string} projectId
+ * @param {string} [machine] the machine whose main checkout holds the repo file.
  * @returns {Object|null}
  * @throws {Error} if no project is registered under `projectId` — a task whose
- *   project vanished from the registry must not silently run on hfs's stack.
+ *   project vanished from the registry must not silently run on hfs's stack —
+ *   or (`code: 'repo_stack'`) if the repository's file cannot be used.
  */
-export function stackConfig(projectId) {
-  return configSectionFor(projectId, 'stack') ?? null;
+export function stackConfig(projectId, machine = 'local') {
+  const board = configSectionFor(projectId, 'stack') ?? null;
+  if (projectOf(projectId).overrides?.stack) return board;
+  return repoStack(projectId, machine) ?? board;
+}
+
+/** The repository's recipe, parsed and checked, or `null` when it has none. */
+function repoStack(projectId, machine) {
+  const found = repoStackText(projectId, machine);
+  if (!found) return null;
+  let stack;
+  let problem;
+  try {
+    stack = JSON.parse(found.text.replace(/^\uFEFF/, ''));
+    problem = stack && typeof stack === 'object' && !Array.isArray(stack) ? stackProblem(stack) : 'expected a JSON object';
+  } catch (e) {
+    problem = e.message;
+  }
+  if (problem) throw Object.assign(new Error(`invalid ${found.file}: ${problem}`), { status: 409, code: 'repo_stack' });
+  // Ports are the board's: two boards on one machine keep to their own ranges.
+  const range = config.stack?.portRange;
+  if (stack.portRange === undefined && range) stack.portRange = { ...range };
+  return stack;
+}
+
+/** Reads a runner's repo file again before {@link stackConfig} is asked about this task. */
+async function loadTaskStack(task) {
+  if (projectOf(task.project)?.overrides?.stack) return;
+  await loadRepoStack(task.project, task.machine ?? 'local');
 }
 
 /** What to say when a project has no servers to run. Clear beats a `TypeError`. */
 const NO_STACK = 'Este proyecto no define config.stack: no hay servidores que levantar';
 
 /** The stack definition, or a refusal that says why there is none. */
-function requireStack(projectId) {
-  const stack = stackConfig(projectId);
+function requireStack(task) {
+  const stack = stackConfig(task.project, task.machine ?? 'local');
   if (!stack) throw Object.assign(new Error(NO_STACK), { status: 409 });
   const problem = stackProblem(stack);
   if (problem) throw Object.assign(new Error(`invalid config.stack: ${problem}`), { status: 409 });
@@ -168,9 +202,9 @@ function underWorktree(machine, worktree, ...rel) {
  * whole job is to clean up: stopping a stack and asking whether one is healthy
  * must not blow up over a registry entry someone deleted.
  */
-function stackOrNull(projectId) {
+function stackOrNull(task) {
   try {
-    return stackConfig(projectId);
+    return stackConfig(task.project, task.machine ?? 'local');
   } catch {
     return null;
   }
@@ -230,6 +264,13 @@ export function releasePorts(machine, ports) {
   for (const p of ports) taken.delete(p);
 }
 
+/** {@link startStack} after reading the repository's recipe again, for a task on a runner. */
+export async function startStackFresh(issue) {
+  const task = store.get(issue);
+  if (task) await loadTaskStack(task);
+  return startStack(issue);
+}
+
 /**
  * Starts this worktree's app (what the project's stack declares) on free
  * ports, on the task's machine. For hfs that is `hfs` plus `hts`.
@@ -249,7 +290,7 @@ export function startStack(issue) {
   const key = keyOf(task);
   // Before anything is touched: a project with no servers has nothing to start,
   // and saying so is not a failed stack — `task.stack` stays as it was.
-  const stack = requireStack(task.project);
+  const stack = requireStack(task);
   // The same rule as `assertNotMoving` in pipeline.js, inlined: importing it
   // from there would close an import cycle through this module.
   const m = task.moving;
@@ -560,11 +601,13 @@ async function answers(svc, spec) {
  */
 export async function refreshStackHealth(task) {
   if (task.stack?.status !== 'running') return false;
+  await loadTaskStack(task).catch(() => {});
+  if (task.stack?.status !== 'running') return false;
   // A project with no stack has nothing that can be unhealthy. This one answers
   // `false` instead of throwing because its contract is a boolean and it is
   // called from sweeps that must not blow up over a project that defines none —
   // nor over one that is no longer in the registry, hence `stackOrNull`.
-  const stack = stackOrNull(task.project);
+  const stack = stackOrNull(task);
   if (!stack) return false;
   const entries = Object.entries(stack.services).filter(([name]) => task.stack.services?.[name]);
   let up = 0;
@@ -728,7 +771,8 @@ export async function stopStack(issue) {
     // And anything left from before a restart, which `children` cannot know about.
     // `stackOrNull`: stopping is cleanup, and it has to work for a task whose
     // project is no longer registered just as much as for one whose is.
-    await freeWorktree(task, machine, log, stackOrNull(task.project));
+    await loadTaskStack(task).catch(() => {});
+    await freeWorktree(task, machine, log, stackOrNull(task));
     releasePorts(machine, Object.values(task.stack.services ?? {}).map((svc) => svc.port));
     if (failures.length) {
       const error = `could not stop everything: ${failures.join('; ')}. Press «Stop stack» to try again.`;
@@ -771,7 +815,8 @@ export async function ensureStackRunning(issue, { timeoutMs } = {}) {
   // `stack.services` three calls deeper with a `TypeError`. The 409 is what
   // `runQaOnce` is written to never provoke — it checks for a stack first — so
   // reaching it means a button, not the pipeline.
-  const stack = requireStack(task.project);
+  await loadTaskStack(task);
+  const stack = requireStack(task);
   const key = keyOf(task);
   // `running` is what the board last knew, not what is true. Ask; and when
   // anything does not answer — or a stack sits in error — clear it out (its

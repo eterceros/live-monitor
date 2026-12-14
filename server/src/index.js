@@ -40,7 +40,7 @@ import { startPrepare, prepareStatus } from './prepare.js';
 import { checkoutEvents } from './checkout.js';
 import { startBgClone, sweep, machineRows, machineRow, retryClone, applyMachineChoices } from './bgclone.js';
 import { DEFAULT_PROJECT_ID, coerceKey, keyOf, makeKey, parseKey } from './keys.js';
-import { listProjects, projectOf, saveProjects, configFor, configSectionFor, setReviewerChoice, setProjectDesign, setProjectRestricted, removeProject, removedProjectFor, forgetRemovedProject, setGhAccount, setMachineAuthorised, setInstallChoice, withoutAuthorisations } from './projects.js';
+import { listProjects, projectOf, saveProjects, configFor, setReviewerChoice, setProjectDesign, setProjectRestricted, removeProject, removedProjectFor, forgetRemovedProject, setGhAccount, setMachineAuthorised, setInstallChoice, withoutAuthorisations } from './projects.js';
 import { ghTokenFor, identityIssues, ghAccounts, defaultGhLogin } from './gh-account.js';
 import { overridesOf, detectProfile, detectDefaultBranch, isProfileId } from './profiles.js';
 import { tuningSnapshot, setTuning } from './tuning.js';
@@ -51,7 +51,8 @@ import { movePreflight, moveTask, retryMove, discardMove, removePlace } from './
 import { resolvedModels } from './models.js';
 import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from './github.js';
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
-import { startStack, stopStack, publicStack } from './stack.js';
+import { startStackFresh, stopStack, publicStack, stackConfig } from './stack.js';
+import { repoStackEvents } from './repo-stack.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
 import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
@@ -467,9 +468,10 @@ function runningOf(t, chats) {
 /** Whether the task's project has a stack to start; an unknown project has none. */
 function hasStackOf(t) {
   try {
-    return (configSectionFor(t.project ?? DEFAULT_PROJECT_ID, 'stack') ?? null) !== null; // allowlisted: legacy row without project
-  } catch {
-    return false;
+    return stackConfig(t.project ?? DEFAULT_PROJECT_ID, t.machine ?? 'local') !== null; // allowlisted: legacy row without project
+  } catch (e) {
+    // A broken `.board/stack.json` keeps the button: pressing it says what is wrong.
+    return e.code === 'repo_stack';
   }
 }
 
@@ -1826,7 +1828,7 @@ app.post('/api/projects/:project/tasks/:issue/places/:machine/delete', withTask(
     res.status(e.status ?? 400).json({ error: e.message });
   }
 }));
-app.post('/api/projects/:project/tasks/:issue/stack/start', action((issue) => startStack(issue)));
+app.post('/api/projects/:project/tasks/:issue/stack/start', action((issue) => startStackFresh(issue)));
 app.post('/api/projects/:project/tasks/:issue/stack/stop', action((issue) => stopStack(issue)));
 
 /**
@@ -2125,6 +2127,11 @@ settings.on('change', (values) => {
   for (const t of store.all()) broadcast({ type: 'task', task: publicTask(t, known) });
 });
 taskSettingsSig = taskSettingsSigOf(settings.snapshot());
+// A runner's `.board/stack.json` is read in the background: redraw its cards.
+repoStackEvents.on('change', ({ project }) => {
+  const known = machines();
+  for (const t of store.all()) if (t.project === project) broadcast({ type: 'task', task: publicTask(t, known) });
+});
 pollEvents.on('poll', (poll) => broadcast({ type: 'poll', poll }));
 // A clone or install changing status or step, on any machine; never its log lines.
 checkoutEvents.on('change', (change) => broadcast({ type: 'checkout', ...change }));
