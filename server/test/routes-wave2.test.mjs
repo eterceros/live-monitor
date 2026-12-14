@@ -2,7 +2,7 @@ import './isolate.mjs';
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { removeTreeReported } from './teardown.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -124,6 +124,25 @@ test('the public task carries fixGaps, fixGapsWanted and hasStack per project', 
   assert.equal(typeof mine('hfs').fixGapsWanted, 'boolean');
   assert.equal(mine('hfs').hasStack, true, 'inherits the global stack');
   assert.equal(mine('docs').hasStack, false, 'a null stack override means none');
+});
+
+test('a .board/stack.json in the checkout gives a project with no stack its button', async () => {
+  const file = path.join(dir, 'no-stack', '.board', 'stack.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  const hasStack = async () => (await call('GET', '/api/tasks')).body.tasks.find((t) => t.project === 'docs').hasStack;
+  try {
+    writeFileSync(file, JSON.stringify({ services: { web: { command: 'npm start' } } }));
+    assert.equal(await hasStack(), true);
+    // Broken: the button stays, and pressing it names the file.
+    writeFileSync(file, '{ nope');
+    assert.equal(await hasStack(), true);
+    const start = await call('POST', '/api/projects/docs/tasks/5/stack/start');
+    assert.equal(start.status, 400);
+    assert.match(start.body.error, /stack\.json/);
+  } finally {
+    rmSync(file, { force: true });
+  }
+  assert.equal(await hasStack(), false);
 });
 
 test('POST …/fix-gaps sets the tri-state, refuses anything else, and stays in its project', async () => {
