@@ -309,6 +309,8 @@ class Store extends EventEmitter {
       if (t.stack?.status === 'running' || t.stack?.status === 'stopping') {
         t.stack.status = 'error';
         t.stack.error = 'The board restarted and lost track of the servers of this task; some may still be running. Press «Stop stack» to clean up, then start them again.';
+        // The next look asks whether they answer, and takes them back if they all do.
+        t.stack.lost = true;
         for (const svc of Object.values(t.stack.services ?? {})) svc.healthy = false;
       }
     }
