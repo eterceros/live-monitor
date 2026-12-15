@@ -74,7 +74,7 @@ import { chatStopHooks } from './pushguard.js';
 import { newActivity, applyEvent, setOutput, closeAll, activityLabel, findItem, treeFor, mergeAgentCalls, markStopping, MAX_OUTPUT } from './activity.js';
 import { transcriptCandidates, parseAgentTranscript } from './subagents.js';
 import { homedir as osHomedir } from 'node:os';
-import { findFreePortBase, releasePorts, ensureStackRunning, stopStack } from './stack.js';
+import { findFreePortBase, releasePorts, ensureStackRunning, stopStack, stackAvailability } from './stack.js';
 import {
   QA_PLAN_TAG, QA_RESULTS_TAG, readQaPlan, readQaResults, qaComplaint, qaPlanContract,
   playwrightConfig, qaHelpers, mcpServers as qaMcpServers, listEvidence, describeCut, qaMarks,
@@ -3005,6 +3005,8 @@ export const PIPELINE_STEPS = {
   fixPhase,
   testPhase,
   browserQaPhase,
+  // Not a step `runPipeline` calls: the pass itself, for tests of the button's refusals.
+  runQaOnce,
   gapsPhase,
   composePrBody,
   draftPrPhase,
@@ -4168,6 +4170,12 @@ async function triagePhase(task, issue) {
   const onEvent = claudeLogger(task, 'triage');
   const startedAt = Date.now();
   const tune = tunedSession(task, 'triage', { cfg });
+  // Whether there is an app to drive in a browser, decided as the start decides
+  // it — the recipe on the task's machine included — and never from the
+  // board's `config.stack`, which is null for a project whose recipe lives on
+  // the runner. An unreadable recipe is not "no app": the model is left to judge.
+  const servers = await qaHooks.stackAvailability(task);
+  if (servers.state === 'unknown') store.addLog(task, 'qa', `could not check whether this project has servers to start (${servers.reason}); the triage judges the UI side on its own`);
   const triage = await nudgedSession(task, 'triage', {
     machine: machineOf(task),
     cwd: task.worktreePath,
@@ -4184,8 +4192,10 @@ async function triagePhase(task, issue) {
       issueBody: issue.body || '(vacío)',
       // Triage plans the work that comes after it, not its own reading.
       workPlan: workPlanContract('el trabajo que hará falta para resolver este issue, tal y como lo ves ahora'),
-      // No stack or no QA config: nothing to drive in a browser, and triage must not propose it.
-      qaAvailable: !(cfg.stack == null || cfg.qa == null),
+      // No servers anywhere: nothing to drive in a browser, and triage must not
+      // propose it. `config.qa` is not asked: it only tunes models and waits,
+      // and every one of its values has a default.
+      qaAvailable: servers.state !== 'no',
     }),
   });
   if (!triage.ok) throw triage.quota ? new QuotaExhausted('triage') : new Error(`Triage failed: ${triage.error ?? 'no result'}`);
@@ -4214,7 +4224,9 @@ async function triagePhase(task, issue) {
     // A fresh triage plan is a new starting point: whatever an earlier cycle
     // of this same task's Browser QA had carried belongs to code that no
     // longer describes this task.
-    task.qa = { ...(task.qa ?? {}), ui: qaPlan.ui, initial: qaPlan, carry: null };
+    // `triageStack` keeps what the triage knew about the servers, so a «no UI»
+    // can later be told from a «there was nothing it could have run».
+    task.qa = { ...(task.qa ?? {}), ui: qaPlan.ui, initial: qaPlan, carry: null, triageStack: servers.state };
     store.addLog(task, 'qa', qaPlan.ui
       ? `the issue has UI: ${scenariosOf(qaPlan.steps).length} scenario(s), ${qaPlan.steps.length} Browser QA step(s) proposed`
       : 'the issue has no UI: Browser QA will not apply');
@@ -5855,27 +5867,101 @@ function carriedNames(carried) {
     .join('; ');
 }
 
+/** Seams for tests: where Browser QA learns whether there are servers, starts them, and reads the issue. */
+export const qaHooks = {
+  stackAvailability: (task) => stackAvailability(task),
+  ensureStackRunning: (key) => ensureStackRunning(key),
+  issueFor: async (task) => listened(await getIssue(task.issue, task.project), task),
+};
+
+/**
+ * The servers, for the pipeline: a machine that could not be asked is asked
+ * again the way the stack itself would be (`withInfraRetries`, the same
+ * retries and waits), and when it still does not answer the phase THROWS, so
+ * the task stops at `browser_qa` like any other runner failure there and
+ * resumes from it — rather than going on to a PR as if it had no UI.
+ */
+async function qaServersOf(task) {
+  try {
+    return await withInfraRetries(task, 'qa', 'reading the stack recipe', async () => {
+      const s = await qaHooks.stackAvailability(task);
+      // «not responding» is what `isTransient` retries.
+      if (s.state === 'unknown') throw Object.assign(new Error(`the task's machine is not responding (${s.reason})`), { status: 503, code: 'qa_stack_unknown' });
+      return s;
+    });
+  } catch (e) {
+    if (e.code === 'qa_stack_unknown') {
+      store.addLog(task, 'qa', `⚠️ could not check whether this project has servers to start: ${e.message}; Browser QA stops here and runs when the task is resumed`);
+    }
+    throw e;
+  }
+}
+
+/**
+ * What the refined plan is told when the person forced Browser QA from the
+ * card: a «no UI» answer would end the pass with nothing run, which is not
+ * what forcing it asked for.
+ */
+export const FORCED_QA_NOTE = '\n\nLA PERSONA FORZÓ BROWSER QA EN ESTA TAREA: no contestes `"ui":false`. '
+  + 'Si el issue no cambia ninguna pantalla, planifica con `"ui":true` un recorrido corto de humo por las pantallas principales '
+  + 'de la app (que carga, que se puede navegar, que no aparecen errores visibles) usando los servidores de arriba.';
+
+/**
+ * The plan a forced Browser QA runs when the refined one still said «no UI»:
+ * the triage's steps, if it left any, or `null` when there is nothing to walk.
+ * Kept deliberately simple — no second session to invent steps: the refined
+ * plan already had its chance, told that QA was forced.
+ */
+export function forcedQaPlan(plan, initial) {
+  if (plan?.ui) return plan;
+  const steps = initial?.steps ?? [];
+  return steps.length ? { ...(plan ?? {}), ui: true, steps } : null;
+}
+
 /**
  * One full QA pass: stack up, refined plan, live exploration plus spec, videos
  * condensed, results stored. Returns `{ verdict, failing }`, or null when the
- * issue turns out to have no UI side or no plan could be had.
+ * issue turns out to have no UI side, no plan could be had, or there are no
+ * usable servers (each logged as what it is) — or, with `manual` (the button),
+ * throws why instead of that `null`. Throws in the pipeline when the task's
+ * machine could not say whether there are servers (see `qaServersOf`).
  */
-async function runQaOnce(task, issue) {
+async function runQaOnce(task, issue, { manual = false } = {}) {
   const cfg = cfgOf(task);
-  // Browser QA needs an app in front of it, and the app is `config.stack`. A
-  // project that declares none has nothing to look at, so the phase does not
-  // apply — and this is the STRUCTURAL place to say it, not the task's
-  // `browserQa` switch: that switch can be forced `'on'` from the card, and
-  // forcing it would walk straight into `ensureStackRunning`'s 409, which
-  // `retry.js` does not read as transient, so the task would land in `error`.
-  // Answering `null` is what `browserQaPhase` already treats as "no UI".
+  // The person forced it from the card: a «no UI» from a model is not the last word.
+  const forced = task.browserQa === 'on';
+  // A pass that cannot run. The pipeline gets `null`, which `browserQaPhase`
+  // treats as "no UI"; the button (`manual`) gets the reason as an error, so a
+  // click never ends in silence.
+  const skip = (line, code, status = 409) => {
+    store.addLog(task, 'qa', line);
+    if (manual) throw Object.assign(new Error(line), { status, code });
+    return null;
+  };
+  // Browser QA needs an app in front of it: the servers the start would run,
+  // read exactly as the start reads them (`stackAvailability`: the runner's own
+  // recipe file included), never the board's `config.stack` alone. A project
+  // with none — or whose recipe cannot be used — has nothing to look at, and
+  // this is the STRUCTURAL place to say it, not the task's `browserQa` switch:
+  // forcing that switch would walk straight into `ensureStackRunning`'s 409
+  // (`repo_stack` included), which `retry.js` does not read as transient, so
+  // the task would land in `error`.
   //
   // Deliberately without stamping `qa.ranAtHead`: every resume re-enters here
   // and skips again, which costs one log line and keeps the mark meaning what
   // it says — that a QA was paid for on this commit.
-  if (!cfg.stack) {
-    store.addLog(task, 'qa', 'this project defines no config.stack: Browser QA does not apply');
-    return null;
+  const servers = manual ? await qaHooks.stackAvailability(task) : await qaServersOf(task);
+  if (servers.stale) store.addLog(task, 'qa', `${servers.stale}; using the copy read from it before`);
+  if (servers.state === 'no') {
+    return skip(`this project defines no config.stack and there is no stack recipe on ${task.machine ?? 'local'}: Browser QA does not apply`, 'qa_no_stack');
+  }
+  // Only the button gets here with «unknown» (the pipeline threw in
+  // `qaServersOf`): it asked once, and says it could not check.
+  if (servers.state === 'unknown') {
+    return skip(`⚠️ could not check whether this project has servers to start (${servers.reason}): Browser QA could not run`, 'qa_stack_unknown', 503);
+  }
+  if (servers.invalid) {
+    return skip(`⚠️ invalid stack recipe: ${servers.invalid}: Browser QA is skipped until it is fixed`, 'qa_invalid_recipe');
   }
   const machine = machineOf(task);
   const qaDir = qaDirOf(machine, task);
@@ -5888,8 +5974,15 @@ async function runQaOnce(task, issue) {
   // never saw — which would then skip a QA that was never done on it.
   const headAtStart = await headCommit(machine, task.worktreePath);
 
+  // Forced, and on this very commit the refined plan already said «no UI» with
+  // nothing to walk: a resume would start the stack and pay that session again
+  // for the same answer. The button always tries again.
+  if (forced && !manual && headAtStart && task.qa?.forcedNoUiAt === headAtStart) {
+    return skip('⚠️ Browser QA was forced, but on this commit the refined plan already said there is no UI and left no steps: skipped without starting the stack again («Run Browser QA» tries again)', 'qa_forced_no_steps');
+  }
+
   store.addLog(task, 'qa', 'starting the task stack for Browser QA');
-  const stack = await withInfraRetries(task, 'qa', 'the stack', () => ensureStackRunning(keyOf(task)));
+  const stack = await withInfraRetries(task, 'qa', 'the stack', () => qaHooks.ensureStackRunning(keyOf(task)));
   const services = Object.values(stack.services ?? {});
   const hfs = services.find((s) => /hfs/i.test(s.label)) ?? services[0];
   if (!hfs) throw new Error('the stack has no service to test');
@@ -5920,24 +6013,39 @@ async function runQaOnce(task, issue) {
       previousAttempt: previousAttemptSection(carry),
       diffStat: diff.ok ? diff.stdout.trim().slice(-2500) : '(sin diff)',
       e2eTail: e2eTail.slice(-3000) || '(sin salida de e2e)',
-      stackSection: `LOS SERVIDORES DE ESTA TAREA ESTÁN LEVANTADOS:\n${serversText}`,
+      stackSection: `LOS SERVIDORES DE ESTA TAREA ESTÁN LEVANTADOS:\n${serversText}${forced ? FORCED_QA_NOTE : ''}`,
       processRule: processRuleFor(machine),
       qaPlan: qaPlanContract(undefined, { continuity: Boolean(carry) }),
       baseBranch: baseOf(task),
     }),
   });
-  const plan = await taggedFrom(task, 'qa', planRun, {
+  let plan = await taggedFrom(task, 'qa', planRun, {
     read: readQaPlan, tag: QA_PLAN_TAG, machine, cwd: task.worktreePath, model: planModel, tuning: planTune, onEvent,
   });
-  if (!plan) {
-    store.addLog(task, 'qa', '⚠️ no usable Browser QA plan; the phase is skipped');
-    return null;
+  if (!plan) return skip('⚠️ no usable Browser QA plan; the phase is skipped', 'qa_no_plan');
+  if (!plan.ui && forced) {
+    // Forced: the model was told so (`FORCED_QA_NOTE`) and still said «no UI».
+    // Its steps were dropped with the verdict (`validateQaPlan`), so the
+    // triage's are what is left; with none, there is nothing to walk.
+    const fallback = forcedQaPlan(plan, initial);
+    if (!fallback) {
+      // `task.qa` keeps its verdict: a forced pass that could not run is no
+      // «no UI» verdict. Only the commit is remembered, so a resume does not
+      // pay for the same answer again, and the person is told once, in the chat.
+      if (!manual && headAtStart) {
+        task.qa = { ...(task.qa ?? {}), forcedNoUiAt: headAtStart };
+        store.addChat(task, null, 'assistant', '⚠️ **Browser QA was forced, but did not run.** The refined plan says this issue has no UI and the triage left no steps to walk. «Run Browser QA» tries again; the switch back to «auto» stops asking.');
+        store.touch(task);
+      }
+      return skip('⚠️ Browser QA was forced, but the refined plan says there is no UI and the triage left no steps to run', 'qa_forced_no_steps');
+    }
+    store.addLog(task, 'qa', `Browser QA was forced: the refined plan says there is no UI; running the triage's ${fallback.steps.length} step(s)`);
+    plan = fallback;
   }
   if (!plan.ui) {
     task.qa = { ...(task.qa ?? {}), ui: false, plan, carry: null };
-    store.addLog(task, 'qa', 'the refined plan says there is no UI to test; Browser QA does not apply');
     store.touch(task);
-    return null;
+    return skip('the refined plan says there is no UI to test; Browser QA does not apply', 'qa_no_ui');
   }
   // Evidence recorded on another machine before a move is replaced by this
   // run's; nothing would point at it any more. Best effort and not awaited:
@@ -6108,8 +6216,8 @@ export async function runBrowserQa(issue) {
   task.qaBusy = true;
   store.touch(task);
   try {
-    const meta = await listened(await getIssue(task.issue, task.project), task);
-    await runQaOnce(task, meta);
+    const meta = await qaHooks.issueFor(task);
+    await runQaOnce(task, meta, { manual: true });
   } finally {
     task.qaBusy = false;
     store.touch(task);
@@ -6158,7 +6266,27 @@ export function qaInfo(task) {
     globalOn: settings.browserQaFor(task.project),
     busy: Boolean(task.qaBusy) || task.state === 'browser_qa',
     qa: task.qa,
+    triageCouldTell: triageCouldTell(task),
   };
+}
+
+/**
+ * Whether the triage could have proposed browser steps when it ran: it knew of
+ * servers to start. A «no UI» from a triage that was told there was no app says
+ * nothing about the issue, and the panel must not present it as a verdict.
+ * Plans saved before `triageStack` existed are judged by the rule the triage
+ * then followed (`config.stack` and `config.qa` both set), which is the best
+ * this can know without running it again.
+ */
+export function triageCouldTell(task) {
+  const known = task.qa?.triageStack;
+  if (known) return known !== 'no';
+  try {
+    const cfg = cfgOf(task);
+    return !(cfg.stack == null || cfg.qa == null);
+  } catch {
+    return true;
+  }
 }
 
 /** A piece of evidence, as bytes, from wherever the task ran. */
@@ -6581,6 +6709,12 @@ export async function generateDemoSteps(task, issue = null) {
   if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
     throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
   }
+  // The servers, as the start reads them (the runner's recipe file included).
+  // Unknown is not "none": the board may well be able to start them.
+  const servers = await qaHooks.stackAvailability(task);
+  if (servers.state === 'unknown') store.addLog(task, 'demo', `could not check whether this project has servers to start (${servers.reason})`);
+  const declared = servers.stack;
+  const startable = servers.state !== 'no';
   task.demoBusy = true;
   store.touch(task);
   try {
@@ -6596,7 +6730,7 @@ export async function generateDemoSteps(task, issue = null) {
     // project's `stack.services`, never written out. The text used to name
     // hfs's services, its start-up command and one of its code systems, so a
     // second project was told to demo servers it does not have.
-    const stackLabels = Object.entries(cfg.stack?.services ?? {}).map(([name, s]) => s.label ?? name).filter(Boolean);
+    const stackLabels = Object.entries(declared?.services ?? {}).map(([name, s]) => s.label ?? name).filter(Boolean);
     const stackList = stackLabels.join(' y ') || 'los servidores del proyecto';
     const placeholders = stackLabels.map((l) => `\`<${l}_URL>\``).join(' o ') || '`<SERVICIO_URL>`';
 
@@ -6611,7 +6745,7 @@ ${services.map((s) => `- ${s.label}: ${s.localUrl ?? s.url}`).join('\n')}
       // `stack.services`. The third, for a project the board cannot start, asks
       // the session to read the repository instead of telling it what is there
       // — and it is the model the middle one now follows.
-      : cfg.stack
+      : startable
         ? `LOS SERVIDORES NO ESTÁN LEVANTADOS.
 - En «Preparación» pon exactamente esto y nada más: pulsar el botón de arranque (▶️) en la tarjeta del tablero, que compila y levanta ${stackList} en puertos libres y ya configurados entre sí. NO inventes un arranque manual: el tablero los levanta con la preparación que necesitan, y hacerlo a mano tarda muchísimo o queda a medias.
 - Para las URLs usa como host el prefijo literal ${placeholders} — el tablero los sustituye por el puerto real y los vuelve clicables — pero TODO lo que va después del host debe ser real y verificado: una ruta que exista en el código y un identificador que exista de verdad en el repositorio, nunca \`<id>\`.

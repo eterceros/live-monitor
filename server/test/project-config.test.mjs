@@ -20,8 +20,11 @@ import './isolate.mjs';
 
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { tempDir } from './teardown.mjs';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
+// Las recetas de la máquina, en una carpeta propia y vacía: nunca las de quien corre la prueba.
+process.env.HFSMON_STACKS_DIR = tempDir('hfsmon-project-config-stacks-');
 
 const { config } = await import('../src/config.js');
 const { store } = await import('../src/store.js');
@@ -94,16 +97,26 @@ test('testPhase se salta la fase en vez de correr la suite de hfs', async () => 
   assert.equal(linesOf(task, 'e2e').some((l) => /cargo|running|installing|ejecutando|instalando/.test(l)), false);
 });
 
-test('Browser QA no aplica sin stack: runQaOnce devuelve null y nadie levanta nada', async () => {
+test('Browser QA no aplica sin stack ni receta: runQaOnce devuelve null y nadie levanta nada', async () => {
   const task = taskOf();
   // `browserQaPhase` es quien llama a `runQaOnce`, y trata el `null` como «no
-  // hay UI»: vuelve sin pedir otra ronda de fix.
+  // hay UI»: vuelve sin pedir otra ronda de fix. Sin stack en el tablero y sin
+  // receta en la máquina (la carpeta de recetas de esta prueba está vacía):
+  // con una receta sí correría, ver qa-stack-source.test.mjs.
   await PIPELINE_STEPS.browserQaPhase(task, { number: task.issue, title: task.title, body: '' });
-  assert.ok(linesOf(task, 'qa').some((l) => /defines no config\.stack/.test(l)),
+  assert.ok(linesOf(task, 'qa').some((l) => /defines no config\.stack and there is no stack recipe/.test(l)),
     `se esperaba la línea del salto; hubo: ${JSON.stringify(linesOf(task, 'qa'))}`);
   // Sin marca: cada reanudación vuelve a entrar y vuelve a saltar, que cuesta
   // una línea de log y mantiene `ranAtHead` significando «se pagó un QA aquí».
   assert.equal(task.qa?.ranAtHead, undefined);
+});
+
+test('el botón no se queda mudo: sin stack ni receta, runQaOnce manual rechaza con su código', async () => {
+  const task = taskOf();
+  await assert.rejects(
+    () => PIPELINE_STEPS.runQaOnce(task, { number: task.issue, title: task.title, body: '' }, { manual: true }),
+    (e) => e.code === 'qa_no_stack' && e.status === 409,
+  );
 });
 
 test('ensureStackRunning sí se queja: el botón pide servidores que no existen', async () => {
