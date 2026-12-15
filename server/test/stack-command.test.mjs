@@ -16,7 +16,7 @@ const DIR = mkdtempSync(path.join(tmpdir(), 'hfsmon-stackcmd-'));
 process.env.HFSMON_DATA_DIR = DIR;
 const { store } = await import('../src/store.js');
 const { config } = await import('../src/config.js');
-const { ensureStackRunning, startStack, stopStack, stackProblem, stackHooks, publicStack } = await import('../src/stack.js');
+const { ensureStackRunning, startStack, stopStack, stackProblem, stackHooks, publicStack, refreshStackHealth } = await import('../src/stack.js');
 const { serviceEnv } = await import('../src/stack-env.js');
 const { localMachine, procTools } = await import('../src/machine.js');
 const net = await import('node:net');
@@ -581,21 +581,56 @@ test('a launcher with a stopCommand that exits 0 is not a death: the start goes 
   });
 });
 
-test('a launcher with a stopCommand that exits 0 after the stack is running leaves it running', async () => {
+/** Starts a stack whose launcher exits after `ms`, with a server standing in for what it left behind. */
+async function runningLauncher(t, code, ms) {
   const { createServer } = await import('node:http');
+  startStack(t.issue);
+  assert.ok(await until(() => t.stack?.services?.app?.port), 'a port was picked');
+  const srv = createServer((q, r) => { r.statusCode = 200; r.end('up'); });
+  await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(t.stack.services.app.port, '127.0.0.1', resolve); });
+  assert.ok(await until(() => t.stack.status === 'running'), 'the stack came up');
+  assert.ok(!t.stack.services.app.exited, 'the launcher was still alive when the stack came up');
+  const close = () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); });
+  return close;
+}
+const launcher = (code) => only(`node -e "setTimeout(()=>process.exit(${code}),1500)"`, { stopCommand: 'node -e "0"' });
+
+test('a launcher with a stopCommand that exits 0 after the stack is running leaves it running', async () => {
   const t = taskIn(worktree('wt-launcher-late'));
-  await withStack(only('node -e "setTimeout(()=>process.exit(0),1500)"', { stopCommand: 'node -e "0"' }), async () => {
-    startStack(t.issue);
-    assert.ok(await until(() => t.stack?.services?.app?.port), 'a port was picked');
-    const srv = createServer((q, r) => { r.statusCode = 200; r.end('up'); });
-    await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(t.stack.services.app.port, '127.0.0.1', resolve); });
+  await withStack(launcher(0), async () => {
+    const close = await runningLauncher(t, 0);
     try {
-      assert.ok(await until(() => t.stack.status === 'running'), 'the stack came up');
       assert.ok(await until(() => t.stack.services.app.exited), 'the launcher exited');
       assert.equal(t.stack.status, 'running', t.stack.error ?? '');
       assert.equal(t.stack.services.app.exitCode, 0);
       await stopStack(t.issue);
-    } finally { srv.closeAllConnections(); await new Promise((r) => srv.close(r)); }
+    } finally { await close(); }
+  });
+});
+
+test('after a clean launcher exit the health check still decides: nothing answering is an error', async () => {
+  const t = taskIn(worktree('wt-launcher-gone'));
+  await withStack(launcher(0), async () => {
+    const close = await runningLauncher(t, 0);
+    try {
+      assert.ok(await until(() => t.stack.services.app.exited), 'the launcher exited');
+      assert.equal(t.stack.status, 'running');
+      await close();
+      assert.equal(await refreshStackHealth(t), false);
+      assert.equal(t.stack.status, 'error');
+      assert.match(t.stack.error, /the task servers stopped responding/);
+    } finally { await close().catch(() => {}); await stopStack(t.issue).catch(() => {}); }
+  });
+});
+
+test('a launcher with a stopCommand that exits non-zero while running is still an error', async () => {
+  const t = taskIn(worktree('wt-launcher-crash'));
+  await withStack(launcher(1), async () => {
+    const close = await runningLauncher(t, 1);
+    try {
+      assert.ok(await until(() => t.stack.status === 'error'), 'the crash was noticed');
+      assert.match(t.stack.error, /App stopped \(code 1\)/);
+    } finally { await close(); await stopStack(t.issue).catch(() => {}); }
   });
 });
 
