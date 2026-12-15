@@ -526,9 +526,16 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   handle.on('exit', (code) => {
     log(`[${tag}] process exited (code ${code})`);
     if (task.stack?.services?.[name] !== own) return;
-    own.healthy = false;
     own.exited = true;
     own.exitCode = code;
+    // A launcher that declares a stopCommand leaves the real server running
+    // (`docker compose up --wait` exits 0 once the stack is up), so its clean
+    // exit says nothing about health: the health check decides.
+    if (spec.stopCommand !== undefined && code === 0) {
+      store.touch(task);
+      return;
+    }
+    own.healthy = false;
     if (task.stack.status === 'running') {
       task.stack.status = 'error';
       task.stack.error = `${spec.label} stopped (code ${code})`;

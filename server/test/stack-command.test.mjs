@@ -581,6 +581,24 @@ test('a launcher with a stopCommand that exits 0 is not a death: the start goes 
   });
 });
 
+test('a launcher with a stopCommand that exits 0 after the stack is running leaves it running', async () => {
+  const { createServer } = await import('node:http');
+  const t = taskIn(worktree('wt-launcher-late'));
+  await withStack(only('node -e "setTimeout(()=>process.exit(0),1500)"', { stopCommand: 'node -e "0"' }), async () => {
+    startStack(t.issue);
+    assert.ok(await until(() => t.stack?.services?.app?.port), 'a port was picked');
+    const srv = createServer((q, r) => { r.statusCode = 200; r.end('up'); });
+    await new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(t.stack.services.app.port, '127.0.0.1', resolve); });
+    try {
+      assert.ok(await until(() => t.stack.status === 'running'), 'the stack came up');
+      assert.ok(await until(() => t.stack.services.app.exited), 'the launcher exited');
+      assert.equal(t.stack.status, 'running', t.stack.error ?? '');
+      assert.equal(t.stack.services.app.exitCode, 0);
+      await stopStack(t.issue);
+    } finally { srv.closeAllConnections(); await new Promise((r) => srv.close(r)); }
+  });
+});
+
 test('exiting 0 without a stopCommand is a death like any other', async () => {
   const t = taskIn(worktree('wt-exit0'));
   await withStack(only('node -e "setTimeout(()=>process.exit(0),500)"'), async () => {
