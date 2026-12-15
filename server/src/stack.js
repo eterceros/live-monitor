@@ -533,6 +533,9 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
     // exit says nothing about health: the health check decides.
     if (spec.stopCommand !== undefined && code === 0) {
       store.touch(task);
+      // Look now instead of waiting for the poller sweep: if the launcher
+      // really took everything down, the stack must not stay `running`.
+      if (task.stack.status === 'running') refreshStackHealth(task).catch(() => {});
       return;
     }
     own.healthy = false;
