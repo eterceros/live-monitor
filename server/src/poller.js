@@ -750,7 +750,7 @@ export async function runCycle(due, token = {}, levels = null) {
           const afterClassify = cls.then(async (ran) => {
             if (!ran || cancelled()) return;
             await Promise.all([
-              task.stack?.status === 'running'
+              (task.stack?.status === 'running' || task.stack?.lost)
                 ? runStep(() => S.refreshStackHealth(task), (e) => store.addLog(task, 'stack', `⚠️ could not check the stack: ${e.message}`))
                 : null,
               runStep(async () => { found.changeRequests += await S.checkChangeRequests(task); },

@@ -596,6 +596,29 @@ async function answers(svc, spec) {
 }
 
 /**
+ * A board restart forgets the servers it started, but containers and detached
+ * servers outlive it. If every service of the task still answers its own health
+ * path, they are taken back as running; otherwise the stack stays as the restart
+ * left it. Nothing here names a project: the services and their paths are the
+ * stack's own.
+ */
+async function recoverLostStack(task) {
+  const stack = stackOrNull(task);
+  const entries = stack ? Object.entries(stack.services).filter(([name]) => task.stack.services?.[name]) : [];
+  if (!entries.length) return false;
+  for (const [name, spec] of entries) {
+    if (!(await answers(task.stack.services[name], spec))) return false;
+  }
+  for (const [name] of entries) task.stack.services[name].healthy = true;
+  task.stack.status = 'running';
+  task.stack.error = null;
+  delete task.stack.lost;
+  store.addLog(task, 'stack', 'the servers of this task were still answering after the board restarted: taken back as running');
+  store.touch(task);
+  return true;
+}
+
+/**
  * Asks a `running` stack whether it still is.
  *
  * The status only ever learned about a server dying from its exit event, and
@@ -606,6 +629,7 @@ async function answers(svc, spec) {
  * only when every service answers.
  */
 export async function refreshStackHealth(task) {
+  if (task.stack?.lost && task.stack.status === 'error') return recoverLostStack(task);
   if (task.stack?.status !== 'running') return false;
   await loadTaskStack(task).catch(() => {});
   if (task.stack?.status !== 'running') return false;

@@ -93,3 +93,16 @@ test('ensureStackRunning no se fía de «running»: lo detecta caído y lo relan
     config.stack.buildCommand = before;
   }
 });
+
+test('tras un reinicio del tablero, si todo responde se recuperan; si no, siguen caídos', async () => {
+  const lost = (stack) => ({ ...stack, status: 'error', error: 'restarted', lost: true });
+  const ok = taskWith(lost(stackWith(up.address().port, up.address().port)));
+  assert.equal(await refreshStackHealth(ok), true);
+  assert.equal(ok.stack.status, 'running');
+  assert.equal(ok.stack.lost, undefined);
+  assert.equal(ok.stack.error, null);
+  const partial = taskWith(lost(stackWith(up.address().port, deadPort)));
+  assert.equal(await refreshStackHealth(partial), false);
+  assert.equal(partial.stack.status, 'error');
+  assert.equal(partial.stack.lost, true);
+});
