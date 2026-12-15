@@ -94,7 +94,7 @@ test('a file in the task\'s worktree is never read', () => {
   const task = taskIn('none');
   write(REPO, path.join(task.worktreePath, '.board', 'stack.json'));
   assert.equal(stackConfig('none'), null);
-  assert.throws(() => startStack(keyOf(task)), /config\.stack/);
+  assert.throws(() => startStack(keyOf(task)), /live-monitor\/stacks\/none\.json/);
 });
 
 test('a broken file refuses the start without touching the task', async () => {
@@ -126,14 +126,15 @@ test('the file\'s services start and stop', async () => {
 test('on a runner the file comes from the runner\'s checkout, and is read again', async () => {
   rmSync(FILE, { force: true });
   let text = JSON.stringify(REPO);
+  let own = null;
   let down = false;
   const asked = [];
   const box = {
     name: 'devbox', kind: 'runner', path: path.posix, home: null,
     async info() { this.home = '/home/runner'; return {}; },
     fs: {
-      async exists(p) { if (down) throw new Error('unreachable'); asked.push(p); return text !== null; },
-      async readFile() { return text; },
+      async exists(p) { if (down) throw new Error('unreachable'); asked.push(p); return (p.includes('/.config/') ? own : text) !== null; },
+      async readFile(p) { return p.includes('/.config/') ? own : text; },
     },
   };
   config.machines = { devbox: { kind: 'runner', url: 'http://127.0.0.1:9', token: 't' } };
@@ -143,7 +144,8 @@ test('on a runner the file comes from the runner\'s checkout, and is read again'
   // Nothing is known yet: today's answer, and a read in the background.
   assert.equal(stackConfig('none', 'devbox'), null);
   assert.deepEqual(await changed, { project: 'none' });
-  assert.equal(asked[0], '/home/runner/src/app/.board/stack.json');
+  assert.ok(asked.includes('/home/runner/.config/live-monitor/stacks/none.json'));
+  assert.ok(asked.includes('/home/runner/src/app/.board/stack.json'));
   assert.deepEqual(stackConfig('none', 'devbox'), { ...REPO, portRange: RANGE });
 
   down = true;
@@ -158,4 +160,28 @@ test('on a runner the file comes from the runner\'s checkout, and is read again'
   text = null;
   await loadRepoStack('none', 'devbox');
   assert.equal(stackConfig('none', 'devbox'), null);
+
+  own = JSON.stringify(REPO);
+  await loadRepoStack('none', 'devbox');
+  assert.deepEqual(stackConfig('none', 'devbox'), { ...REPO, portRange: RANGE });
+});
+
+test('the machine\'s own file wins over the repository\'s, not over the board\'s own', () => {
+  const dir = path.join(DIR, 'stacks');
+  const before = process.env.HFSMON_STACKS_DIR;
+  process.env.HFSMON_STACKS_DIR = dir;
+  try {
+    write(REPO);
+    const mine = { services: { mine: { command: 'mine-server {port}' } } };
+    write(mine, path.join(dir, 'none.json'));
+    write(mine, path.join(dir, 'own.json'));
+    assert.deepEqual(stackConfig('none'), { ...mine, portRange: RANGE });
+    assert.deepEqual(stackConfig('own'), OWN);
+    write('{', path.join(dir, 'none.json'));
+    assert.throws(() => stackConfig('none'), (e) => e.code === 'repo_stack' && e.message.includes('none.json'));
+  } finally {
+    if (before === undefined) delete process.env.HFSMON_STACKS_DIR;
+    else process.env.HFSMON_STACKS_DIR = before;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
