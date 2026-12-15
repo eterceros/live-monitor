@@ -300,6 +300,7 @@ export default {
       qa_no_plan: 'No salió un plan de Browser QA utilizable, así que no se ejecutó nada. El registro de la tarea tiene el detalle.',
       qa_no_ui: 'El plan refinado dice que este issue no tiene UI que probar, así que no se ejecutó nada. El interruptor «QA» de la tarjeta lo fuerza si no estás de acuerdo.',
       qa_forced_no_steps: 'Browser QA está forzado, pero el plan refinado no vio UI y el triage no dejó pasos: no había nada que recorrer.',
+      qa_invalid_recipe: 'La receta de arranque de este proyecto no es válida, así que Browser QA no se ejecutó. Corrígela (el detalle dice cuál y por qué) y vuelve a intentarlo.',
     },
     noPlan: 'Todavía no hay plan de Browser QA. El triage lo propone; la fase lo refina tras los tests.',
     verdictPass: 'Todos los pasos pasaron',

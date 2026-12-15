@@ -295,6 +295,7 @@ export default {
       qa_no_plan: 'No usable Browser QA plan came out, so nothing ran. The task log has the details.',
       qa_no_ui: 'The refined plan says this issue has no UI to test, so nothing ran. The card’s “QA” switch forces it if you disagree.',
       qa_forced_no_steps: 'Browser QA is forced, but the refined plan saw no UI and the triage left no steps: there was nothing to walk through.',
+      qa_invalid_recipe: 'This project’s start recipe is not valid, so Browser QA did not run. Fix it (the detail says which one and why) and try again.',
     },
     noPlan: 'There is no Browser QA plan yet. The triage proposes it; the phase refines it after the tests.',
     verdictPass: 'All steps passed',

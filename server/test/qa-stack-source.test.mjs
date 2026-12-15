@@ -34,7 +34,10 @@ const { NO_QA_NOTE } = await import('../src/prompts.js');
 const { stackAvailability } = await import('../src/stack.js');
 const pipeline = await import('../src/pipeline.js');
 
-const { PIPELINE_STEPS, qaHooks, FORCED_QA_NOTE, forcedQaPlan, triageCouldTell, qaInfo } = pipeline;
+const { errorBody } = await import('../src/errorbody.js');
+const { keyOf } = await import('../src/keys.js');
+
+const { PIPELINE_STEPS, qaHooks, retryHooks, FORCED_QA_NOTE, forcedQaPlan, triageCouldTell, qaInfo, runBrowserQa } = pipeline;
 
 const entry = (id, repo) => ({
   id, name: id, repoPath: CHECKOUT, worktreeRoot: WT_ROOT, repo, assignee: 'nobody', reviewer: null,
@@ -45,6 +48,7 @@ const savedStacksDir = process.env.HFSMON_STACKS_DIR;
 const savedHooks = { ...qaHooks };
 const savedQuery = claudeHooks.query;
 const savedExec = localMachine().exec;
+const savedBackoff = retryHooks.backoff;
 
 before(() => {
   process.env.HFSMON_STACKS_DIR = STACKS;
@@ -64,6 +68,7 @@ afterEach(() => {
   Object.assign(qaHooks, savedHooks);
   claudeHooks.query = savedQuery;
   localMachine().exec = savedExec;
+  retryHooks.backoff = savedBackoff;
 });
 
 after(() => {
@@ -87,9 +92,19 @@ const issueOf = (task) => ({ number: task.issue, title: 'Titulo', labels: [], bo
 const linesOf = (task, phase) => task.log.filter((l) => l.phase === phase).map((l) => l.line);
 const tick = () => new Promise((r) => { setImmediate(r); });
 
-/** git on the local machine answers empty: `headCommit` and `git diff` need no repository. */
+/**
+ * git on the local machine, without a repository: HEAD is a fixed commit, the
+ * worktree answers to the project's checkout (what `isProjectWorktree` asks),
+ * and everything else is empty.
+ */
+const HEAD = 'abc1234';
 function quietGit() {
-  localMachine().exec = async () => ({ ok: true, code: 0, stdout: '', stderr: '' });
+  const gitOut = (args) => {
+    if (args.includes('--git-common-dir')) return path.join(CHECKOUT, '.git');
+    if (args.includes('rev-parse') && args.includes('HEAD')) return HEAD;
+    return '';
+  };
+  localMachine().exec = async (_file, args = []) => ({ ok: true, code: 0, stdout: `${gitOut(args)}\n`, stderr: '' });
 }
 
 /** A fake SDK: `answer(prompt)` is what each session says; every prompt is kept. */
@@ -145,7 +160,7 @@ test('stackAvailability: the machine\'s recipe file counts, no recipe is «no»'
   assert.match(bare.reason, /acme\/bare\.json/);
 });
 
-test('stackAvailability on a runner: waits for the recipe (empty cache), and an unreachable runner is «unknown», never «no»', async () => {
+test('stackAvailability on a runner: waits for the recipe (empty cache); offline after a read, the last copy answers', async () => {
   let down = false;
   const box = {
     name: 'devbox', kind: 'runner', path: path.posix, home: null,
@@ -158,13 +173,41 @@ test('stackAvailability on a runner: waits for the recipe (empty cache), and an 
   config.machines = { devbox: { kind: 'runner', url: 'http://127.0.0.1:9', token: 't' } };
   registerRunnerClient(() => box);
   try {
-    // Nothing cached yet: a sync read would say «no recipe»; the helper loads first.
-    const fresh = await stackAvailability({ project: 'filed', machine: 'devbox' });
-    assert.equal(fresh.state, 'yes');
+    assert.equal((await stackAvailability({ project: 'filed', machine: 'devbox' })).state, 'yes');
+    assert.equal((await stackAvailability({ project: 'bare', machine: 'devbox' })).state, 'no');
     down = true;
-    const off = await stackAvailability({ project: 'filed', machine: 'devbox' });
+    const filed = await stackAvailability({ project: 'filed', machine: 'devbox' });
+    assert.equal(filed.state, 'yes');
+    assert.match(filed.stale, /devbox.*unreachable/);
+    // Its absence was read too: still a known «no».
+    assert.equal((await stackAvailability({ project: 'bare', machine: 'devbox' })).state, 'no');
+  } finally {
+    delete config.machines;
+    registerRunnerClient();
+  }
+});
+
+test('stackAvailability on a runner never read: unreachable is «unknown», never «no»', async () => {
+  let down = false;
+  const box = {
+    name: 'devbox', kind: 'runner', path: path.posix, home: null,
+    async info() { this.home = '/home/runner'; return {}; },
+    fs: {
+      async exists(p) { if (down) throw new Error('runner unreachable'); return p.endsWith('/.config/live-monitor/stacks/acme/filed.json'); },
+      async readFile() { return JSON.stringify(RECIPE); },
+    },
+  };
+  // Another runner, so no copy from the test above is in its cache.
+  config.machines = { devbox2: { kind: 'runner', url: 'http://127.0.0.1:9', token: 't' } };
+  registerRunnerClient(() => box);
+  try {
+    down = true;
+    const off = await stackAvailability({ project: 'filed', machine: 'devbox2' });
     assert.equal(off.state, 'unknown');
-    assert.match(off.reason, /devbox.*unreachable/);
+    assert.match(off.reason, /devbox2.*unreachable/);
+    // Once it answers, a fresh read with an empty cache waits for the file.
+    down = false;
+    assert.equal((await stackAvailability({ project: 'filed', machine: 'devbox2' })).state, 'yes');
   } finally {
     delete config.machines;
     registerRunnerClient();
@@ -177,7 +220,21 @@ test('a broken recipe still declares servers: «yes», with the reason', async (
     { id: 'hfs', name: 'hfs', repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot, repo: config.github.repo ?? null, assignee: config.github.assignee, reviewer: config.github.reviewer, overrides: {} }]);
   const r = await stackAvailability({ project: 'broken' });
   assert.equal(r.state, 'yes');
-  assert.match(r.reason, /broken\.json/);
+  assert.match(r.invalid, /broken\.json/);
+});
+
+test('a broken recipe: the pipeline skips with «invalid stack recipe» and no error; the button gets qa_invalid_recipe', async () => {
+  quietGit();
+  let started = false;
+  qaHooks.ensureStackRunning = async () => { started = true; return RUNNING; };
+  const task = taskOf('broken', { browserQa: 'on' });
+  await PIPELINE_STEPS.browserQaPhase(task, issueOf(task));
+  assert.ok(linesOf(task, 'qa').some((l) => /invalid stack recipe: .*broken\.json/.test(l)), JSON.stringify(linesOf(task, 'qa')));
+  assert.equal(started, false);
+  await assert.rejects(
+    () => PIPELINE_STEPS.runQaOnce(task, issueOf(task), { manual: true }),
+    (e) => e.code === 'qa_invalid_recipe' && e.status === 409,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -231,13 +288,27 @@ test('the pipeline without a recipe skips quietly; the button gets a refusal wit
   );
 });
 
-test('an unreachable runner: the pipeline logs «could not check» and goes on; the button gets qa_stack_unknown', async () => {
-  qaHooks.stackAvailability = async () => ({ state: 'unknown', stack: null, reason: 'could not read the stack recipe on devbox: offline' });
+test('an unreachable runner: the pipeline retries, then stops at the phase (resumable) instead of going on; the button gets qa_stack_unknown', async () => {
+  retryHooks.backoff = [0, 0, 0];
+  let asked = 0;
+  qaHooks.stackAvailability = async () => { asked += 1; return { state: 'unknown', stack: null, reason: 'could not read the stack recipe on devbox: offline' }; };
   const task = taskOf('filed');
-  assert.equal(await PIPELINE_STEPS.runQaOnce(task, issueOf(task)), null);
+  await assert.rejects(() => PIPELINE_STEPS.browserQaPhase(task, issueOf(task)), (e) => e.code === 'qa_stack_unknown');
+  assert.equal(asked, 4, 'one try and three retries, as the stack gets');
   const lines = linesOf(task, 'qa');
-  assert.ok(lines.some((l) => /could not check.*offline/.test(l)), JSON.stringify(lines));
+  assert.ok(lines.some((l) => /retry 3 of 3/.test(l)), JSON.stringify(lines));
+  assert.ok(lines.some((l) => /could not check.*offline.*runs when the task is resumed/.test(l)), JSON.stringify(lines));
   assert.ok(!lines.some((l) => /does not apply/.test(l)));
+
+  // It answers on the second try: the pass goes on.
+  asked = 0;
+  qaHooks.stackAvailability = async () => { asked += 1; return asked < 2 ? { state: 'unknown', stack: null, reason: 'offline' } : { state: 'yes', stack: RECIPE, reason: null }; };
+  quietGit();
+  qaHooks.ensureStackRunning = async () => { throw new Error('STOP-HERE'); };
+  await assert.rejects(() => PIPELINE_STEPS.runQaOnce(taskOf('filed'), issueOf(task)), /STOP-HERE/);
+  assert.equal(asked, 2);
+
+  qaHooks.stackAvailability = async () => ({ state: 'unknown', stack: null, reason: 'offline' });
   await assert.rejects(
     () => PIPELINE_STEPS.runQaOnce(task, issueOf(task), { manual: true }),
     (e) => e.code === 'qa_stack_unknown' && e.status === 503,
@@ -304,6 +375,79 @@ test('triageCouldTell: what the triage knew decides; older plans follow the rule
   assert.equal(triageCouldTell(taskOf('filed', { qa: { ui: false, triageStack: 'yes' } })), true);
   // Saved before the field: stack:null and qa:null in the board meant «no Browser QA» to that triage.
   assert.equal(triageCouldTell(taskOf('filed', { qa: { ui: false } })), false);
-  assert.equal(triageCouldTell(taskOf('hfs', { qa: { ui: false } })), !(config.stack == null || config.qa == null));
+  // And one whose board declares both was told there was an app: its «no UI» stands.
+  const boarded = { ...entry('boarded', 'acme/boarded'), overrides: { e2e: null, stack: RECIPE, qa: {} } };
+  saveProjects([entry('filed', 'acme/filed'), entry('bare', 'acme/bare'), entry('broken', 'acme/broken'), boarded,
+    { id: 'hfs', name: 'hfs', repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot, repo: config.github.repo ?? null, assignee: config.github.assignee, reviewer: config.github.reviewer, overrides: {} }]);
+  assert.equal(triageCouldTell(taskOf('boarded', { qa: { ui: false } })), true);
   assert.equal(qaInfo(taskOf('filed', { qa: { ui: false } })).triageCouldTell, false);
+});
+
+// ---------------------------------------------------------------------------
+// The triage stores what it knew
+
+test('a triage that ends stores qa.triageStack with its plan', async () => {
+  const verdict = 'TRIAGE_RESULT: {"complexity":"simple","reason":"una línea","summary":"A one line fix."}';
+  fakeSdk(() => `${verdict}\n${PLAN_UI}`);
+  const filed = taskOf('filed');
+  await PIPELINE_STEPS.triagePhase(filed, issueOf(filed));
+  assert.equal(filed.complexity, 'simple');
+  assert.equal(filed.qa?.ui, true);
+  assert.equal(filed.qa.triageStack, 'yes');
+
+  fakeSdk(() => `${verdict}\n${PLAN_NO_UI}`);
+  const bare = taskOf('bare');
+  await PIPELINE_STEPS.triagePhase(bare, issueOf(bare));
+  assert.equal(bare.qa?.ui, false);
+  assert.equal(bare.qa.triageStack, 'no');
+  assert.equal(triageCouldTell(bare), false);
+});
+
+// ---------------------------------------------------------------------------
+// A forced pass the refined plan refuses, in the pipeline
+
+test('forced, refused by the refined plan in the pipeline: told once in the chat, and a resume on the same commit does not start the stack again', async () => {
+  quietGit();
+  let starts = 0;
+  qaHooks.ensureStackRunning = async () => { starts += 1; return RUNNING; };
+  const prompts = fakeSdk(() => PLAN_NO_UI);
+  const task = taskOf('filed', { browserQa: 'on', qa: { ui: false, initial: { ui: false, steps: [] }, carry: null } });
+  await PIPELINE_STEPS.browserQaPhase(task, issueOf(task));
+  assert.equal(starts, 1);
+  assert.equal(task.qa.forcedNoUiAt, HEAD);
+  assert.equal(task.qa.plan, undefined, 'the stored verdict is not overwritten');
+  const said = () => JSON.stringify(task).split('Browser QA was forced, but did not run').length - 1;
+  assert.equal(said(), 1, 'the chat says it once');
+  const asked = prompts.length;
+  await PIPELINE_STEPS.browserQaPhase(task, issueOf(task));
+  assert.equal(starts, 1, 'no second stack start on the same commit');
+  assert.equal(prompts.length, asked, 'no second plan session');
+  assert.ok(linesOf(task, 'qa').some((l) => /on this commit the refined plan already said/.test(l)));
+  assert.equal(said(), 1, 'and not again on the resume');
+});
+
+// ---------------------------------------------------------------------------
+// The button, through runBrowserQa: real qaBusy, real refusals
+
+test('runBrowserQa without servers: refused with qa_no_stack (its API body carries the code) and qaBusy back to false', async () => {
+  quietGit();
+  qaHooks.issueFor = async (task) => issueOf(task);
+  const task = taskOf('bare');
+  let refusal;
+  await assert.rejects(() => runBrowserQa(keyOf(task)), (e) => { refusal = e; return true; });
+  assert.equal(refusal.status, 409);
+  assert.deepEqual(errorBody(refusal), { error: refusal.message, code: 'qa_no_stack' });
+  assert.equal(task.qaBusy, false);
+});
+
+test('runBrowserQa on a task that is busy: refused before anything, and qaBusy is left as it was', async () => {
+  quietGit();
+  let asked = false;
+  qaHooks.issueFor = async (task) => { asked = true; return issueOf(task); };
+  const working = taskOf('filed', { state: 'fixing' });
+  await assert.rejects(() => runBrowserQa(keyOf(working)), /The task is working/);
+  const running = taskOf('filed', { qaBusy: true });
+  await assert.rejects(() => runBrowserQa(keyOf(running)), /already in progress/);
+  assert.equal(running.qaBusy, true);
+  assert.equal(asked, false);
 });

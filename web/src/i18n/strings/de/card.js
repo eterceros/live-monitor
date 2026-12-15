@@ -296,6 +296,7 @@ export default {
       qa_no_plan: 'Es kam kein brauchbarer Browser-QA-Plan heraus, daher lief nichts. Das Aufgabenprotokoll hat die Details.',
       qa_no_ui: 'Der verfeinerte Plan sagt, dass dieses Issue keine UI zum Testen hat, daher lief nichts. Der Schalter „QA“ auf der Karte erzwingt es, wenn du anderer Meinung bist.',
       qa_forced_no_steps: 'Browser QA ist erzwungen, aber der verfeinerte Plan hat keine UI gesehen und die Triage hat keine Schritte hinterlassen: Es gab nichts zu durchlaufen.',
+      qa_invalid_recipe: 'Das Startrezept dieses Projekts ist ungültig, daher lief Browser QA nicht. Korrigiere es (das Detail sagt, welches und warum) und versuche es erneut.',
     },
     noPlan: 'Es gibt noch keinen Browser-QA-Plan. Die Triage schlägt ihn vor; die Phase verfeinert ihn nach den Tests.',
     verdictPass: 'Alle Schritte bestanden',

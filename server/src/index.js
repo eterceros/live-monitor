@@ -40,6 +40,7 @@ import { startPrepare, prepareStatus } from './prepare.js';
 import { checkoutEvents } from './checkout.js';
 import { startBgClone, sweep, machineRows, machineRow, retryClone, applyMachineChoices } from './bgclone.js';
 import { DEFAULT_PROJECT_ID, coerceKey, keyOf, makeKey, parseKey } from './keys.js';
+import { errorBody } from './errorbody.js';
 import { listProjects, projectOf, saveProjects, configFor, setReviewerChoice, setProjectDesign, setProjectRestricted, removeProject, removedProjectFor, forgetRemovedProject, setGhAccount, setMachineAuthorised, setInstallChoice, withoutAuthorisations } from './projects.js';
 import { ghTokenFor, identityIssues, ghAccounts, defaultGhLogin } from './gh-account.js';
 import { overridesOf, detectProfile, detectDefaultBranch, isProfileId } from './profiles.js';
@@ -2034,15 +2035,6 @@ function withTask(handler) {
     if (!task) return res.status(404).json({ error: 'not found' });
     return handler(task, req, res);
   };
-}
-
-/** An error as the API answers it, with what the UI needs to offer the way out. */
-function errorBody(e) {
-  const body = { error: e.message };
-  if (typeof e.code === 'string') body.code = e.code;
-  if (e.machine) body.machine = e.machine;
-  if (e.project) body.project = e.project;
-  return body;
 }
 
 // A project chat whose turn is parked because the project is not authorised on

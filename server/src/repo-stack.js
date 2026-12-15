@@ -111,6 +111,25 @@ function refresh(projectId, name, source) {
 }
 
 /**
+ * Whether what {@link repoStackText} answers for this machine comes from a
+ * real read: always on this machine; on a runner, only when every source was
+ * read from it at least once (its file, or its absence). A runner never heard
+ * from answers `null` too, and that `null` means «don't know», not «none».
+ *
+ * @param {string} projectId a registered project.
+ * @param {string} [name] the machine that is read.
+ */
+export function repoStackKnown(projectId, name = 'local') {
+  if (machines()[name]?.kind !== 'runner') return true;
+  return SOURCES.every((source) => {
+    const at = where(projectId, name, source);
+    // No home yet: the machine's own file has no path, so it was never read.
+    if (!at) return source !== 'machine';
+    return cache.get(`${name}\0${projectId}\0${source}`)?.file === at.file;
+  });
+}
+
+/**
  * A recipe as last known: `{ file, text }`, or `null` when there is none (or a
  * runner has not been heard from yet).
  *

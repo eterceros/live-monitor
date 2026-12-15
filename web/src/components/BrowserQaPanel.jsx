@@ -5,6 +5,7 @@ import { serviceUrl } from '../serviceUrl.js';
 import EvidencePreview, { QaVideo, SpeedBar, useQaSpeed } from './EvidencePreview.jsx';
 import { PREVIEW_ID, useHoverPreview } from './useHoverPreview.js';
 import { useStrings } from '../i18n/useStrings.js';
+import { qaNoteKey } from './qaNote.js';
 import { fill, plural } from '../i18n/index.js';
 import { formatDateTime } from '../i18n/format.js';
 
@@ -77,6 +78,7 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   const forced = info?.browserQa === 'on';
 
   const qa = info?.qa ?? null;
+  const noteKey = qaNoteKey(qa, { forced, triageCouldTell: info?.triageCouldTell, error });
   const plan = qa?.plan ?? qa?.initial ?? null;
   const results = qa?.results ?? null;
   const byStep = new Map((results?.steps ?? []).map((s) => [s.id, s]));
@@ -252,13 +254,8 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
         {busy && <p className="muted"><span className="spinner" /> {t.card.qa.walking}</p>}
 
         {/* «No UI» is the triage's verdict only when it knew of servers to
-            run; forced, it is no verdict at all. */}
-        {qa?.ui === false && forced && (
-          <p className="muted">{t.card.qa.forcedNote}</p>
-        )}
-        {qa?.ui === false && !forced && (
-          <p className="muted">{info?.triageCouldTell === false ? t.card.qa.noUiUnchecked : t.card.qa.noUi}</p>
-        )}
+            run; forced, «it runs anyway» only while no error says it did not. */}
+        {noteKey && <p className="muted">{t.card.qa[noteKey]}</p>}
         {!plan && qa?.ui !== false && (
           <p className="muted">{t.card.qa.noPlan}</p>
         )}

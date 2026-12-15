@@ -6,7 +6,7 @@ import { taskEnv, isTaskWorktree } from './taskenv.js';
 import { recordComposeProjects } from './taskdocker.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
-import { repoStackText, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
+import { repoStackText, repoStackKnown, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -116,26 +116,34 @@ async function loadTaskStack(task) {
  * is `null` for every project whose recipe lives on the runner.
  *
  * - `yes`: there is a stack (`stack` is it), or a recipe that exists but cannot
- *   be used — starting it is what says what is wrong with it (`reason`).
+ *   be used (`invalid` says why; `stack` is null): the project does declare
+ *   servers, and starting them is what fails.
  * - `no`: no recipe anywhere; `reason` says where to put one.
- * - `unknown`: the machine could not be asked (a runner offline); `reason` says
- *   why. Never to be read as `no`.
+ * - `unknown`: the machine could not be asked (a runner offline) and nothing
+ *   was ever read from it; `reason` says why. Never to be read as `no`.
+ *
+ * A runner that does not answer now but was read before is answered from that
+ * last copy (`stale` is the reason it could not be read again): the recipe
+ * barely ever changes, and the start would read it again anyway.
  *
  * @param {{ project: string, machine?: string }} task
- * @returns {Promise<{ state: 'yes'|'no'|'unknown', stack: Object|null, reason: string|null }>}
+ * @returns {Promise<{ state: 'yes'|'no'|'unknown', stack: Object|null, reason: string|null, invalid?: string, stale?: string }>}
  */
 export async function stackAvailability(task) {
   const machine = task.machine ?? 'local';
+  let stale;
   try {
     await loadTaskStack(task);
   } catch (e) {
-    return { state: 'unknown', stack: null, reason: `could not read the stack recipe on ${machine}: ${e.message}` };
+    stale = `could not read the stack recipe on ${machine}: ${e.message}`;
+    if (!repoStackKnown(task.project, machine)) return { state: 'unknown', stack: null, reason: stale };
   }
+  const extra = stale ? { stale } : {};
   try {
     const stack = stackConfig(task.project, machine);
-    return stack ? { state: 'yes', stack, reason: null } : { state: 'no', stack: null, reason: noStack(task.project) };
+    return stack ? { state: 'yes', stack, reason: null, ...extra } : { state: 'no', stack: null, reason: noStack(task.project), ...extra };
   } catch (e) {
-    if (e.code === 'repo_stack') return { state: 'yes', stack: null, reason: e.message };
+    if (e.code === 'repo_stack') return { state: 'yes', stack: null, reason: e.message, invalid: e.message, ...extra };
     return { state: 'unknown', stack: null, reason: e.message };
   }
 }

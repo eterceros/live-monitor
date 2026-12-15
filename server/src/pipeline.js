@@ -5867,11 +5867,35 @@ function carriedNames(carried) {
     .join('; ');
 }
 
-/** Seams for tests: where Browser QA learns whether there are servers, and starts them. */
+/** Seams for tests: where Browser QA learns whether there are servers, starts them, and reads the issue. */
 export const qaHooks = {
   stackAvailability: (task) => stackAvailability(task),
   ensureStackRunning: (key) => ensureStackRunning(key),
+  issueFor: async (task) => listened(await getIssue(task.issue, task.project), task),
 };
+
+/**
+ * The servers, for the pipeline: a machine that could not be asked is asked
+ * again the way the stack itself would be (`withInfraRetries`, the same
+ * retries and waits), and when it still does not answer the phase THROWS, so
+ * the task stops at `browser_qa` like any other runner failure there and
+ * resumes from it — rather than going on to a PR as if it had no UI.
+ */
+async function qaServersOf(task) {
+  try {
+    return await withInfraRetries(task, 'qa', 'reading the stack recipe', async () => {
+      const s = await qaHooks.stackAvailability(task);
+      // «not responding» is what `isTransient` retries.
+      if (s.state === 'unknown') throw Object.assign(new Error(`the task's machine is not responding (${s.reason})`), { status: 503, code: 'qa_stack_unknown' });
+      return s;
+    });
+  } catch (e) {
+    if (e.code === 'qa_stack_unknown') {
+      store.addLog(task, 'qa', `⚠️ could not check whether this project has servers to start: ${e.message}; Browser QA stops here and runs when the task is resumed`);
+    }
+    throw e;
+  }
+}
 
 /**
  * What the refined plan is told when the person forced Browser QA from the
@@ -5897,9 +5921,10 @@ export function forcedQaPlan(plan, initial) {
 /**
  * One full QA pass: stack up, refined plan, live exploration plus spec, videos
  * condensed, results stored. Returns `{ verdict, failing }`, or null when the
- * issue turns out to have no UI side, no plan could be had, or the task's
- * machine could not say whether there are servers (each logged as what it is)
- * — or, with `manual` (the button), throws why instead of that `null`.
+ * issue turns out to have no UI side, no plan could be had, or there are no
+ * usable servers (each logged as what it is) — or, with `manual` (the button),
+ * throws why instead of that `null`. Throws in the pipeline when the task's
+ * machine could not say whether there are servers (see `qaServersOf`).
  */
 async function runQaOnce(task, issue, { manual = false } = {}) {
   const cfg = cfgOf(task);
@@ -5916,23 +5941,27 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   // Browser QA needs an app in front of it: the servers the start would run,
   // read exactly as the start reads them (`stackAvailability`: the runner's own
   // recipe file included), never the board's `config.stack` alone. A project
-  // with none has nothing to look at, and this is the STRUCTURAL place to say
-  // it, not the task's `browserQa` switch: forcing that switch would walk
-  // straight into `ensureStackRunning`'s 409, which `retry.js` does not read as
-  // transient, so the task would land in `error`.
+  // with none — or whose recipe cannot be used — has nothing to look at, and
+  // this is the STRUCTURAL place to say it, not the task's `browserQa` switch:
+  // forcing that switch would walk straight into `ensureStackRunning`'s 409
+  // (`repo_stack` included), which `retry.js` does not read as transient, so
+  // the task would land in `error`.
   //
   // Deliberately without stamping `qa.ranAtHead`: every resume re-enters here
   // and skips again, which costs one log line and keeps the mark meaning what
   // it says — that a QA was paid for on this commit.
-  const servers = await qaHooks.stackAvailability(task);
+  const servers = manual ? await qaHooks.stackAvailability(task) : await qaServersOf(task);
+  if (servers.stale) store.addLog(task, 'qa', `${servers.stale}; using the copy read from it before`);
   if (servers.state === 'no') {
     return skip(`this project defines no config.stack and there is no stack recipe on ${task.machine ?? 'local'}: Browser QA does not apply`, 'qa_no_stack');
   }
-  // Unknown is not "no": the log says it could not be checked, and why. The
-  // button gets it as an error; the pipeline goes on without the pass rather
-  // than landing the whole task in `error` for a machine that did not answer.
+  // Only the button gets here with «unknown» (the pipeline threw in
+  // `qaServersOf`): it asked once, and says it could not check.
   if (servers.state === 'unknown') {
     return skip(`⚠️ could not check whether this project has servers to start (${servers.reason}): Browser QA could not run`, 'qa_stack_unknown', 503);
+  }
+  if (servers.invalid) {
+    return skip(`⚠️ invalid stack recipe: ${servers.invalid}: Browser QA is skipped until it is fixed`, 'qa_invalid_recipe');
   }
   const machine = machineOf(task);
   const qaDir = qaDirOf(machine, task);
@@ -5944,6 +5973,13 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   // minutes it takes, and a mark read afterwards would name a commit this run
   // never saw — which would then skip a QA that was never done on it.
   const headAtStart = await headCommit(machine, task.worktreePath);
+
+  // Forced, and on this very commit the refined plan already said «no UI» with
+  // nothing to walk: a resume would start the stack and pay that session again
+  // for the same answer. The button always tries again.
+  if (forced && !manual && headAtStart && task.qa?.forcedNoUiAt === headAtStart) {
+    return skip('⚠️ Browser QA was forced, but on this commit the refined plan already said there is no UI and left no steps: skipped without starting the stack again («Run Browser QA» tries again)', 'qa_forced_no_steps');
+  }
 
   store.addLog(task, 'qa', 'starting the task stack for Browser QA');
   const stack = await withInfraRetries(task, 'qa', 'the stack', () => qaHooks.ensureStackRunning(keyOf(task)));
@@ -5993,7 +6029,14 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
     // triage's are what is left; with none, there is nothing to walk.
     const fallback = forcedQaPlan(plan, initial);
     if (!fallback) {
-      // `task.qa` is left as it was: a forced pass that could not run is no «no UI» verdict.
+      // `task.qa` keeps its verdict: a forced pass that could not run is no
+      // «no UI» verdict. Only the commit is remembered, so a resume does not
+      // pay for the same answer again, and the person is told once, in the chat.
+      if (!manual && headAtStart) {
+        task.qa = { ...(task.qa ?? {}), forcedNoUiAt: headAtStart };
+        store.addChat(task, null, 'assistant', '⚠️ **Browser QA was forced, but did not run.** The refined plan says this issue has no UI and the triage left no steps to walk. «Run Browser QA» tries again; the switch back to «auto» stops asking.');
+        store.touch(task);
+      }
       return skip('⚠️ Browser QA was forced, but the refined plan says there is no UI and the triage left no steps to run', 'qa_forced_no_steps');
     }
     store.addLog(task, 'qa', `Browser QA was forced: the refined plan says there is no UI; running the triage's ${fallback.steps.length} step(s)`);
@@ -6173,7 +6216,7 @@ export async function runBrowserQa(issue) {
   task.qaBusy = true;
   store.touch(task);
   try {
-    const meta = await listened(await getIssue(task.issue, task.project), task);
+    const meta = await qaHooks.issueFor(task);
     await runQaOnce(task, meta, { manual: true });
   } finally {
     task.qaBusy = false;
