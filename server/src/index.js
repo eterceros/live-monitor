@@ -1257,7 +1257,9 @@ app.post('/api/projects/:project/tasks/:issue/qa/run', withTask(async (task, _re
   try {
     res.json({ qa: await runBrowserQa(keyOf(task)) });
   } catch (e) {
-    res.status(e.status ?? 400).json({ error: e.message });
+    // With its `code` (`qa_no_stack`, `qa_stack_unknown`, …): the panel says it
+    // in the person's language, and the message stays as the detail.
+    res.status(e.status ?? 400).json(errorBody(e));
   }
 }));
 app.post('/api/projects/:project/tasks/:issue/browser-qa', withTask((task, req, res) => {

@@ -108,6 +108,38 @@ async function loadTaskStack(task) {
   await loadRepoStack(task.project, task.machine ?? 'local');
 }
 
+/**
+ * Whether this task's project has servers to run, decided **exactly as the
+ * start decides it**: the recipe read again from the task's machine (a runner's
+ * own file included), then {@link stackConfig}. Triage, Browser QA and the demo
+ * ask here instead of reading `config.stack` from the board's settings, which
+ * is `null` for every project whose recipe lives on the runner.
+ *
+ * - `yes`: there is a stack (`stack` is it), or a recipe that exists but cannot
+ *   be used — starting it is what says what is wrong with it (`reason`).
+ * - `no`: no recipe anywhere; `reason` says where to put one.
+ * - `unknown`: the machine could not be asked (a runner offline); `reason` says
+ *   why. Never to be read as `no`.
+ *
+ * @param {{ project: string, machine?: string }} task
+ * @returns {Promise<{ state: 'yes'|'no'|'unknown', stack: Object|null, reason: string|null }>}
+ */
+export async function stackAvailability(task) {
+  const machine = task.machine ?? 'local';
+  try {
+    await loadTaskStack(task);
+  } catch (e) {
+    return { state: 'unknown', stack: null, reason: `could not read the stack recipe on ${machine}: ${e.message}` };
+  }
+  try {
+    const stack = stackConfig(task.project, machine);
+    return stack ? { state: 'yes', stack, reason: null } : { state: 'no', stack: null, reason: noStack(task.project) };
+  } catch (e) {
+    if (e.code === 'repo_stack') return { state: 'yes', stack: null, reason: e.message };
+    return { state: 'unknown', stack: null, reason: e.message };
+  }
+}
+
 /** What to say when a project has no servers to run. Clear beats a `TypeError`. */
 const noStack = (projectId) => 'Este proyecto no define config.stack: no hay servidores que levantar. '
   + `Crea su receta de arranque en ${machineStackHint(projectId)}, en la máquina de la tarea, sin añadir archivos al repositorio del proyecto `

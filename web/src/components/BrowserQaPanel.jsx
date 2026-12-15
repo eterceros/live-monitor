@@ -63,8 +63,18 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   const run = () => {
     setRunning(true);
     setError(null);
-    api.runQa(task.project, task.issue).then(load).catch((e) => setError(e.message)).finally(() => setRunning(false));
+    // A refusal says why in the person's language (its `code`); the server's
+    // own line follows as the detail, since it names the machine and the cause.
+    api.runQa(task.project, task.issue).then(load)
+      .catch((e) => {
+        const known = t.card.qa.errors[e.data?.code];
+        setError(known ? { text: known, detail: e.message } : { text: e.message, detail: null });
+        load();
+      })
+      .finally(() => setRunning(false));
   };
+  // Forced from the card: the pass runs whatever the triage said about UI.
+  const forced = info?.browserQa === 'on';
 
   const qa = info?.qa ?? null;
   const plan = qa?.plan ?? qa?.initial ?? null;
@@ -233,11 +243,21 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
             <button type="button" className="btn btn-primary btn-sm" onClick={() => onStartStack(task.issue)}><Icon name="play"/> {t.card.qa.startApp}</button>
           </div>
         )}
-        {error && <p className="sp-error">{error}</p>}
+        {error && (
+          <p className="sp-error" role="alert">
+            {error.text}
+            {error.detail && <span className="muted"> · {error.detail}</span>}
+          </p>
+        )}
         {busy && <p className="muted"><span className="spinner" /> {t.card.qa.walking}</p>}
 
-        {qa?.ui === false && (
-          <p className="muted">{t.card.qa.noUi}</p>
+        {/* «No UI» is the triage's verdict only when it knew of servers to
+            run; forced, it is no verdict at all. */}
+        {qa?.ui === false && forced && (
+          <p className="muted">{t.card.qa.forcedNote}</p>
+        )}
+        {qa?.ui === false && !forced && (
+          <p className="muted">{info?.triageCouldTell === false ? t.card.qa.noUiUnchecked : t.card.qa.noUi}</p>
         )}
         {!plan && qa?.ui !== false && (
           <p className="muted">{t.card.qa.noPlan}</p>
