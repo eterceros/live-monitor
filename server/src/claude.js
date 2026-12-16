@@ -316,6 +316,8 @@ export function sessionOptions({
   // A design session: the only one that declares the VS Code entrypoint, which
   // is what makes the CLI load the `Artifact` tool (undocumented; see ADR-0082).
   design = false,
+  // `stream_event` frames while a message is being written (`chunk` events).
+  includePartialMessages = false,
 }) {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY;
@@ -393,6 +395,7 @@ export function sessionOptions({
   // which is why the language gate on `gh` rides here and not on `canUseTool`.
   // Unlike that callback, hooks fire inside subagents too.
   if (hooks) options.hooks = hooks;
+  if (includePartialMessages) options.includePartialMessages = true;
   // A task on another machine runs its CLI there — with that machine's login
   // — and the SDK talks to it through whatever the machine hands back.
   if (machine?.spawnClaude) options.spawnClaudeCodeProcess = machine.spawnClaude;
@@ -517,6 +520,17 @@ export function dispatch(message, ctx) {
         parentId: message.parent_tool_use_id ?? null, elapsed: message.elapsed_time_seconds,
       });
       break;
+
+    // Only where `includePartialMessages` asked for them: a piece of the message
+    // being written. The whole message still follows on its own.
+    case 'stream_event': {
+      const { type, delta } = message.event ?? {};
+      onEvent?.({
+        kind: 'chunk', parentId: message.parent_tool_use_id ?? null,
+        start: type === 'content_block_start', text: delta?.type === 'text_delta' ? delta.text : null,
+      });
+      break;
+    }
 
     case 'result': {
       // A turn that ended on a dead login can still arrive as a `success`
@@ -826,7 +840,7 @@ export async function runClaude({
   permissionMode, canUseTool, planModeInstructions, settings, tools, env, trackQuota = true,
   effort, thinking, fastMode, fallbackModel, settingSources, available, onWarning,
   boardPlugins,
-  metrics, design, strictMcpConfig,
+  metrics, design, strictMcpConfig, includePartialMessages,
 }) {
   // The pipeline run this session belongs to, if any («Detener»). A run the
   // person stopped opens nothing more — also while the cut itself waits (on
@@ -842,6 +856,7 @@ export async function runClaude({
     machine, cwd, model, resume, forkSession, maxTurns, hooks, mcpServers,
     permissionMode, canUseTool, planModeInstructions, settings, tools, env,
     effort, thinking, fastMode, fallbackModel, settingSources, available, onWarning, boardPlugins, design, strictMcpConfig,
+    includePartialMessages,
   });
   // The pid of the CLI the SDK spawns locally. The option is not in `sdk.d.ts`
   // (AGENTS.md); without it `cliPid` stays null and the cap only closes the query.

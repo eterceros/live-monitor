@@ -1,5 +1,6 @@
 import { authHeaders, withToken } from './token.js';
 import { viewMessage, shouldSend } from './viewReport.js';
+import { noteBoardTime } from './boardClock.js';
 
 // The view this browser last wanted the server to know, and the last one that
 // went out on the current socket (reset on every reconnect, so it is resent).
@@ -44,6 +45,7 @@ export function connectWs(handlers) {
     sentView = null;
     socket.onopen = () => { handlers.onStatus?.(true); flushView(); flushLanguage(); };
     socket.onmessage = (ev) => {
+      noteBoardTime(ev.data, Date.now());
       const msg = JSON.parse(ev.data);
       handlers[msg.type]?.(msg);
     };

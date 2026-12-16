@@ -84,6 +84,7 @@ import { installCrashGuard } from './crashguard.js';
 import { runnerEvents } from './runner-client.js';
 import { summarize, workOf, aggregate } from './metrics.js';
 import { boardSpans } from './boardtimings.js';
+import { stampRequests } from './proposalprogress.js';
 import { silenceKnownWarnings } from './sdkwarnings.js';
 import { superuserOn } from './superuser.js';
 
@@ -279,6 +280,8 @@ const publicTask = (t, known = machines()) => {
   const chats = publicChats(t);
   return {
     ...t,
+    // A proposal being made says when it was sent, for the browser's own clock.
+    ...(t.changeRequests && { changeRequests: stampRequests(t.changeRequests) }),
     log: undefined,
     demoSteps: undefined,
     demoStepsAt: undefined,

@@ -1233,21 +1233,38 @@ test('una barra invertida seguida de CRLF continúa la línea, igual que con LF'
     assert.equal(ghPublishIntent('printf x\\\ngh pr comment 5 --body hello'), null);
   });
 
-  test('a 10 KB line of unterminated substitutions is read in well under 50 ms', async () => {
-    const lines = ['echo "' + '$(")'.repeat(3300) + '"', 'echo "' + '$('.repeat(5000) + '"',
-      'echo "' + '$("'.repeat(5000) + '"', 'echo ' + '"$('.repeat(2500) + 'x' + ')"'.repeat(2500)];
-    for (const line of lines) {
-      // Best of three: a quadratic scan stays far over 50 ms every time, while a loaded
-      // machine only slows some of the runs.
-      let ms = Infinity;
-      for (let i = 0; i < 3; i++) {
-        const t0 = performance.now();
-        stateChangeProblem(line);
-        callsGh(line);
-        await ghPublishProblems(line, noFiles);
-        ms = Math.min(ms, performance.now() - t0);
+  test('a 10 KB line of unterminated substitutions is read in linear time', async () => {
+    const shapes = [
+      (n) => 'echo "' + '$(")'.repeat(3300 * n) + '"',
+      (n) => 'echo "' + '$('.repeat(5000 * n) + '"',
+      (n) => 'echo "' + '$("'.repeat(5000 * n) + '"',
+      (n) => 'echo ' + '"$('.repeat(2500 * n) + 'x' + ')"'.repeat(2500 * n),
+    ];
+    const read = async (line) => {
+      const t0 = performance.now();
+      stateChangeProblem(line);
+      callsGh(line);
+      await ghPublishProblems(line, noFiles);
+      return performance.now() - t0;
+    };
+    for (const shape of shapes) {
+      const line = shape(1);
+      const longer = shape(4);
+      await read(longer); // warm-up: a cold first run of the short line would hide the growth
+      // Growth, not wall time, so the machine's speed does not decide: four reads of the line
+      // against one read of a line four times as long is the same work when the scan is linear,
+      // and about four times more for the long one when it is quadratic. The two windows last
+      // alike, so load slows both alike. Best of up to nine alternating rounds.
+      let short = Infinity;
+      let long = Infinity;
+      for (let i = 0; i < 9 && !(long < short * 2.5); i++) {
+        let four = 0;
+        for (let j = 0; j < 4; j++) four += await read(line);
+        short = Math.min(short, four);
+        long = Math.min(long, await read(longer));
       }
-      assert.ok(ms < 50, `${line.slice(0, 12)}… took ${ms.toFixed(1)} ms`);
+      assert.ok(long < short * 2.5,
+        `${line.slice(0, 12)}… four reads took ${short.toFixed(1)} ms, one four times as long took ${long.toFixed(1)} ms`);
     }
   });
 

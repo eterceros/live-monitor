@@ -2,13 +2,14 @@
 // file of its own: the `comment-flow*.test.mjs` files import it after
 // `isolate.mjs`.
 //
-// GitHub is a fake `gh` first on PATH (the same trick as `gh-failure.test.mjs`)
+// GitHub is a fake `gh` first on PATH (`fake-gh.mjs`)
 // that answers from a JSON file and writes back what the board publishes, so a
 // reply posted from the board is there for the next poll to read, exactly as on
 // GitHub. Nothing here reaches the network or a model.
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
+import { installFakeGh } from './fake-gh.mjs';
 import { DEFAULT_PROJECT_ID } from '../src/keys.js';
 import * as pipeline from '../src/pipeline.js';
 import { store } from '../src/store.js';
@@ -91,9 +92,7 @@ fail('fake gh: unknown call ' + line);
 
 const bin = tempDir('hfsmon-cflow-gh-');
 const stateFile = path.join(bin, 'state.json');
-writeFileSync(path.join(bin, 'gh'), `#!${process.execPath}\n${FAKE}`);
-chmodSync(path.join(bin, 'gh'), 0o755);
-process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+installFakeGh(bin, FAKE);
 process.env.FAKE_GH_STATE = stateFile;
 config.github.repo = REPO;
 forgetRepoCache();
