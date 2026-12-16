@@ -36,6 +36,8 @@ writeFileSync(path.join(DIR, 'tasks.json'), JSON.stringify({
     state: 'error', prevState: 'browser_qa', phase: 'pr', error: 'No se publica el título del PR…',
     prPark: { proposal: 'fix: el título larguísimo', problems: ['el texto supera 256 caracteres (265)'], at: '2026-09-15T20:30:21.000Z' },
   }),
+  // A proposal whose session the restart cut.
+  16: base(16, { changeRequests: [{ reviewId: 1, status: 'pending', proposal: { status: 'running', language: 'de', points: [], auto: true } }] }),
   // Written before the phase had a name of its own.
   9: base(9, { state: 'error', phase: 'pr_draft' }),
   // Los `demoSteps` envenenados: la sesión de demo murió contra el límite de
@@ -159,4 +161,10 @@ test('una parada pedida con el plan esperando aprobación no deja el plan aproba
   assert.equal(t.errorCode, 'stopped');
   assert.equal(t.pending, null);
   assert.equal(t.stopRequestedAt, undefined);
+});
+
+test('a proposal cut by the restart is marked to be made again', () => {
+  const [cr] = store.get(16).changeRequests;
+  assert.equal(cr.proposal, undefined);
+  assert.deepEqual(cr.proposalCut, { language: 'de', auto: true });
 });

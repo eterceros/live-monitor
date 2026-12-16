@@ -98,3 +98,15 @@
 .lo-flag-warn { color: var(--amber); }
 .lo-flag-danger { background: var(--tint-danger); color: var(--red); }
 .lo-understood { display: flex; align-items: center; gap: 8px; font-size: var(--fs-ui); cursor: pointer; }
+
+/* --- A proposal being prepared ------------------------------------------ */
+.decide-progress { display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px; min-width: 0; }
+.decide-progress .decide-progress-line { margin: 0; color: var(--muted); font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; }
+.decide-progress .decide-progress-activity { color: var(--text-2); }
+/* The elapsed and remaining times may drop to their own line on a phone. */
+.decide-progress .tc-prog-time { white-space: normal; }
+.decide-progress-stall {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px;
+  border-radius: var(--r-ctl); background: var(--tint-danger); color: var(--red); font-size: var(--fs-sm);
+}
+.decide-progress-stall p { flex: 1 1 200px; margin: 0; text-align: left; }

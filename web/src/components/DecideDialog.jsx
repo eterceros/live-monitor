@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Icon from './Icon.jsx';
+import DecideProgress from './DecideProgress.jsx';
 import { api } from '../api.js';
 import { CHOICES, PER_PAGE, acceptAll, askedPoints, optionsFor, pageCount, pageOf, summaryOf } from '../decide.js';
 import { useStrings } from '../i18n/useStrings.js';
@@ -24,13 +25,21 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   const asked = useRef(false);
   const flagged = Boolean(cr?.risk && cr.risk.level !== 'safe' && !cr.riskAccepted);
 
-  const propose = (acceptRisk = false) => {
+  const propose = (acceptRisk = false, restart = false) => {
     setError(null);
-    api.proposeCr(task.project, task.issue, reviewId, { language: locale(), acceptRisk }).catch((e) => setError(e.message));
+    const body = { language: locale(), acceptRisk, ...(restart && { restart }) };
+    return api.proposeCr(task.project, task.issue, reviewId, body).catch((e) => setError(e.message));
+  };
+  const startOver = async () => {
+    setBusy(true);
+    await propose(false, true);
+    setBusy(false);
   };
   // No points yet, or written in another language: asked for once.
   useEffect(() => {
-    if (asked.current || !cr || cr.decidedAt || flagged || cr.auto?.status === 'running' || cr.auto?.status === 'done') return;
+    // A board restart drops a proposal being made: an open dialog asks again.
+    if (proposal?.status === 'running') asked.current = false;
+    if (asked.current || !cr || cr.status !== 'pending' || cr.decidedAt || flagged || cr.auto?.status === 'running' || cr.auto?.status === 'done') return;
     if (!proposal || (proposal.status === 'ready' && proposal.language !== locale())) {
       asked.current = true;
       propose();
@@ -78,6 +87,9 @@ export default function DecideDialog({ task, reviewId, onClose }) {
     body = <p className="dlg-c-note">{d.decided}</p>;
   } else if (cr.auto?.status === 'running') {
     body = <p className="dlg-c-note"><span className="spinner" aria-hidden="true" /> {d.applying}</p>;
+  } else if (proposal?.status === 'running' && proposal.progress) {
+    const { progress } = proposal;
+    body = <DecideProgress key={progress.startedAt} progress={progress} busy={busy} onRestart={startOver} />;
   } else if (!proposal || proposal.status === 'running') {
     body = <p className="dlg-c-note"><span className="spinner" aria-hidden="true" /> {d.preparing}</p>;
   } else if (proposal.status === 'failed') {

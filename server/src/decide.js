@@ -25,6 +25,8 @@ import { canAutoStart } from './mode.js';
 import { itemsNow } from './prfeedback.js';
 import { renderPrompt } from './prompts.js';
 import { createIssue, parseDraft } from './issuedraft.js';
+import { newRunControl, runWithControl, outsideRunControl } from './stop.js';
+import { trackProgress, recordDuration, stampProposal } from './proposalprogress.js';
 import {
   pipelineHooks, feedbackHooks, tunedSession, ghGateHooks, noGitHubWriteHooks, mergeHooks,
   assertNotMoving, setActiveChangeRequest, startChangeRequest,
@@ -149,21 +151,75 @@ export function reviewSummary(task) {
 let running = 0;
 const queue = [];
 const settled = new Set();
-function inTurn(fn) {
-  const done = new Promise((resolve, reject) => {
-    queue.push(() => fn().then(resolve, reject));
-    next();
+
+/**
+ * Runs `fn` when a slot is free. `onPlace(n)` says how many wait before it, each
+ * time the line moves. `drop()` takes it out of the line, or gives its slot back
+ * at once: a session that was given up on may never end.
+ */
+function inTurn(fn, onPlace = null) {
+  const turn = { onPlace, started: false, released: false };
+  turn.done = new Promise((resolve, reject) => {
+    const release = () => {
+      if (!turn.started || turn.released) return;
+      turn.released = true;
+      running -= 1;
+      next();
+    };
+    turn.run = () => {
+      turn.started = true;
+      running += 1;
+      fn().then(resolve, reject).finally(release);
+    };
+    turn.drop = () => {
+      const at = queue.indexOf(turn);
+      if (at >= 0) queue.splice(at, 1);
+      release();
+      resolve();
+      next();
+    };
   });
-  settled.add(done);
-  done.finally(() => settled.delete(done)).catch(() => {});
-  return done;
+  settled.add(turn.done);
+  turn.done.finally(() => settled.delete(turn.done)).catch(() => {});
+  queue.push(turn);
+  next();
+  return turn;
 }
 function next() {
-  while (running < MAX_PARALLEL && queue.length) {
-    running += 1;
-    queue.shift()().finally(() => { running -= 1; next(); });
-  }
+  while (running < MAX_PARALLEL && queue.length) queue.shift().run();
+  queue.forEach((turn, ahead) => turn.onPlace?.(ahead));
 }
+
+/** The proposals this process is making: what a restart of one has to end. */
+const jobs = new WeakMap();
+const isLive = (cr) => cr.proposal?.status === 'running' && jobs.has(cr.proposal);
+
+/** Ends the session of a proposal being made, or takes it out of the line. */
+function giveUp(cr) {
+  const job = jobs.get(cr.proposal);
+  if (!job) return;
+  job.tracker.stop();
+  job.ctl.stopped = true;
+  job.ctl.cut = true;
+  for (const cut of job.ctl.sessions) cut();
+  job.turn.drop();
+}
+
+const movedOn = (cr) => cr.status !== 'pending' && isLive(cr);
+
+// A request superseded or taken up while it is being read: its session is cut
+// there and then. After the event, so no listener runs inside another's touch.
+store.on('task', (task) => {
+  if (!(task.changeRequests ?? []).some(movedOn)) return;
+  outsideRunControl(() => queueMicrotask(() => {
+    const gone = (task.changeRequests ?? []).filter(movedOn);
+    for (const cr of gone) {
+      giveUp(cr);
+      delete cr.proposal;
+    }
+    if (gone.length) store.touch(task);
+  }));
+});
 /** Tests: every session started so far has ended. */
 export async function sessionsSettled() {
   while (settled.size) await Promise.allSettled([...settled]);
@@ -172,7 +228,7 @@ export async function sessionsSettled() {
 const worktreeOk = (task) => (decideHooks.hasWorktree ?? ((t) => isProjectWorktree(machineOf(t), t.worktreePath)))(task);
 
 /** One read-only session over the worktree; resolves its text. */
-async function readOnlySession(task, prompt, maxTurns = 25, role = 'reply') {
+async function readOnlySession(task, prompt, maxTurns = 25, role = 'reply', onEvent = () => {}, extra = {}) {
   const options = tunedSession(task, role, { stage: 'cr' });
   // The most capable model may not be there for this account: the next one is.
   if (role === 'decide') {
@@ -185,7 +241,8 @@ async function readOnlySession(task, prompt, maxTurns = 25, role = 'reply') {
     ...options,
     ...READ_ONLY,
     maxTurns,
-    onEvent: () => {},
+    onEvent,
+    ...extra,
     hooks: mergeHooks(ghGateHooks(task, 'cr'), noGitHubWriteHooks(task, 'cr')),
     prompt,
   });
@@ -338,34 +395,54 @@ export async function applyClear(task, cr) {
  * with a session and nobody accepted the risk.
  */
 export function propose(task, cr, { language = uiLanguage(), auto = false } = {}) {
-  if (cr.proposal?.status === 'running') return Promise.resolve();
+  // One marked running that nobody here is making was cut: it is made again.
+  if (isLive(cr)) return Promise.resolve();
   // New points would not be the ones already applied.
   if (cr.auto && cr.auto.status !== 'failed') return Promise.resolve();
   if (cr.proposal?.status === 'ready' && cr.proposal.language === language) return Promise.resolve();
   if (!awaitsDecision(task, cr) || (heldForRisk(cr) && !cr.riskAccepted)) return Promise.resolve();
   try { assertNoQuotaHold(); assertNoUpgradeRunning(); } catch { return Promise.resolve(); }
-  const mine = { status: 'running', language, points: [] };
+  const mine = { status: 'running', language, points: [], auto };
   cr.proposal = mine;
-  store.touch(task);
+  delete cr.proposalCut;
+  const ctl = newRunControl(null);
+  const tracker = trackProgress(mine, task.worktreePath, () => { if (cr.proposal === mine) store.touch(task); });
   const stale = () => cr.proposal !== mine;
   const failed = (error) => {
     if (stale()) return;
+    tracker.stop();
     cr.proposal = { status: 'failed', language, error, points: [] };
     store.addLog(task, 'cr', `could not propose what to do with the comments by ${cr.author}: ${error}`);
     store.touch(task);
   };
-  return inTurn(async () => {
+  /** The request moved on while it was read: no points, and nothing left «running». */
+  const moot = () => {
+    if (stale()) return true;
+    if (cr.status === 'pending') return false;
+    tracker.stop();
+    delete cr.proposal;
+    store.touch(task);
+    return true;
+  };
+  // Outside any run control: who frees the slot may be inside a task's run.
+  const turn = inTurn(() => outsideRunControl(async () => {
     try {
-      if (stale()) return;
+      if (moot()) return;
+      tracker.start();
       if (!(await worktreeOk(task))) { failed('noWorktree'); return; }
       let points = null;
       const diff = await diffOf(task).catch(() => null);
       for (let attempt = 0; attempt < 2 && !points; attempt += 1) {
-        const text = await readOnlySession(task, proposalPrompt({ title: task.title, prNumber: task.prNumber, asked: requestText(cr), language, diff }), 25, 'decide');
+        if (moot()) return;
+        tracker.attempt();
+        const prompt = proposalPrompt({ title: task.title, prNumber: task.prNumber, asked: requestText(cr), language, diff });
+        const text = await runWithControl(ctl, () => readOnlySession(task, prompt, 25, 'decide', tracker.onEvent, { includePartialMessages: true }));
         points = parseProposal(text, (cr.comments ?? []).length);
       }
       if (!points) { failed('unreadable'); return; }
-      if (stale() || cr.status !== 'pending') return;
+      if (moot()) return;
+      recordDuration(Date.now() - Date.parse(tracker.runningAt()));
+      tracker.stop();
       // Without the whole diff, who caused what was not judged.
       cr.proposal = { status: 'ready', language, points, sawDiff: Boolean(diff) && diff.length <= DIFF_MAX };
       if (!points.some((p) => p.suggestion)) {
@@ -380,7 +457,13 @@ export function propose(task, cr, { language = uiLanguage(), auto = false } = {}
     } catch (e) {
       failed(e.message);
     }
-  });
+  }), (ahead) => tracker.set({ queueAhead: ahead }));
+  jobs.set(mine, { turn, tracker, ctl });
+  if (!stale()) {
+    tracker.announced();
+    store.touch(task);
+  }
+  return turn.done;
 }
 
 /** After a look at a PR: say what waits, and get its points ready. */
@@ -399,8 +482,11 @@ export function reviewTask(task) {
     if (cr.autoPending) applyClear(task, cr).catch((e) => store.addLog(task, 'cr', `could not apply without asking: ${e.message}`));
     if (!later && !cr.autoPending) announce(task, cr);
     // A failed one is retried by a click, not on every poll.
-    if (!settledNow && cr.proposal?.status !== 'running') {
-      propose(task, cr, { auto: true }).catch(() => {}).then(() => { if (awaitsDecision(task, cr) && !cr.autoPending) announce(task, cr); });
+    if (!settledNow && !isLive(cr)) {
+      // One a restart cut is made again as it was asked for.
+      const cut = cr.proposalCut;
+      // Started over from the dialog, this one ends early: the new one is not announced yet.
+      propose(task, cr, { language: cut?.language, auto: cut?.auto ?? true }).catch(() => {}).then(() => { if (cr.proposal?.status !== 'running' && awaitsDecision(task, cr) && !cr.autoPending) announce(task, cr); });
     }
   }
 }
@@ -414,8 +500,8 @@ function find(key, reviewId) {
   return { task, cr };
 }
 
-/** From the dialog: propose again (another language, a failure, or a risk you accept). */
-export function requestProposal(key, reviewId, { language, acceptRisk = false } = {}) {
+/** From the dialog: propose again (another language, a failure, a stalled one, or a risk you accept). */
+export function requestProposal(key, reviewId, { language, acceptRisk = false, restart = false } = {}) {
   assertNoUpgradeRunning();
   assertNoQuotaHold();
   const { task, cr } = find(key, reviewId);
@@ -431,9 +517,16 @@ export function requestProposal(key, reviewId, { language, acceptRisk = false } 
   cr.needsPerson = true;
   if (task.activeChangeRequest === cr.reviewId) task.activeChangeRequest = null;
   if (cr.proposal?.status === 'failed') delete cr.proposal;
+  // Nothing is announced between the old one and the new: a board never sees none.
+  const again = restart === true && cr.proposal?.status === 'running';
+  if (again) {
+    giveUp(cr);
+    delete cr.proposal;
+  }
   const lang = Object.hasOwn(LANGUAGES, language) ? language : uiLanguage();
   propose(task, cr, { language: lang }).catch(() => {});
-  return { proposal: cr.proposal ?? null };
+  if (again) store.addLog(task, 'cr', `the proposal for the comments by ${cr.author} is started over`);
+  return { proposal: stampProposal(cr.proposal) ?? null };
 }
 
 /**
@@ -545,7 +638,7 @@ function draft(task, cr, kind) {
     if (cr.followups[kind] !== mine) return;
     cr.followups[kind] = made;
     store.touch(task);
-  });
+  }).done;
 }
 
 /** With nothing left to click and no code to change, the request is closed. */
