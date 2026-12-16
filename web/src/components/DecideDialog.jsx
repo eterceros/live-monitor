@@ -23,6 +23,7 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const asked = useRef(false);
+  const wasRunning = useRef(false);
   const flagged = Boolean(cr?.risk && cr.risk.level !== 'safe' && !cr.riskAccepted);
 
   const propose = (acceptRisk = false, restart = false) => {
@@ -38,7 +39,10 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   // No points yet, or written in another language: asked for once.
   useEffect(() => {
     // A board restart drops a proposal being made: an open dialog asks again.
-    if (proposal?.status === 'running') asked.current = false;
+    // Only then: asking again for one that finished in another language would
+    // have two open dialogs re-requesting from each other without end.
+    if (wasRunning.current && !proposal) asked.current = false;
+    wasRunning.current = proposal?.status === 'running';
     if (asked.current || !cr || cr.status !== 'pending' || cr.decidedAt || flagged || cr.auto?.status === 'running' || cr.auto?.status === 'done') return;
     if (!proposal || (proposal.status === 'ready' && proposal.language !== locale())) {
       asked.current = true;

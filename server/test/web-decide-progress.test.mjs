@@ -88,3 +88,10 @@ test('the dialog keeps the old look without progress and can start over', () => 
   assert.match(dialog, /d\.preparing/);
   assert.match(dialog, /propose\(false, true\)/);
 });
+
+test("the dialog re-arms its one request only when a running proposal disappears", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../../web/src/components/DecideDialog.jsx", import.meta.url), "utf8");
+  if (!src.includes("if (wasRunning.current && !proposal) asked.current = false;")) throw new Error("re-arm guard changed");
+  if (/status === .running.\) asked\.current = false/.test(src)) throw new Error("re-arms while running: two languages loop");
+});
