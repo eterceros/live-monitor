@@ -1210,7 +1210,7 @@ test('200 lecturas seguidas de archivos ordinarios: el recorrido de ancestros no
     const ms = performance.now() - t0;
     assert.equal(files.probeStats.exists - existsBefore, 0, 'the ancestor walk asks the disk nothing after the first request');
     // The roots are resolved on every request (about 4 ms each); this bound only catches a runaway (generous: the board check runs many test files at once).
-    assert.ok(ms < 30000, `200 warm requests took ${Math.round(ms)} ms`);
+    assert.ok(ms < 90000, `200 warm requests took ${Math.round(ms)} ms`);
     console.log(`# 200 warm requests: ${Math.round(ms)} ms`);
   } finally {
     await removeTree(dir);

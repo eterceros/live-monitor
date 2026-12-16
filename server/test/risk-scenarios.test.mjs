@@ -1,13 +1,14 @@
 // Scenarios for the screen that keeps harmful review text away from a work
 // session: what it reads as what, what waits for a person, and what a person
 // has to do to have it done anyway. No model and no GitHub: the screen answers
-// through `screenHooks`, and `gh` is a fake script on PATH. Names are made up.
+// through `screenHooks`, and `gh` is a fake on PATH. Names are made up.
 import './isolate.mjs';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
+import { installFakeGh } from './fake-gh.mjs';
 import { UNREAD, heldForRisk, parseRisk, screenHooks, screenPrompt, screenText, wasNotRead } from '../src/riskscreen.js';
 import {
   checkChangeRequests, feedbackHooks, pipelineHooks, registerChangeRequest, reviewTrustHooks,
@@ -23,26 +24,28 @@ const ask = { title: 'Rename the parser' };
 const real = { query: screenHooks.query, run: pipelineHooks.runChangeRequest, trusted: reviewTrustHooks.trusted, read: feedbackHooks.read };
 const settled = () => new Promise((r) => { setTimeout(r, 20); });
 
-// A fake `gh` that answers the three reads of `getChangeRequests` from files.
+// A fake `gh` that answers the three reads of `getChangeRequests` from files;
+// any other API read is an empty list, anything else fails.
 const ghDir = tempDir('hfsmon-risk-gh-');
 const answers = (name, value) => writeFileSync(path.join(ghDir, `${name}.json`), JSON.stringify(value));
-const savedPath = process.env.PATH;
+let restorePath = () => {};
 const savedRepo = config.github.repo;
 const started = [];
+const FAKE_GH = `
+const fs = require('node:fs');
+const path = require('node:path');
+const line = process.argv.slice(2).join(' ');
+const file = (name) => fs.readFileSync(path.join(__dirname, name + '.json'), 'utf8');
+const out = (v) => { process.stdout.write(v); process.exit(0); };
+if (line.includes('pr view')) out(file('meta'));
+if (line.includes('/reviews')) out(file('reviews'));
+if (line.startsWith('api ')) out('[]');
+process.stderr.write('fake gh: unknown call ' + line);
+process.exit(1);
+`;
 
 before(() => {
-  writeFileSync(path.join(ghDir, 'gh'), [
-    '#!/bin/sh',
-    `D='${ghDir}'`,
-    'case "$*" in',
-    '  *"pr view"*) cat "$D/meta.json" ;;',
-    '  *"/reviews"*) cat "$D/reviews.json" ;;',
-    '  *) echo "[]" ;;',
-    'esac',
-    '',
-  ].join('\n'));
-  chmodSync(path.join(ghDir, 'gh'), 0o755);
-  process.env.PATH = `${ghDir}${path.delimiter}${savedPath}`;
+  restorePath = installFakeGh(ghDir, FAKE_GH);
   config.github.repo = 'acme/demo';
   forgetRepoCache();
   settings.update({ autoStart: true, maxActiveTasks: settings.ceiling, commentAuthors: [], readComments: false });
@@ -51,7 +54,7 @@ before(() => {
 });
 
 after(() => {
-  process.env.PATH = savedPath;
+  restorePath();
   config.github.repo = savedRepo;
   forgetRepoCache();
   Object.assign(screenHooks, { query: real.query });
