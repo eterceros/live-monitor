@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { appState, appSummary, runningIn, startBlocked, isFailed, answeringPort } from '../../web/src/appBand.js';
+import { appState, appSummary, appNotices, pruneDismissed, runningIn, startBlocked, isFailed, answeringPort } from '../../web/src/appBand.js';
 import { waitForElement, focusTarget, FOCUS_ORDER, isFreshLocate, LOCATE_WAIT_MS } from '../../web/src/locateCard.js';
 import es from '../../web/src/i18n/strings/es.js';
 import en from '../../web/src/i18n/strings/en.js';
@@ -99,6 +99,99 @@ test('the summary counts and orders: running, starting, failed, stopping', () =>
   assert.equal(appSummary([]).items.length, 0);
 });
 
+test('notices: only the failed apps of the project being viewed, each with its kind', () => {
+  const tasks = [
+    withStack({ status: 'running', services: {} }, { issue: 1, project: 'here' }),
+    withStack({ status: 'error', stopFailed: true, error: 'x' }, { issue: 2, project: 'here' }),
+    withStack({ status: 'error', error: 'y' }, { issue: 3, project: 'there' }),
+  ];
+  assert.deepEqual(appNotices(tasks, 'here').map((n) => [n.task.issue, n.kind]), [[2, 'stopFailed']]);
+  assert.equal(es.kpi.appNotices.stopFailed, 'Tarea #{issue}: no se pudo parar');
+  assert.equal(es.kpi.appNotices.retryStop, 'Reintentar parar');
+});
+
+test('a dismissed notice stays hidden until the failure changes or comes back', () => {
+  const failed = (error) => withStack({ status: 'error', stopFailed: true, error }, { issue: 2, project: 'here' });
+  const [n] = appNotices([failed('x')], 'here');
+  const dismissed = { [n.key]: n.signature };
+  assert.equal(appNotices([failed('x')], 'here', dismissed).length, 0);
+  assert.equal(pruneDismissed(dismissed, [failed('x')]), dismissed);
+  // Not loaded yet: kept.
+  assert.equal(pruneDismissed(dismissed, []), dismissed);
+  assert.equal(appNotices([failed('z')], 'here', dismissed).length, 1);
+  // A new attempt, a recovery or a stop forgets it, so the same error shows again.
+  for (const stack of [{ status: 'stopping' }, { status: 'running', services: {} }, null]) {
+    assert.deepEqual(pruneDismissed(dismissed, [withStack(stack, { issue: 2, project: 'here' })]), {});
+  }
+});
+
+test('the notices are a row of their own under the strip, not part of the running cell', () => {
+  const notices = read('components/kpi/AppNotices.jsx');
+  assert.doesNotMatch(cell, /kpi-apps-failed|kpi-apps-problem|appProblem/);
+  assert.match(app, /onGoToApp=\{goToApp\} onStopApp=\{stopApp\}\s*\/>\s*<AppNotices tasks=\{shown\} activeProject=\{activeProject\} onStop=\{stopApp\} \/>/);
+  assert.match(notices, /n\.kind === 'stopFailed' \? t\.retryStop : t\.stopStack/);
+  assert.match(notices, /onClick=\{\(\) => dismiss\(\[n\]\)\}/);
+  assert.match(notices, /notices\.length > 1 &&[^]*dismiss\(notices\)/);
+  // localStorage only through storage.js, which catches.
+  assert.match(notices, /from '\.\.\/\.\.\/storage\.js'/);
+  assert.doesNotMatch(notices, /localStorage\./);
+  assert.match(kpiCss, /\.kpi-notices \{ flex: none;/);
+  assert.match(kpiCss, /\.app\.with-side \.kpi-notices \{ padding-right: calc\(var\(--side-width\) \+ 14px\); \}/);
+  // In the list another project's row says its project, and a failed one why.
+  assert.match(cell, /\{other && <span className="kpi-app-project">/);
+  assert.match(cell, /kind === 'lost' \? strings\.card\.env\.appLostDetail : app\.error/);
+});
+
+test('«Parar» is a solid red stop button, AA in both themes and set off from the green band', () => {
+  assert.match(band, /className="btn btn-xs btn-stop tc-app-stop"/);
+  assert.match(cell, /className="btn btn-xs btn-stop kpi-app-stop"/);
+  assert.match(band, /<Icon name="stop" \/> \{kind === 'running'/);
+  assert.match(btn, /:where\(\.btn-stop\) \{[^}]*--btn-bg: var\(--danger-solid\);[^}]*--btn-bg-hover: var\(--danger-solid-hover\);[^}]*--btn-fg: var\(--on-danger\);/);
+  assert.match(envCss, /\.tc-app\.is-running \.tc-app-stop \{ --btn-ring: var\(--stop-edge\); \}/);
+  assert.doesNotMatch(envCss, /\.tc-app-stop[^{]*\{[^}]*background:/);
+  for (const sel of [':root', ':root[data-theme="light"]']) {
+    const body = blockOf(sel);
+    for (const bg of ['--danger-solid', '--danger-solid-hover']) {
+      assert.ok(ratio(tokenIn(body, bg), tokenIn(body, '--on-danger')) >= 4.5, `${sel}: ${bg}`);
+    }
+    // The button's edge against the band: 3:1 for a control's boundary.
+    assert.ok(ratio(tokenIn(body, '--stop-edge'), tokenIn(body, '--app')) >= 3, `${sel}: --stop-edge`);
+  }
+});
+
+test('the cell is the active project\'s: other projects are a neutral hint and a list of their own', () => {
+  assert.match(cell, /const ownTasks = allTasks\.filter\(\(task\) => task\.project === activeProject\);/);
+  assert.match(cell, /const s = appSummary\(ownTasks\);/);
+  assert.match(cell, /<h3 className="kpi-apps-other">\{t\.otherProjects\}<\/h3>/);
+  // Nothing here, something elsewhere: the empty state with the hint, still opening the list.
+  assert.match(cell, /quiet \? ' is-none has-others' : ''/);
+  assert.match(kpiCss, /\.kpi-apps-elsewhere \{[^}]*color: var\(--muted\);/);
+  assert.match(kpiCss, /\.kpi-apps\.is-none:not\(\.has-others\) \{ display: none; \}/);
+});
+
+test('the hint about other projects is never clipped, and stays as «+N» on a narrow strip', () => {
+  // Out of the clipping sub line.
+  const sub = cell.slice(cell.indexOf('className="kpi-apps-sub"'), cell.indexOf('A line of its own'));
+  assert.doesNotMatch(sub, /kpi-apps-elsewhere/);
+  assert.match(cell, /className="kpi-apps-short kpi-apps-elsewhere-n">\+\{others\.length\}/);
+  assert.equal(cell.match(/\{elsewhereShort\}/g).length, 2, 'in the empty state and beside the count');
+  assert.match(kpiCss, /\.kpi-apps-main > \.kpi-apps-short:not\(\.kpi-apps-elsewhere-n\)/);
+  assert.match(kpiCss, /\.kpi-apps-elsewhere \{[^}]*white-space: normal;/);
+});
+
+test('a notice shows why, names its task on the buttons and keeps them together', () => {
+  const notices = read('components/kpi/AppNotices.jsx');
+  assert.match(notices, /n\.kind === 'lost' \? env\.appLostDetail : n\.error \?\? env\.stackError/);
+  assert.match(notices, /className="kpi-notice-reason" aria-expanded=\{Boolean\(open\[n\.key\]\)\}/);
+  assert.match(notices, /t\.retryStopAria : t\.stopStackAria, \{ issue: n\.task\.issue \}/);
+  assert.match(notices, /<span className="kpi-notice-actions">[^]*btn-stop[^]*t\.dismiss\}/);
+  assert.match(kpiCss, /\.kpi-notice-actions \{ display: flex; flex-wrap: nowrap;/);
+  assert.match(kpiCss, /\.kpi-notice-reason \{[^}]*text-overflow: ellipsis;/);
+  // Only the list scrolls, so «Descartar todo» is whole.
+  assert.match(kpiCss, /\.kpi-notices ul \{[^}]*max-height: 132px; overflow-y: auto; \}/);
+  assert.doesNotMatch(kpiCss, /\.kpi-notices \{[^}]*max-height/);
+});
+
 test('runningIn counts only apps that serve', () => {
   assert.equal(runningIn([withStack({ status: 'running' }), withStack({ status: 'starting' }), { stack: null }]), 1);
   assert.equal(runningIn(), 0);
@@ -167,10 +260,10 @@ test('app tokens exist in both themes and the ink on solid green passes AA', () 
 test('the KPI strip has «N apps en marcha» next to «espera tu decisión»', () => {
   assert.match(kpi, /import AppsCell from '\.\/AppsCell\.jsx';/);
   assert.match(kpi, /onJumpAwaiting=\{onJumpAwaiting\} quiet=\{held\.length > 0\} \/>\s*<AppsCell /);
-  assert.match(cell, /appSummary\(allTasks\)/);
+  assert.match(cell, /appSummary\(ownTasks\)/);
   // A click list (not hover) with «Ir» and «Parar» per app, labelled for a screen reader.
   assert.match(cell, /const pop = usePopover\(\);/);
-  assert.match(cell, /aria-label=\{fill\(t\.aria, \{ summary \}\)\}/);
+  assert.match(cell, /aria-label=\{fill\(t\.aria, \{ summary: name \}\)\}/);
   assert.match(cell, /onClick=\{\(\) => onGo\(task\)\}/);
   assert.match(cell, /\{app\.canStop && \(/);
   assert.match(kpiCss, /\.kpi-apps \{/);
@@ -203,7 +296,8 @@ test('the new strings exist in the four languages with the same holes', () => {
     'card.env.bandLabel', 'card.env.appRunning', 'card.env.appPartial', 'card.env.appStarting', 'card.env.appStopping',
     'card.env.appError', 'card.env.appLost', 'card.env.appLostDetail', 'card.env.appStopFailed', 'card.env.appStopped',
     'card.env.stopShort', 'card.env.stopAria', 'kpi.apps.none', 'kpi.apps.aria', 'kpi.apps.goTitle', 'kpi.apps.stopAria',
-    'kpi.apps.countFailed.one', 'kpi.apps.countFailed.other', 'board.moreApps.one', 'board.moreApps.other',
+    'kpi.apps.elsewhere', 'kpi.apps.otherProjects',
+    ...['error', 'lost', 'stopFailed', 'label', 'retryStop', 'stopStack', 'dismiss', 'dismissAll', 'retryStopAria', 'stopStackAria', 'dismissAria'].map((k) => `kpi.appNotices.${k}`), 'board.moreApps.one', 'board.moreApps.other',
   ];
   const get = (cat, p) => p.split('.').reduce((o, k) => o?.[k], cat);
   for (const k of keys) {
@@ -307,7 +401,7 @@ test('the KPI cell shrinks with the strip instead of pushing it off screen', () 
   assert.match(kpiCss, /\.kpi-apps-sub \{[^}]*flex-wrap: nowrap;[^}]*overflow: hidden;/);
   // Compact, the count, a short word and the failures stay, the whole summary in the name and title.
   assert.match(cell, /<span className="kpi-apps-short">\{t\.runningShort\}<\/span>/);
-  assert.match(cell, /aria-label=\{fill\(t\.aria, \{ summary \}\)\} title=\{summary\}/);
+  assert.match(cell, /aria-label=\{fill\(t\.aria, \{ summary: name \}\)\} title=\{name\}/);
   // On a phone the strip scrolls: the cell keeps its size there.
   assert.match(kpiCss, /\.kpi-apps \{ flex: none; margin-right: 0; min-height: 114px;/);
 });

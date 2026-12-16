@@ -63,5 +63,5 @@ test('the panel uses qaNoteKey with the error, and shows a refusal translated by
   assert.match(panel, /\{shownError && !busy && \(/);
   assert.match(panel, /\{noteKey && <p className="muted">\{t\.card\.qa\[noteKey\]\}<\/p>\}/);
   assert.doesNotMatch(panel, /t\.card\.qa\.noUi\b/, 'the verdict is only shown through qaNoteKey');
-  assert.match(panel, /const known = t\.card\.qa\.errors\[e\.data\?\.code\];/);
+  assert.match(panel, /setError\(qaRunErrorOf\(\{ runError: \{ code: e\.data\?\.code, message: e\.message \} \}, t\.card\.qa\.errors\)\);/);
 });

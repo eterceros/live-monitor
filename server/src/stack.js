@@ -1,4 +1,5 @@
 import { store } from './store.js';
+import { StoppedByUser, outsideRunControl } from './stop.js';
 import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';
 import { serviceEnv } from './stack-env.js';
@@ -888,13 +889,19 @@ export function stackRunning(issue) {
  * at once and works in the background; this waits for it to reach `running`,
  * or explains why it did not. Browser QA needs the app in front of it.
  */
-export async function ensureStackRunning(issue, { timeoutMs } = {}) {
+export async function ensureStackRunning(issue, { timeoutMs, signal } = {}) {
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
   // Asked for servers a project does not define: say that, rather than dying on
   // `stack.services` three calls deeper with a `TypeError`. The 409 is what
   // `runQaOnce` is written to never provoke — it checks for a stack first — so
   // reaching it means a button, not the pipeline.
+  // «Stop» (`signal`) ends the wait. A build or start already going goes on in
+  // the background: it costs no tokens, and the next pass takes it from there.
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw signal.reason instanceof StoppedByUser ? signal.reason : new StoppedByUser();
+  };
+  throwIfAborted();
   await loadTaskStack(task);
   const stack = requireStack(task);
   const key = keyOf(task);
@@ -907,14 +914,22 @@ export async function ensureStackRunning(issue, { timeoutMs } = {}) {
   } else if (task.stack && task.stack.status !== 'running' && task.stack.status !== 'starting') {
     await stopStack(key);
   }
-  if (!task.stack) startStack(key);
+  throwIfAborted();
+  // Outside the run's control: the servers are not part of what «Stop» cuts.
+  if (!task.stack) outsideRunControl(() => startStack(key));
   const limit = Date.now() + (timeoutMs ?? ((stack.buildCommand ? (stack.buildTimeoutMinutes ?? 90) : 0)
     + (stack.installCommand ? (stack.installTimeoutMinutes ?? 10) : 0)
     + (stack.healthTimeoutMinutes ?? 5) + 2) * 60_000);
   while (Date.now() < limit) {
+    throwIfAborted();
     if (task.stack?.status === 'running') return task.stack;
     if (task.stack?.status === 'error') throw new Error(`the stack did not start: ${task.stack.error}`);
-    await new Promise((r) => setTimeout(r, stackHooks.pollMs));
+    await new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+      const timer = setTimeout(done, stackHooks.pollMs);
+      signal?.addEventListener('abort', done, { once: true });
+      if (signal?.aborted) done();
+    });
   }
   throw new Error('the stack was not ready in time');
 }

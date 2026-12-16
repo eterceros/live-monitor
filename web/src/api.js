@@ -256,6 +256,7 @@ export const api = {
   generateDemo: (project, issue) => send(`${T(project, issue)}/demo`),
   qa: (project, issue) => fetch(`${T(project, issue)}/qa`, { headers: authHeaders() }).then((r) => r.json()),
   runQa: (project, issue) => send(`${T(project, issue)}/qa/run`),
+  stopQa: (project, issue) => send(`${T(project, issue)}/qa/stop`),
   setBrowserQa: (project, issue, mode) => send(`${T(project, issue)}/browser-qa`, { mode }),
   // The demo phase, per task: 'auto' | 'on' | 'off'. `auto` follows the
   // project's setting; the card's switch only ever writes 'on' or 'off'.

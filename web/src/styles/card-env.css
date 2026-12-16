@@ -74,8 +74,10 @@
 
 /* serving: solid green, ink and sunk chips on it (--on-app: AA on --app) */
 .tc-app.is-running { background: var(--app); color: var(--on-app); }
-.tc-app.is-running .tc-app-port, .tc-app.is-running .tc-app-stop { background: var(--app-well); color: var(--on-app); }
-.tc-app.is-running .tc-app-port:hover, .tc-app.is-running .tc-app-stop:hover:not(:disabled) { background: var(--app-well-hover); }
+.tc-app.is-running .tc-app-port { background: var(--app-well); color: var(--on-app); }
+.tc-app.is-running .tc-app-port:hover { background: var(--app-well-hover); }
+/* «Parar» stays solid red (btn-stop); on the green it gets an edge of its own. */
+.tc-app.is-running .tc-app-stop { --btn-ring: var(--stop-edge); }
 .tc-app.is-running .tc-app-port.is-pending { background: transparent; box-shadow: inset 0 0 0 1px var(--on-app); }
 .tc-app.is-running .tc-app-detail { color: var(--on-app); }
 .tc-app.is-running :focus-visible { outline-color: var(--on-app); }

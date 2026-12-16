@@ -75,6 +75,41 @@ export function appSummary(tasks = []) {
   };
 }
 
+/*
+ * The failure notices under the KPI strip (AppNotices.jsx): one per failed app
+ * of the project being viewed. «Descartar» is remembered per task as the
+ * failure it hid; it holds while the app stays failed for that same reason.
+ */
+export const noticeKey = (task) => `${task.project}#${task.issue}`;
+const signature = (app) => `${app.kind}\n${app.error ?? ''}`;
+
+/** The notices to show, given what was dismissed: `{ [noticeKey]: signature }`. */
+export function appNotices(tasks = [], activeProject, dismissed = {}) {
+  return appSummary(tasks.filter((task) => task.project === activeProject)).items
+    .filter(({ app }) => isFailed(app.kind))
+    .map(({ task, app }) => ({ key: noticeKey(task), task, kind: app.kind, error: app.error, signature: signature(app) }))
+    .filter((n) => dismissed[n.key] !== n.signature);
+}
+
+/**
+ * The dismissals that still hold. One is forgotten as soon as its app is no
+ * longer failed for that reason (retrying, recovered, stopped, a new error), so
+ * the next failure shows again. A task not in `tasks` (not loaded yet) keeps
+ * its own. Returns `dismissed` itself when nothing is forgotten.
+ */
+export function pruneDismissed(dismissed, tasks = []) {
+  const gone = tasks.filter((task) => {
+    const held = dismissed[noticeKey(task)];
+    if (held === undefined) return false;
+    const app = task.stack ? appState(task) : null;
+    return !app || !isFailed(app.kind) || signature(app) !== held;
+  });
+  if (gone.length === 0) return dismissed;
+  const next = { ...dismissed };
+  for (const task of gone) delete next[noticeKey(task)];
+  return next;
+}
+
 /** The port the KPI cell shows for an app: the first service that answers, or null. */
 export const answeringPort = (app) => app?.services?.find((s) => s.healthy)?.port ?? null;
 

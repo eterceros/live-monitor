@@ -168,7 +168,10 @@
   --app-well-hover: rgba(0, 0, 0, 0.26);
   --app-stripe: rgba(100, 222, 140, 0.13);              /* the stripes of an app starting */
   --app-ink: #64de8c;                                   /* small green text on a green tint (AA) */
-  --danger-solid: #c92f33;                              /* solid destructive confirm */
+  --danger-solid: #c92f33;                              /* solid destructive confirm, «Parar» */
+  --danger-solid-hover: #a9252a;                        /* darker: the white text stays AA */
+  --on-danger: #ffffff;                                 /* on --danger-solid: 5.4:1 */
+  --stop-edge: #4d0c0e;                                 /* ring of «Parar» on the solid green band */
   --amber-soft-fg: #fbcb71;                             /* sub-title of the "waiting for you" count */
   /* who speaks in the chat: you, Claude, the board (label + time colour) */
   --who-you: var(--accent);
@@ -303,6 +306,9 @@
   --app-stripe: rgba(29, 127, 69, 0.13);
   --app-ink: #156236;                  /* --green is 4.0:1 on its tint: darker for small text */
   --danger-solid: #c42f2f;
+  --danger-solid-hover: #a32525;
+  --on-danger: #ffffff;
+  --stop-edge: #ffffff;                /* the red is as dark as --app: a white ring sets it off */
   --amber-soft-fg: #7a4d00;
   --who-you: #005b6d;
   --who-claude: #a8421d;

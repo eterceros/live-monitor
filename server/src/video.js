@@ -67,7 +67,7 @@ async function candidates(machine) {
  * Leaves the raw file alone if ffmpeg is missing or fails — a long video is
  * better than none — and reports why.
  */
-export async function condenseVideo(machine, { input, output, minGapSeconds = 8, onLine }) {
+export async function condenseVideo(machine, { input, output, minGapSeconds = 8, onLine, signal }) {
   const ffmpeg = await ffmpegPath(machine);
   if (!ffmpeg) return { condensed: false, reason: 'no hay un ffmpeg completo en el PATH (el de Playwright no sabe recortar)', cuts: [] };
 
@@ -76,7 +76,7 @@ export async function condenseVideo(machine, { input, output, minGapSeconds = 8,
     '-hide_banner', '-nostats', '-i', input,
     '-vf', "select='gt(scene,0.002)',showinfo",
     '-an', '-f', 'null', '-',
-  ], { timeoutMs: 20 * 60_000 });
+  ], { timeoutMs: 20 * 60_000, signal });
   if (!scan.ok) return { condensed: false, reason: `ffmpeg no pudo analizar el vídeo: ${scan.stderr.trim().split('\n').pop()}`, cuts: [] };
   const cuts = stillStretches(scan.stderr, { minGapSeconds });
 
@@ -90,7 +90,7 @@ export async function condenseVideo(machine, { input, output, minGapSeconds = 8,
     // evidence does not need VP9's extra squeeze.
     '-r', '15', '-an', '-c:v', 'libvpx', '-b:v', '1M', '-deadline', 'realtime', '-cpu-used', '8',
     output,
-  ], { timeoutMs: 30 * 60_000, onLine });
+  ], { timeoutMs: 30 * 60_000, onLine, signal });
   if (!write.ok || !(await machine.fs.exists(output))) {
     return { condensed: false, reason: `ffmpeg no pudo condensar: ${write.stderr.trim().split('\n').pop()}`, cuts };
   }

@@ -18,6 +18,7 @@ import { needsDecision } from './decide.js';
 import TaskTabs from './components/TaskTabs.jsx';
 import Topbar from './components/topbar/Topbar.jsx';
 import KpiStrip from './components/kpi/KpiStrip.jsx';
+import AppNotices from './components/kpi/AppNotices.jsx';
 import QuestionDialog from './components/QuestionDialog.jsx';
 import DialogVoice from './components/DialogVoice.jsx';
 import { readVoiceDefault } from './voicePrefs.js';
@@ -1248,6 +1249,7 @@ export default function App() {
         allTasks={shown} projectTasks={visible} usage={usage} quota={quota} now={quotaNow} onRefreshUsage={refreshUsage}
         onGoToApp={goToApp} onStopApp={stopApp}
       />
+      <AppNotices tasks={shown} activeProject={activeProject} onStop={stopApp} />
 
       {dataHealth.some((d) => !hiddenHealth.has(d.id)) && (
         <div className="data-health" role="alert">

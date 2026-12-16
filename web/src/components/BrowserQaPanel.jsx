@@ -5,11 +5,15 @@ import { serviceUrl } from '../serviceUrl.js';
 import EvidencePreview, { QaVideo, SpeedBar, useQaSpeed } from './EvidencePreview.jsx';
 import { PREVIEW_ID, useHoverPreview } from './useHoverPreview.js';
 import { useStrings } from '../i18n/useStrings.js';
-import { qaNoteKey, qaRunErrorOf, qaClearedForRun, qaShownFromPoll } from './qaNote.js';
+import { qaNoteKey, qaRunErrorOf, qaClearedForRun, qaShownFromPoll, qaStopErrorOf, STOP_ERROR_MS } from './qaNote.js';
 import { fill, plural } from '../i18n/index.js';
 import DialogVoice from './DialogVoice.jsx';
 import ListenButton from './ListenButton.jsx';
 import MaximizeButton from './MaximizeButton.jsx';
+import QaProgress from './QaProgress.jsx';
+import SegmentedBar from './SegmentedBar.jsx';
+import { qaStepStates } from './qaProgress.js';
+import { useDialog } from '../useDialog.jsx';
 import RunHistory from './RunHistory.jsx';
 import { DateStamp } from './Stamp.jsx';
 import { parseTs } from '../time.js';
@@ -25,6 +29,8 @@ import { scenarioBlocks, stepBlocks, verdictBlocks } from './panelSpeech.js';
  */
 const STATUS = { pass: 'check-circle', fail: 'x-circle', unverified: 'alert-triangle' };
 const StatusIcon = ({ status }) => (STATUS[status] ? <Icon name={STATUS[status]} /> : '·');
+// While a pass runs, a step with no result yet says where the pass is.
+const LIVE = { pending: ['circle', 'stepPending'], checking: ['loader', 'stepChecking'], visited: ['eye', 'stepVisited'] };
 
 // Mirror of `scenariosOf` in `server/src/qa.js`. Keep the two identical: the web
 // does not import from `server/src`, and a grouping that differs from the one
@@ -82,15 +88,19 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   useEffect(() => { hiding.current = undefined; load(); }, [task.issue]);
   // While it runs — from the pipeline or from the button — poll for results.
   const busy = Boolean(info?.busy) || running || task.state === 'browser_qa';
+  // Just clicked and the server has not said where the pass is yet: ask often,
+  // so «Stop» and the bar do not wait for the slow poll.
+  const starting = running && !info?.progress;
   useEffect(() => {
     if (!busy) return undefined;
-    const id = setInterval(load, 4000);
+    const id = setInterval(load, starting ? 500 : 4000);
     return () => clearInterval(id);
-  }, [busy, task.issue]);
+  }, [busy, starting, task.issue]);
 
   const run = () => {
     setRunning(true);
     setError(null);
+    setStopError(null);
     // The pass clears the earlier results on the server before it starts the
     // stack; the panel stops showing them now rather than at the next poll. A
     // refused click reloads below and gets them back, since nothing was deleted.
@@ -105,11 +115,48 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
     api.runQa(task.project, task.issue).then(() => { done(); return load(); })
       .catch((e) => {
         done();
-        const known = t.card.qa.errors[e.data?.code];
-        setError(known ? { text: known, detail: e.message } : { text: e.message, detail: null });
+        setError(qaRunErrorOf({ runError: { code: e.data?.code, message: e.message } }, t.card.qa.errors));
         load();
       })
       .finally(() => setRunning(false));
+  };
+  // «Stop»: asked here and not yet finished there. The server's `stopping`
+  // says the same to a second tab or after a reload.
+  const { ask } = useDialog();
+  const [stopSent, setStopSent] = useState(false);
+  const [stopError, setStopError] = useState(null);
+  useEffect(() => { setStopSent(false); setStopError(null); }, [task.project, task.issue]);
+  useEffect(() => { if (!busy) setStopSent(false); }, [busy]);
+  // A refusal often arrives as the pass ends, so it does not follow `busy`: it
+  // stays until the next Stop or Run, another task, or its time is up.
+  useEffect(() => {
+    if (!stopError) return undefined;
+    const id = setTimeout(() => setStopError(null), STOP_ERROR_MS);
+    return () => clearTimeout(id);
+  }, [stopError]);
+  // The task on screen now: a refusal that arrives late is not another task's.
+  const shownTask = useRef(null);
+  shownTask.current = `${task.project}#${task.issue}`;
+  const stopping = busy && (stopSent || Boolean(info?.stopping));
+  const stop = async () => {
+    const { project, issue } = task;
+    // A pipeline run is the task itself, and a click's pass may have a pipeline
+    // waiting on it (`stopsTask`): either way the whole task is left stopped.
+    const pipeline = task.state === 'browser_qa' || Boolean(info?.stopsTask);
+    setStopError(null);
+    const go = await ask({
+      title: fill(pipeline ? t.app.stopTask.title : t.card.qa.stopTitle, { issue }), icon: 'stop',
+      text: pipeline ? t.card.qa.stopPipelineText : t.card.qa.stopText,
+      options: [{ value: true, label: t.app.stopTask.confirm, tone: 'danger', icon: 'stop' }],
+      cancel: t.app.stopTask.keep,
+    });
+    if (!go) return;
+    setStopSent(true);
+    api.stopQa(project, issue).then(load).catch((e) => {
+      setStopSent(false);
+      if (shownTask.current === `${project}#${issue}`) setStopError(qaStopErrorOf(e, t.card.qa.errors, t.card.qa.stopFailed));
+      load();
+    });
   };
   // Forced from the card: the pass runs whatever the triage said about UI.
   const forced = info?.browserQa === 'on';
@@ -248,16 +295,36 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
       from: `${Math.floor(c.from / 60)}:${String(Math.floor(c.from % 60)).padStart(2, '0')}`,
     });
   };
+  // Per step and per section, only while the pass runs: once it ends the
+  // results take over.
+  const liveOf = busy ? qaStepStates(info?.progress) : null;
+  const sectionProgress = (steps) => {
+    const ids = steps.map((s) => s.id);
+    const seen = ids.filter((id) => liveOf(id) === 'visited').length;
+    const said = fill(t.card.qa.sectionVisited, { seen, total: ids.length });
+    return (
+      <span className="qa-section-prog" title={said}>
+        <SegmentedBar segments={ids} stateOf={(id) => ({ visited: 'done', checking: 'now' })[liveOf(id)]}
+          role="progressbar" aria-label={t.card.qa.sectionAria} aria-valuemin={0} aria-valuemax={ids.length}
+          aria-valuenow={seen} aria-valuetext={said} />
+        <span aria-hidden="true">{fill(t.card.qa.progressSteps, { seen, total: ids.length })}</span>
+      </span>
+    );
+  };
   const stepItem = (step) => {
     const r = byStep.get(step.id);
     const mine = evidence.filter((e) => idsOf(e).includes(step.id));
+    const live = !r && liveOf ? liveOf(step.id) : null;
     return (
-      <li key={step.id} className={`qa-step qa-${r?.status ?? 'pending'}`}>
+      <li key={step.id} className={`qa-step qa-${r?.status ?? 'pending'}${live ? ` is-${live}` : ''}`}>
         <div className="qa-step-head">
-          <span className="qa-status"><StatusIcon status={r?.status} /></span>
+          <span className="qa-status">
+            {live ? <Icon name={LIVE[live][0]} className={live === 'checking' ? 'qa-spin' : undefined} /> : <StatusIcon status={r?.status} />}
+          </span>
           <code>{step.id}</code>
           <span className="qa-what">{step.what}</span>
           {step.longWait && <span className="tag">{t.card.qa.longWait}</span>}
+          {live && <span className="qa-live">{t.card.qa[LIVE[live][1]]}</span>}
           <ListenButton voice={voice} id={`${said}step:${step.id}`} blocks={stepBlocks(step, r, speechLabels)}
             label={fill(t.card.qa.listenStep, { id: step.id })} className="sp-listen" />
         </div>
@@ -287,15 +354,27 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
       : results.verdict === 'fail' ? plural(results.counts.failed, t.card.qa.verdictFail)
         : plural(results.counts.unverified, t.card.qa.verdictUnverified);
 
+  const runLabel = busy ? t.card.qa.running : results ? t.card.qa.rerun : t.card.qa.run;
+  const stopLabel = stopping ? t.card.qa.stopping : t.card.decision.stop;
+
   return (
     <section className={`subpanel subpanel-qa${maximized ? ' is-maximized' : ''}`}>
       <header>
         <h3><Icon name="compass"/> Browser QA · #{task.issue}</h3>{/* i18n-ok: Browser QA is a product name */}
         <div className="sp-actions">
-          <button type="button" className="btn btn-primary btn-sm" onClick={run} disabled={busy || !task.hasWorktree}
-            title={live ? t.card.qa.runLive : t.card.qa.runCold}>
-            {busy ? t.card.qa.running : results ? <><Icon name="refresh"/> {t.card.qa.rerun}</> : <><Icon name="play"/> {t.card.qa.run}</>}
+          {/* On a phone the two are icons only (CSS), so the title keeps the issue number. */}
+          <button type="button" className="btn btn-primary btn-sm qa-run" onClick={run} disabled={busy || !task.hasWorktree}
+            aria-label={runLabel} title={live ? t.card.qa.runLive : t.card.qa.runCold}>
+            {busy ? <Icon name="loader" className="qa-spin qa-narrow" /> : <Icon name={results ? 'refresh' : 'play'} />}
+            <span className="qa-btn-text">{runLabel}</span>
           </button>
+          {busy && (info?.stoppable || stopping) && (
+            <button type="button" className="btn btn-stop btn-sm qa-stop" onClick={stop} disabled={stopping}
+              aria-label={stopLabel} title={stopLabel}>
+              <Icon name="stop" />
+              <span className="qa-btn-text">{stopLabel}</span>
+            </button>
+          )}
           <MaximizeButton maximized={maximized} onToggle={onMaximize} />
           <button type="button" className="btn btn-close" onClick={onClose} aria-label={t.common.close} title={t.common.close}><Icon name="x"/></button>
         </div>
@@ -320,7 +399,11 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
             {shownError.detail && <span className="muted"> · {shownError.detail}</span>}
           </p>
         )}
-        {busy && <p className="muted"><span className="spinner" /> {t.card.qa.walking}</p>}
+        {stopError && <p className="sp-error" role="alert">{stopError}</p>}
+        {/* The spinner line only until the server reports where the pass is. */}
+        {busy && (info?.progress
+          ? <QaProgress progress={info.progress} />
+          : <p className="muted"><span className="spinner" /> {t.card.qa.walking}</p>)}
 
         {/* «No UI» is the triage's verdict only when it knew of servers to
             run; forced, «it runs anyway» only while no error says it did not. */}
@@ -350,6 +433,7 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
                   <div className="qa-scenario-head">
                     <span className={`qa-scenario-status qa-${status}`}><StatusIcon status={status} /></span>
                     <span className="qa-scenario-title">{group.title}</span>
+                    {liveOf && sectionProgress(group.steps)}
                     <ListenButton voice={voice} id={`${said}scenario:${group.steps[0].id}`}
                       blocks={scenarioBlocks(group.title, group.steps, byStep, speechLabels)}
                       label={fill(t.card.qa.listenScenario, { title: group.title })} className="sp-listen" />

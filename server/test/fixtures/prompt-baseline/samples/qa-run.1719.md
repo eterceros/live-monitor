@@ -18,7 +18,7 @@ Este QA crea los datos que usa y **no abre registros que ya existían**: arrastr
 
 ### 1. Primero, en vivo
 
-Tienes un navegador real por las herramientas `browser_*` (Playwright MCP). **Recorre el plan con él antes de escribir una línea de código**: abre cada pantalla, haz cada clic, mira qué pasa. Es donde descubres la UI real — qué texto tiene el botón, qué `id` o `aria-label` lleva el campo, qué dice la página cuando el paso sale bien y cuando sale mal. En cada verificación, **una captura** con `browser_take_screenshot` (caen en `<<qaDir>>/explore`).
+Tienes un navegador real por las herramientas `browser_*` (Playwright MCP). **Recorre el plan con él antes de escribir una línea de código**: abre cada pantalla, haz cada clic, mira qué pasa. Es donde descubres la UI real — qué texto tiene el botón, qué `id` o `aria-label` lleva el campo, qué dice la página cuando el paso sale bien y cuando sale mal. En cada verificación, **una captura** con `browser_take_screenshot` (caen en `<<qaDir>>/explore`), con un `filename` que empiece por el `id` del paso (`q2-listado.png`).
 
 Si aquí ya ves que un paso **no se cumple**, no lo arregles ni lo reinterpretes: anótalo, sigue con los demás, y lo reportas como `fail`.
 

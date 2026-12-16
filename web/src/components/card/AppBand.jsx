@@ -92,7 +92,7 @@ export default function AppBand({ task, machine, hideStopped = false, onStartSta
       <Icon name={sending ? 'hourglass' : 'play'} /> {sending ? t.startSending : t.startApp}
     </button>
   ) : app.canStop && (
-    <button type="button" className={`btn btn-xs tc-app-stop${kind === 'running' ? '' : ' btn-danger'}`}
+    <button type="button" className="btn btn-xs btn-stop tc-app-stop"
       onClick={(e) => { e.stopPropagation(); onStopStack(task.issue); }}
       title={t.stopTitle} aria-label={fill(t.stopAria, { issue: task.issue })}>
       <Icon name="stop" /> {kind === 'running' ? t.stopShort : t.stop}
