@@ -238,7 +238,7 @@ export function migrateTask(task) {
   // because nothing checked the result of the turn that produced them, and
   // they sit in the panel as instructions nobody can follow. There is at least
   // one on disk; this is the line that cleans it.
-  if (looksLikeUsageLimit(task.demoSteps)) task.demoSteps = null;
+  if (looksLikeUsageLimit(task.demoSteps)) { task.demoSteps = null; task.demoStepsAt = null; }
 
   // Last, once the state is final (`manual` and `plan_ready` above may move
   // it): a leftover `forced` froze the classification for good (#787).

@@ -30,10 +30,34 @@ export function splitVoice(text) {
   return { spoken, text: rest.replace(/\n{3,}/g, '\n\n').trim() };
 }
 
+// An ordered list's marker: one to three digits, then «.» or «)». Four digits
+// at a line's start are far more often a year on a hard-wrapped line.
+const ORDERED = /^\s{0,3}\d{1,3}[.)]\s+/;
+const BULLET = /^\s*[-*+]\s+/;
+const HEADING = /^\s{0,3}#{1,6}\s/;
+
+/**
+ * Drops the markers of real ordered lists: a marker line that opens a block
+ * (after a blank line, a heading or the start) or carries on a list. A number
+ * that only happens to start a wrapped line («…en\n2024. Fue…») is prose.
+ */
+function dropListMarkers(text) {
+  let prev = '';
+  let inList = false;   // inside a list: its items and their indented continuation lines
+  return text.split('\n').map((line) => {
+    // As in CommonMark, only a list that starts at 1 may interrupt a paragraph.
+    const opens = inList || !prev.trim() || HEADING.test(prev) || /^\s{0,3}1[.)]\s/.test(line);
+    const item = ORDERED.test(line) && opens;
+    if (item || BULLET.test(line)) inList = true;
+    else if (line.trim() && !/^\s/.test(line)) inList = false;
+    prev = line;
+    return item ? line.replace(ORDERED, '') : line;
+  }).join('\n');
+}
+
 /** Markdown out, so the voice does not say «asterisco» or read a URL letter by letter. */
 export function speakable(markdown) {
-  return String(markdown ?? '')
-    .replace(/```[\s\S]*?```/g, ' ')
+  return dropListMarkers(String(markdown ?? '').replace(/```[\s\S]*?```/g, ' '))
     .replace(/`([^`]*)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -53,8 +77,15 @@ export function speakable(markdown) {
  */
 export function sentences(text, max = 200) {
   const out = [];
+  let prev = '';
   for (const piece of String(text ?? '').split(/(?<=[.!?…:;])\s+/)) {
     let rest = piece.trim();
+    // A bare list marker left between two sentences («Abre. 2. Cierra») says
+    // nothing. Only after a finished sentence, and only with its «.» or «)»:
+    // «El puerto es: 5173» and «Fallan: 0.» are numbers worth saying.
+    const marker = /^\d{1,3}[.)]$/.test(rest) && /[.!?…]$/.test(prev);
+    prev = rest || prev;
+    if (marker) continue;
     while (rest.length > max) {
       const cut = rest.lastIndexOf(' ', max);
       const at = cut > 40 ? cut : max;

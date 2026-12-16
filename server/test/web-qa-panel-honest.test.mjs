@@ -56,7 +56,11 @@ test('qaNoteKey: not forced, the triage\'s own verdict', () => {
 });
 
 test('the panel uses qaNoteKey with the error, and shows a refusal translated by its code', () => {
-  assert.match(panel, /const noteKey = qaNoteKey\(qa, \{ forced, triageCouldTell: info\?\.triageCouldTell, error \}\);/);
+  // The click's own error while fresh, else the reason stored on the task by a
+  // pass that had already cleared the earlier results (it survives a reload).
+  assert.match(panel, /const shownError = error \?\? qaRunErrorOf\(qa, t\.card\.qa\.errors\);/);
+  assert.match(panel, /const noteKey = qaNoteKey\(qa, \{ forced, triageCouldTell: info\?\.triageCouldTell, error: shownError \}\);/);
+  assert.match(panel, /\{shownError && !busy && \(/);
   assert.match(panel, /\{noteKey && <p className="muted">\{t\.card\.qa\[noteKey\]\}<\/p>\}/);
   assert.doesNotMatch(panel, /t\.card\.qa\.noUi\b/, 'the verdict is only shown through qaNoteKey');
   assert.match(panel, /const known = t\.card\.qa\.errors\[e\.data\?\.code\];/);

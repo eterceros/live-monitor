@@ -17,3 +17,53 @@ export function qaNoteKey(qa, { forced, triageCouldTell, error }) {
   if (forced) return error ? null : 'forcedNote';
   return 'noUi';
 }
+
+/**
+ * Why the last Browser QA pass ended without results, as the panel shows it,
+ * or `null`. The server keeps it on `task.qa.runError` once a pass from the
+ * card has cleared the earlier results, so it survives a reload; the next pass
+ * clears it. A known `code` reads in the person's language, with the server's
+ * own line as the detail.
+ *
+ * @param {{ runError?: { code?: string|null, message?: string } }|null} qa
+ * @param {Record<string, string>} errors `t.card.qa.errors`.
+ * @returns {{ text: string, detail: string|null }|null}
+ */
+export function qaRunErrorOf(qa, errors) {
+  const failed = qa?.runError;
+  if (!failed) return null;
+  const known = failed.code ? errors?.[failed.code] : null;
+  return known ? { text: known, detail: failed.message || null } : { text: failed.message || '', detail: null };
+}
+
+/**
+ * What the panel keeps of `task.qa` the moment a pass is clicked: what the
+ * server keeps (`manualQaRecord` in `server/src/qa.js`), so the earlier
+ * results do not linger until the next poll.
+ */
+export function qaClearedForRun(qa) {
+  const kept = {};
+  for (const key of ['initial', 'ui', 'triageStack']) if (qa?.[key] !== undefined) kept[key] = qa[key];
+  return kept;
+}
+
+/**
+ * What a poll brings, as the panel shows it while a pass it started is on its
+ * way. The click hides the earlier results at once (`qaClearedForRun`), but
+ * the server only clears them when the pass gets going — on a slow remote
+ * runner, several polls later — and a poll in between would put them back on
+ * screen as if they were this pass's. So while `staleRunId` is set (the
+ * `runId` on screen at the click, `null` if it had none), a `qa` still
+ * carrying that run is shown cleared. A different `runId` is the new pass:
+ * shown as it is. `staleRunId === undefined` means nothing is hidden: the
+ * panel sets it back once the click's request ends, so a refused click gets
+ * the earlier results back, since nothing was deleted.
+ *
+ * @param {{ qa?: object|null }|null} info the answer of `GET …/qa`.
+ * @param {string|null|undefined} staleRunId
+ */
+export function qaShownFromPoll(info, staleRunId) {
+  if (staleRunId === undefined || !info?.qa) return info;
+  if ((info.qa.runId ?? null) !== staleRunId) return info;
+  return { ...info, qa: qaClearedForRun(info.qa) };
+}

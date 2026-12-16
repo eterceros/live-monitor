@@ -249,3 +249,73 @@
   .subpanel { min-width: 0; }
   .subpanel img, .subpanel video, .subpanel pre { max-width: 100%; }
 }
+
+/* ---------- one panel over the whole screen (maximize.js) ---------- */
+
+/* The panel leaves the column's flow and covers the viewport, top bar
+   included: `.side` (z-index 10) is already above the bars (3–4), and its
+   portals — the evidence preview 30, popovers 35, dialogs 40, the file viewer
+   45 — still go over it. Nothing is moved or remounted: it is the same node
+   with a class, so drafts, scrolls and a video's place survive. The panels it
+   covers stay where they were, inert (App.jsx). */
+.side > .subpanel.is-maximized {
+  position: fixed; inset: 0; z-index: 5;
+  width: auto; height: auto; max-height: none;
+  background: var(--col);
+  box-shadow: none;
+}
+/* Long text keeps a width that can be read; the media get the room. */
+.subpanel.is-maximized .subpanel-body {
+  padding-inline: max(14px, calc((100% - 1280px) / 2));
+}
+.subpanel-qa.is-maximized .qa-what,
+.subpanel-qa.is-maximized .qa-expect,
+.subpanel-qa.is-maximized .qa-note,
+.subpanel-qa.is-maximized .qa-summary,
+.subpanel-qa.is-maximized .sp-note,
+.subpanel-qa.is-maximized .sp-error,
+.subpanel-demo.is-maximized .md p,
+.subpanel-demo.is-maximized .md li { max-width: 80ch; }
+.subpanel-qa.is-maximized .qa-shot img { width: 320px; height: 200px; }
+.subpanel-qa.is-maximized .qa-video video,
+.subpanel-qa.is-maximized .qa-loose video { max-height: 72vh; max-height: 72dvh; }
+.subpanel-chat.is-maximized .cp-messages,
+.subpanel-chat.is-maximized .cp-composer {
+  padding-inline: max(18px, calc((100% - 1040px) / 2));
+}
+
+/* The maximize button: the header's ✕ size, quiet until hovered. */
+.sp-max { color: var(--muted); }
+.sp-max:hover, .sp-max.is-on { color: var(--text); }
+/* The strip above the chat carries it; the header's copy is the fallback
+   for a chat drawn with no strip. */
+.task-tabs-bar ~ .cp-head .cp-max { display: none; }
+.task-tabs-bar .task-tabs-max {
+  flex: none; align-self: center; width: 28px; height: 28px; min-height: 0;
+  margin: 0 0 0 6px; padding: 0; border: 0; border-radius: var(--r-sm); background: none;
+}
+.task-tabs-bar .task-tabs-max:hover { background: var(--tint-neutral); }
+
+/* ---------- «listen» in Browser QA and Demo ---------- */
+
+.qa-step-head .sp-listen, .qa-scenario-head .sp-listen { margin-left: auto; }
+.qa-verdict .sp-listen { align-self: center; }
+.qa-ran-at .date-stamp { font-weight: 400; }
+.qa-shot-fig { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.qa-taken { display: block; font-size: var(--fs-xs); }
+.demo-steps-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: var(--fs-sm); }
+.demo-spacer { flex: 1; }
+.demo-section { position: relative; padding-right: 34px; }
+.demo-section + .demo-section { margin-top: 10px; }
+.demo-section > .demo-section-listen { position: absolute; top: 0; right: 0; }
+
+@media (max-width: 780px) {
+  /* 44 px for a thumb, given back as negative margin so the rows keep their height. */
+  .subpanel > header .sp-max,
+  .cp-head .cp-max,
+  .task-tabs-bar .task-tabs-max { width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin: -8px 0; }
+  .task-tabs-bar .task-tabs-max { margin: 0; }
+  .subpanel-qa .sp-listen, .subpanel-demo .sp-listen { width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin: -8px 0; }
+  .demo-section { padding-right: 48px; }
+  .demo-section > .demo-section-listen { margin: -6px 0 0; }
+}

@@ -19,6 +19,7 @@ import DecisionGroup from './card/DecisionGroup.jsx';
 import WorkGroup, { ChatButton, PlanButton } from './card/WorkGroup.jsx';
 import CodeGroup, { ReadyButton, PrLink } from './card/CodeGroup.jsx';
 import EnvGroup, { PlacesList } from './card/EnvGroup.jsx';
+import AppBand from './card/AppBand.jsx';
 import SettingsGroup from './card/SettingsGroup.jsx';
 import DangerGroup from './card/DangerGroup.jsx';
 import StopButton from './card/StopButton.jsx';
@@ -782,6 +783,8 @@ export default function TaskCard({
           )}
         </footer>
       )}
+      {/* Last, shortened or lengthened: whether the task's app is up, its links, start and stop. */}
+      <AppBand task={task} machine={machine} hideStopped={compact && !expanded} onStartStack={onStartStack} onStopStack={onStopStack} />
     </article>
   );
 }

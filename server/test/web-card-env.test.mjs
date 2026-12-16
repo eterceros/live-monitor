@@ -21,11 +21,12 @@ test('worktree creation and moving keep their conditions', () => {
   assert.match(jsx, /canMove &&/);
   pin('card.env.createWorktree', 'Crear worktree');
   assert.match(jsx, /\{t\.card\.env\.createWorktree\}/);
-  assert.match(jsx, /task\.hasWorktree && !stack && task\.hasStack !== false/);
 });
 
-test('service links open safely in a new tab', () => {
-  assert.match(jsx, /target="_blank" rel="noreferrer"/);
+test('the stack box and «Iniciar app» left «Entorno» for the app band', () => {
+  assert.doesNotMatch(jsx, /tce-stack|onStartStack|onStopStack|serviceUrl/);
+  assert.doesNotMatch(css, /\.tce-stack\b|\.tce-link\b/);
+  assert.match(css, /\.tc-app\s*\{/);
 });
 
 test('the places delete button is a labelled, lockable icon button', () => {
@@ -35,16 +36,9 @@ test('the places delete button is a labelled, lockable icon button', () => {
   assert.match(jsx, /btn btn-icon btn-danger/);
 });
 
-test('a stack that is stopping says so and offers no stop button meanwhile', () => {
-  pin('card.env.stackStopping', 'parando los servidores…');
-  assert.match(jsx, /stack\.status === 'stopping' && .*\{t\.card\.env\.stackStopping\}/);
-  assert.match(jsx, /stack\.status !== 'starting' && stack\.status !== 'stopping' &&/);
-});
-
 test('no legacy grid aliases and no reuse of the old .stack class', () => {
   assert.doesNotMatch(jsx, /\b(c1|c2|span-2)\b/);
   assert.doesNotMatch(jsx, /className=\{?[`"]stack\b/);
-  assert.match(css, /\.tce-stack\s*\{/);
   assert.doesNotMatch(css, /!important/);
 });
 

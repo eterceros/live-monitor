@@ -17,7 +17,7 @@ export const WEB_SRC = path.join(ROOT, 'web', 'src');
 export const AREAS = {
   common: [], // the shared glossary: it has no component of its own
   app: ['App.jsx', 'useDialog.jsx', 'useDictation.js', 'upgradeOffer.js', 'components/Dialog.jsx',
-    'components/Markdown.jsx', 'components/MicButton.jsx'],
+    'components/Markdown.jsx', 'components/MicButton.jsx', 'components/MaximizeButton.jsx'],
   shared: ['status.js', 'time.js', 'settingState.js', 'metricsView.js', 'kpiView.js', 'publishQuestion.js',
     'reviewerRules.js', 'modelRules.js', 'loginChip.js', 'pluginChip.js'],
   topbar: ['components/topbar/', 'components/ui/ExpandButton.jsx', 'components/ui/StateButton.jsx',
@@ -28,10 +28,10 @@ export const AREAS = {
     'components/CompletedStrip.jsx', 'components/ProjectChatCard.jsx', 'components/BackgroundStrip.jsx'],
   card: ['components/card/', 'components/ChangeRequestCard.jsx', 'components/ChangeRequestPanel.jsx',
     'components/BrowserQaPanel.jsx', 'components/DemoPanel.jsx', 'components/EvidencePreview.jsx',
-    'components/LogPanel.jsx', 'components/TimelinePanel.jsx'],
+    'components/LogPanel.jsx', 'components/TimelinePanel.jsx', 'components/RunHistory.jsx'],
   chat: ['components/ChatPanel.jsx', 'components/chat/', 'components/TaskTabs.jsx',
     'components/ActivityGroup.jsx', 'components/PlanReview.jsx', 'components/QuestionDialog.jsx',
-    'components/PublishConfirm.jsx'],
+    'components/PublishConfirm.jsx', 'components/ListenButton.jsx'],
   kpi: ['components/kpi/', 'components/QuotaChip.jsx', 'components/QuotaMeter.jsx',
     'components/MetricsDialog.jsx'],
   ops: ['components/UpgradeDialog.jsx', 'components/RestartControl.jsx', 'components/MoveDialog.jsx',

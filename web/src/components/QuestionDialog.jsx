@@ -8,6 +8,7 @@ import { useAttachments } from '../useAttachments.js';
 import { VoiceReplayContext } from '../voiceReplay.js';
 import Icon from './Icon.jsx';
 import PublishConfirm from './PublishConfirm.jsx';
+import ListenButton from './ListenButton.jsx';
 import { isPublishQuestion } from '../publishQuestion.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill } from '../i18n/index.js';
@@ -37,25 +38,6 @@ export default function QuestionDialog(props) {
  */
 /** The ids this dialog reads under, so the chat's own replays never show «stop» here. */
 const SPOKEN = 'question-dialog:';
-
-/**
- * One «listen» button: reads `text` through the chat's voice (VoiceReplayContext)
- * and turns into «stop» while it is the one being read. Outside a provider, or
- * in a browser with no synthesiser, it is not drawn.
- */
-function ListenButton({ voice, id, text, label, className = '', onStart = null }) {
-  const t = useStrings();
-  if (!voice?.supported) return null;
-  const on = voice.speaking && voice.replayId === id;
-  const name = on ? t.chat.question.listenStop : label;
-  return (
-    <button type="button" className={`btn btn-icon btn-sm q-listen${on ? ' is-on' : ''} ${className}`.trim()}
-      aria-pressed={on} aria-label={name} title={name}
-      onClick={(e) => { e.stopPropagation(); if (on) voice.stop(); else { onStart?.(); voice.replay(id, [text]); } }}>
-      <Icon name={on ? 'stop' : 'play'} />
-    </button>
-  );
-}
 
 /** What is read for an option: its label without the «(Recomendado)» mark, then its description. */
 const optionSpeech = (o, recommended) => [bareLabel(o.label) + (isRecommended(o.label) ? ` (${recommended})` : ''), o.description].filter(Boolean).join('. ');

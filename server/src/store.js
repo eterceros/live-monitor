@@ -19,6 +19,7 @@ import {
 } from './splitfmt.js';
 import { readJsonDurable, quarantine as moveAside } from './durable.js';
 import { reportDataProblem, reportRead } from './datahealth.js';
+import { currentRunId, interruptOpenRuns } from './runs.js';
 
 /**
  * Previous versions kept of each tasks file and data file (a hard link, no copy:
@@ -286,6 +287,18 @@ class Store extends EventEmitter {
         delete t.stopRequestedAt;
       }
       t.demoBusy = false;
+      // A Browser QA or demo pass the restart cut: its record says so instead
+      // of «running» forever, and its log ends with a line that says why.
+      // Straight onto the log, as above: no emit mid-boot.
+      for (const r of interruptOpenRuns(t)) {
+        t.log ??= [];
+        t.log.push({ ts: r.endedAt, phase: r.kind, line: `${r.kind === 'qa' ? 'Browser QA' : 'demo steps'} run ${r.id} ended: interrupted (the board restarted)`, run: r.id });
+      }
+      // A Browser QA started from the card that the restart cut: it had
+      // already cleared the earlier results, so its panel says why it is empty.
+      if (t.qaBusy && t.qa && !t.qa.results && !t.qa.runError) {
+        t.qa.runError = { code: 'qa_interrupted', message: 'the board restarted while this Browser QA was running', at: new Date().toISOString() };
+      }
       t.qaBusy = false;
       for (const cr of t.changeRequests ?? []) {
         delete cr.answerDrafting;
@@ -1058,6 +1071,9 @@ class Store extends EventEmitter {
 
   addLog(task, phase, line) {
     const entry = { ts: new Date().toISOString(), phase, line };
+    // The Browser QA or demo pass this line was written in, if any (`runs.js`).
+    const run = currentRunId(task);
+    if (run) entry.run = run;
     task.log ??= [];
     task.log.push(entry);
     if (task.log.length > MAX_LOG_LINES) task.log.splice(0, task.log.length - MAX_LOG_LINES);

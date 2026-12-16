@@ -150,6 +150,104 @@
 }
 .kpi-calm svg { color: var(--green); }
 
+/* «N apps en marcha» (AppsCell.jsx): green tint, the band's solid green in the
+   icon; a click opens the list. Quiet and inert when nothing is up. */
+.kpi-apps {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 380px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-right: 8px;
+  padding: 6px 12px 6px 10px;
+  border: 0;
+  border-radius: var(--r-kpi);
+  background: var(--tint-ok);
+  box-shadow: inset 0 0 0 1px var(--ok-border);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kpi-apps:hover, .kpi-apps.is-open { background: color-mix(in srgb, var(--green) 20%, transparent); }
+.kpi-apps-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-md);
+  background: var(--app);
+  color: var(--on-app);
+}
+.kpi-apps-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.kpi-apps-main { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 500; }
+.kpi-apps-n { font-size: var(--fs-2xl); font-weight: 600; line-height: 1.1; color: var(--green); font-variant-numeric: tabular-nums; }
+/* One line that clips rather than grows: the list has every port. */
+.kpi-apps-sub { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow: hidden; font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap; }
+.kpi-apps-sub > * { flex: none; }
+.kpi-apps-port { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: var(--r-sm); background: var(--tint-neutral); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-2xs); }
+.kpi-apps-failed { display: inline-flex; align-items: center; gap: 3px; color: var(--red); font-weight: 600; }
+.kpi-apps.is-none { flex-direction: row; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--fs-ui); white-space: nowrap; cursor: default; }
+.kpi-apps.is-none .kpi-apps-icon { background: var(--tint-neutral); color: var(--muted); }
+.kpi-apps-short { display: none; }
+/* A narrow strip (a laptop, the side column open): the cell keeps the count, a
+   short word and the failures, and gives the room back to the other figures.
+   Gated by the same viewport width as the phone rules (max-width: 780px), not
+   by the strip's own width, which is the viewport minus its padding: that left
+   781-804px windows with neither. */
+.kpi { container: kpi / inline-size; }
+@media (min-width: 781px) {
+  @container kpi (max-width: 1840px) {
+    .kpi-apps { gap: 8px; padding: 6px 10px 6px 8px; }
+    .kpi-apps-icon { width: 32px; height: 32px; }
+    .kpi-apps-sub, .kpi-apps-long { display: none; }
+    .kpi-apps-short { display: inline-flex; align-items: center; gap: 3px; }
+    .kpi-apps-n { font-size: var(--fs-xl); }
+  }
+}
+@media (min-width: 781px) {
+  @container kpi (max-width: 1500px) {
+    /* The tightest: the radio glyph, the count and the failures; the words stay
+       in the button's name and title, the list says the rest. */
+    /* Never crushed below its own count: an even narrower strip overflows as it did before. */
+    .kpi-apps { gap: 4px; margin-right: 6px; padding: 6px 8px; min-width: max-content; }
+    .kpi-apps-icon { width: auto; height: auto; background: none; color: var(--app-ink); }
+    .kpi-apps-icon > svg { width: 16px; height: 16px; }
+    .kpi-apps-main { gap: 4px; }
+    .kpi-apps-main > .kpi-apps-short:not(.kpi-apps-failed), .kpi-apps-main > svg:last-child { display: none; }
+    /* No app up: the quiet cell steps aside, the board says nothing is running. */
+    .kpi-apps.is-none { display: none; }
+  }
+}
+
+/* the list it opens */
+.kpi-apps-pop { width: min(540px, calc(100vw - 32px)); padding: 6px; }
+.kpi-apps-head { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px 8px; font-size: var(--fs-xs); color: var(--muted); }
+.kpi-apps-head b { color: var(--text); font-size: var(--fs-md); }
+.kpi-apps-list { list-style: none; margin: 0; padding: 0; }
+/* A grid, so every row has the same columns whatever it holds. */
+.kpi-app-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--r-ctl); }
+.kpi-app-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.kpi-app-row + .kpi-app-row { box-shadow: 0 -1px 0 var(--line); }
+.kpi-app-glyph { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-ctl); background: var(--tint-neutral); color: var(--muted); }
+.kpi-app-glyph.is-running { background: var(--app); color: var(--on-app); }
+.kpi-app-glyph.is-starting { color: var(--green); box-shadow: inset 0 0 0 1.5px var(--green); }
+.kpi-app-glyph.is-stopping { --app-stripe: var(--tint-neutral-hover); color: var(--text-2); box-shadow: inset 0 0 0 1.5px var(--line-strong); }
+.kpi-app-glyph.is-error, .kpi-app-glyph.is-stopFailed { background: var(--tint-danger); color: var(--red); box-shadow: inset 0 0 0 1px var(--ring-danger); }
+.kpi-app-glyph.is-lost { background: var(--tint-danger); color: var(--red); outline: 1.5px dashed var(--red); outline-offset: -1.5px; }
+.kpi-app-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.kpi-app-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.kpi-app-title b { margin-right: 2px; font-weight: 600; color: var(--text-2); }
+.kpi-app-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: var(--fs-xs); color: var(--text-2); }
+.kpi-app-word { font-weight: 600; }
+.kpi-app-word.is-running { color: var(--app-ink); }
+.kpi-app-word.is-failed { color: var(--red); }
+.kpi-app-error { flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
+.kpi-app-go, .kpi-app-stop { flex: none; }
+
 /* Tareas activas */
 .kpi-slots { flex-direction: row; align-items: center; gap: 12px; }
 .kpi-limit {
@@ -302,6 +400,14 @@
   .kpi-step { --btn-h: 32px; }
   .kpi-open { flex: none; min-width: 240px; }
   .kpi-calm { flex: none; }
+  .kpi-apps { flex: none; margin-right: 0; min-height: 114px; max-width: 280px; }
+  .kpi-apps-sub { white-space: normal; }
+  /* A finger needs 44px. */
+  /* Phone: glyph | text, and the buttons on a row of their own under the text. */
+  .kpi-app-row { grid-template-columns: 28px minmax(0, 1fr); align-items: start; }
+  .kpi-app-actions { grid-column: 2; justify-content: flex-start; }
+  .kpi-app-go, .kpi-app-stop, .kpi-app-row .tc-app-port { min-height: 44px; }
+  .kpi-app-go, .kpi-app-stop { --btn-h: 44px; min-width: 44px; }
 }
 
 /* One line per machine, each in the colour of its cards (--mc). */

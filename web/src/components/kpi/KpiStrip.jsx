@@ -8,6 +8,7 @@ import UnitBar from '../charts/UnitBar.jsx';
 import Sparkline from '../charts/Sparkline.jsx';
 import QuotaPanel from './QuotaPanel.jsx';
 import MedianPanel from './MedianPanel.jsx';
+import AppsCell from './AppsCell.jsx';
 import { quotaMeter } from '../QuotaMeter.jsx';
 import { dangerRequest } from '../../awaiting.js';
 import { OPEN_META, agentsSummary, openByState, recentDurations } from '../../kpiView.js';
@@ -371,11 +372,14 @@ function MedianCell({ projectTasks }) {
  * @param {object|null} props.quota
  * @param {number} props.now the board's shared quota clock
  * @param {() => void} props.onRefreshUsage
+ * @param {(task: object) => void} [props.onGoToApp] «Ir» of the apps list: scroll to the card and flash it
+ * @param {(task: object) => void} [props.onStopApp] «Parar» of the apps list
  */
 export default function KpiStrip({
   awaiting, activeProject, projectName, onJumpAwaiting, activeCount, maxActive, ceiling, onSetMax,
   machines = [], perMachine = [], onSetMachineMax,
   allTasks, projectTasks, usage, quota, now, onRefreshUsage, onOpenDanger,
+  onGoToApp = () => {}, onStopApp = () => {},
 }) {
   const t = useStrings().kpi;
   const held = awaiting.map((task) => ({ task, cr: dangerRequest(task) })).filter((x) => x.cr);
@@ -386,6 +390,8 @@ export default function KpiStrip({
       {held.length > 0 && <DangerCell held={held} onOpenDanger={onOpenDanger} />}
       <AwaitingCell awaiting={others} activeProject={activeProject} projectName={projectName}
         onJumpAwaiting={onJumpAwaiting} quiet={held.length > 0} />
+      <AppsCell allTasks={allTasks} activeProject={activeProject} projectName={projectName}
+        onGoToApp={onGoToApp} onStopApp={onStopApp} />
       {perMachine.length > 1
         ? <MachineSlots perMachine={perMachine} machines={machines} ceiling={ceiling ?? maxActive} onSetMachineMax={onSetMachineMax} />
         : perMachine.length === 1

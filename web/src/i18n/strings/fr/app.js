@@ -168,6 +168,8 @@ export default {
     closePanel: 'Fermer le panneau',
     expandPanel: 'Agrandir le panneau',
     collapsePanel: 'Réduire le panneau',
+    maximize: 'Agrandir : le panneau occupe tout l’écran',
+    restore: 'Rétablir la disposition (Échap)',
   },
   dataHealth: {
     title: 'Problème avec les fichiers de données du tableau',

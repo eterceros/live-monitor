@@ -1,5 +1,5 @@
 import React from 'react';
-import { hhmm, fullStamp } from '../time.js';
+import { hhmm, fullStamp, dayLabel } from '../time.js';
 
 /**
  * The local time of a message, beside its author. Absolute on purpose: an
@@ -22,5 +22,23 @@ export default function Stamp({ ts, className = 'stamp' }) {
         {label}
       </time>
     </>
+  );
+}
+
+/**
+ * The day and the hour of something that is not in a thread — a Browser QA
+ * run, the demo steps — written the way the chat writes them: the day as its
+ * dividers say it («hoy, 17 sep», «ayer», «lun, 8 sep»), then the hour, and
+ * the whole stamp in the tooltip. Unlike a message, it has no day band above
+ * it, so the date stays on the line. Nothing at all for a missing stamp.
+ */
+export function DateStamp({ ts, className = 'stamp date-stamp' }) {
+  const day = dayLabel(ts);
+  const hour = hhmm(ts);
+  if (!day || !hour) return null;
+  return (
+    <time className={className} dateTime={typeof ts === 'string' ? ts : undefined} title={fullStamp(ts)}>
+      {day} · {hour}
+    </time>
   );
 }

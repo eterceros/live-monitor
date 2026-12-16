@@ -258,7 +258,7 @@ test('el toque que enciende el altavoz y el que envía desbloquean la voz del m�
 
 test('el micrófono de las órdenes se abre cuando la voz ya suena, nunca antes', () => {
   const speech = src('useSpeech.js');
-  assert.match(speech, /utterance\.onstart = \(\) => listenForStop\(\);/, 'al empezar a sonar cada frase');
+  assert.match(speech, /utterance\.onstart = \(\) => \{ if \(current\(\)\) listenForStop\(\); \};/, 'al empezar a sonar cada frase (si sigue siendo de esta tanda)');
   const speakBody = speech.slice(speech.indexOf('const speak = useCallback'), speech.indexOf('}, [next]);'));
   assert.ok(speakBody.length > 0, 'encontré speak()');
   assert.doesNotMatch(speakBody, /listenForStop\(\)/, 'speak() no abre el micrófono antes de que suene nada');

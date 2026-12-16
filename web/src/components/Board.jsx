@@ -5,6 +5,7 @@ import CompletedStrip from './CompletedStrip.jsx';
 import Icon from './Icon.jsx';
 import { BUSY_STATES, COLUMNS, HIDE_WHEN_EMPTY, MODES, meta, orphanStates } from '../status.js';
 import { taskKey } from '../taskKey.js';
+import { runningIn } from '../appBand.js';
 import { PHONE } from '../useSidePanel.js';
 import { read, write } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
@@ -86,6 +87,8 @@ export default function Board({
   tasks, query, parsed, doneTotal, projectChats = [], onOpenProjectChat,
   // Painted here, and kept out of `actions`, which goes on to every TaskCard.
   loading = false, polling = false, onPollNow = null,
+  // «Ir» of the apps list (App.goToApp): the Completadas strip opens on the card's page.
+  locateReq = null,
   ...actions
 }) {
   const t = useStrings();
@@ -226,6 +229,11 @@ export default function Board({
 
   const moreNames = more.lanes.split(',').filter(Boolean)
     .map((key) => columns.find((c) => c.key === key)?.info.label ?? key).join(', ');
+  // Apps serving in the columns out of view: the pill says so, or a running app
+  // would be off screen with nothing pointing at it. Rails hold empty columns only.
+  const hiddenApps = runningIn(more.lanes.split(',').filter(Boolean)
+    .flatMap((key) => columns.find((c) => c.key === key)?.items ?? []));
+  const hiddenAppsText = hiddenApps > 0 ? plural(hiddenApps, t.board.moreApps) : '';
 
   const renderColumn = ({ key, info, items, lead, bare }) => {
     const folded = bare && !phone && !opened.has(key);
@@ -295,10 +303,13 @@ export default function Board({
           {!phone && more.count > 0 && (
             <>
               <div className="bd-fade" aria-hidden="true" />
-              <button type="button" className="bd-more" title={fill(t.board.viewRight, { names: moreNames })}
+              <button type="button" className="bd-more"
+                title={[fill(t.board.viewRight, { names: moreNames }), hiddenAppsText].filter(Boolean).join(' · ')}
+                aria-label={[plural(more.count, t.board.moreColumns), hiddenAppsText].filter(Boolean).join(', ')}
                 onClick={showMore}>
                 <Icon name="chevron-right" />
                 {plural(more.count, t.board.moreColumns)}
+                {hiddenApps > 0 && <span className="bd-more-apps" aria-hidden="true"><Icon name="radio" />{hiddenApps}</span>}
               </button>
             </>
           )}
@@ -306,7 +317,7 @@ export default function Board({
       )}
 
       {(doneTotal > 0 || done.length > 0) && (
-        <CompletedStrip done={done} doneTotal={doneTotal} query={query} parsed={parsed} actions={actions} />
+        <CompletedStrip done={done} doneTotal={doneTotal} query={query} parsed={parsed} actions={actions} locateReq={locateReq} />
       )}
     </div>
   );

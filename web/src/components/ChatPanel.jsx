@@ -16,6 +16,7 @@ import { useComposerHeight } from '../useComposerHeight.js';
 import { useAttachments } from '../useAttachments.js';
 import { withQuote, timeOf, excerptOf } from '../chatQuote.js';
 import Icon from './Icon.jsx';
+import MaximizeButton from './MaximizeButton.jsx';
 import Pill from './ui/Pill.jsx';
 import Chip from './ui/Chip.jsx';
 import LiveDot from './ui/LiveDot.jsx';
@@ -119,6 +120,8 @@ export default function ChatPanel({
   onStopTask = null,         // «Detener» the task's pipeline run (asks first); never for a project chat
   models = { list: [], fallback: 'opus' },
   tabs = null,   // the strip of task tabs, drawn above everything else
+  maximized = false,   // covering the whole screen (App holds which panel is)
+  onMaximize = null,   // its toggle; the strip carries the button, the header only when there is no strip
 }) {
   const t = useStrings();
   // A project chat's holder summary stands in for a task here: no issue, no
@@ -511,6 +514,17 @@ export default function ChatPanel({
     if (stick.current) scrollRef.current?.scrollTo(0, scrollRef.current.scrollHeight);
     onScroll();
   }, [messages, chat?.busy, chat?.blocked?.at]);
+  // A thread that changes size — its panel maximized or restored, another
+  // panel of the column taking or giving back room — stays at its end if it
+  // was there: the size changes without a scroll event, and a stale `stick`
+  // over a view no longer at the end would stop following new messages.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [chat?.id]);
   const toEnd = () => {
     stick.current = true;
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -637,7 +651,7 @@ export default function ChatPanel({
     <ChatPathsContext.Provider value={chatPathsValue}>
     <VoiceReplayContext.Provider value={replayValue}>
     <section
-      className={`subpanel subpanel-chat ${dropping ? 'dropping' : ''}`}
+      className={`subpanel subpanel-chat ${dropping ? 'dropping' : ''}${maximized ? ' is-maximized' : ''}`}
       onDragOver={(e) => { if (!e.currentTarget.contains(e.target)) return; e.preventDefault(); if (canAttach) setDropping(true); }}
       onDragLeave={() => setDropping(false)}
       onDrop={(e) => {
@@ -699,6 +713,8 @@ export default function ChatPanel({
             <Icon name="history" />
             {closed.length > 0 && <span className="cp-badge" aria-hidden="true">{closed.length}</span>}
           </button>
+          {/* Hidden by CSS while the tab strip is drawn above: it has its own. */}
+          <MaximizeButton maximized={maximized} onToggle={onMaximize} className="cp-max" />
           <button type="button" className="btn btn-close" aria-label={t.chat.panel.closePanel} title={t.chat.panel.closePanel} onClick={onClose}><Icon name="x" /></button>
         </div>
         <div className="cp-head-meta">

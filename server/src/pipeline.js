@@ -78,8 +78,10 @@ import { findFreePortBase, releasePorts, ensureStackRunning, stopStack, stackAva
 import {
   QA_PLAN_TAG, QA_RESULTS_TAG, readQaPlan, readQaResults, qaComplaint, qaPlanContract,
   playwrightConfig, qaHelpers, mcpServers as qaMcpServers, listEvidence, describeCut, qaMarks,
-  splitPlan, usableCarry, mergeQaResults, nextCarry, previousAttemptSection, scenariosOf, SUGGESTED_SCENARIOS,
+  splitPlan, carryFor, manualQaRecord, qaRunMark, mergeQaResults, nextCarry, previousAttemptSection, scenariosOf, SUGGESTED_SCENARIOS,
+  evidenceTakenAt, withTakenAt, isEvidenceFile,
 } from './qa.js';
+import { withRun, newRunId } from './runs.js';
 import { opencodeMcpServers } from './opencode.js';
 import { condenseVideo } from './video.js';
 import { continuationBrief } from './fixbrief.js';
@@ -950,6 +952,7 @@ export function beginNewCycle(task, why) {
   task.planRejectedText = null;
   task.fixAttempts = [];
   task.demoSteps = null;
+  task.demoStepsAt = null;
   task.demoAt = null;
   task.checks = null;
   task.error = null;
@@ -3592,6 +3595,9 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
   // 4b. Browser QA: the issue checked in a browser the way a tester would,
   // with the app running. Only for issues with a UI side (triage's call, or
   // yours), and skipped when it already passed on this exact commit.
+  // Before `qaWanted` and the `passedAt`/`ranAtHead` gates: a pass started from
+  // the card on this same folder decides them, so its outcome is read, not raced.
+  await waitForManualQa(task);
   if (qaWanted(task)) {
     if (pausedForMode(task, 'el Browser QA')) return 'paused';
     const headQa = await steps.headCommit(machineOf(task), task.worktreePath);
@@ -5673,6 +5679,36 @@ const ownerDirName = (task) => (task.kind === 'project' ? PROJECT_WORKTREE_DIR :
 
 const qaDirOf = (machine, task) => machine.path.join(machine.worktreeRoot, '.qa', ownerDirName(task));
 
+// The card's Browser QA passes in flight, by task key: each promise settles
+// when its pass ends, however it ends. In memory on purpose: the pass dies with
+// the process, and `qaBusy` is reset when the store loads, so neither can be
+// left holding a task after a restart.
+const manualQaRuns = new Map();
+
+/**
+ * A pipeline about to reach Browser QA while the card's own pass runs on the
+ * same folder waits for that pass to end. `runBrowserQa` already refuses a
+ * click while a pipeline runs; this is the other direction — a start, a retry,
+ * a resume or a change request that began while the click's pass was running.
+ */
+async function waitForManualQa(task) {
+  const pending = manualQaRuns.get(keyOf(task));
+  if (!pending) return;
+  // A run that will not do Browser QA has nothing to read from that pass.
+  if (!qaWanted(task)) return;
+  store.addLog(task, 'qa', 'a Browser QA run started from the card is in progress on this task: waiting for it to end before deciding on this phase');
+  // «Detener» ends the wait: the click's pass may take twenty-five minutes.
+  const signal = runSignal(task);
+  const stopped = () => (signal?.reason instanceof StoppedByUser ? signal.reason : new StoppedByUser());
+  if (signal?.aborted || stopRequested(task)) throw stopped();
+  await new Promise((resolve, reject) => {
+    const onAbort = () => reject(stopped());
+    signal?.addEventListener('abort', onAbort, { once: true });
+    pending.then(() => { signal?.removeEventListener('abort', onAbort); resolve(); });
+  });
+  store.addLog(task, 'qa', 'the Browser QA run from the card ended; the pipeline goes on with what it left');
+}
+
 // Where the `delegate` tool's OpenCode permission preset is written for a
 // chat's session — a sibling of the worktree, per task, never inside it.
 const opencodeConfigDirOf = (machine, task) => machine.path.join(machine.worktreeRoot, '.opencode', ownerDirName(task));
@@ -5926,7 +5962,56 @@ export function forcedQaPlan(plan, initial) {
  * throws why instead of that `null`. Throws in the pipeline when the task's
  * machine could not say whether there are servers (see `qaServersOf`).
  */
-async function runQaOnce(task, issue, { manual = false } = {}) {
+async function runQaOnce(task, issue, { manual = false, state = null, trigger = null } = {}) {
+  // The record of this pass (`task.runs`), opened before any check so a pass
+  // that is skipped or refused is in the history too; its id is the pass's
+  // `runId` (evidence URLs, the session's run mark), and every log line the
+  // pass writes is tagged with it.
+  return withRun(task, { kind: 'qa', trigger: trigger ?? (manual ? 'button' : 'pipeline'), id: newRunId(), machine: runMachineOf(task) },
+    (record) => qaPass(task, issue, { manual, state }, record), {
+      classify: ({ value, error }) => {
+        if (error) return failedRunVerdict(task, error);
+        if (!value) return { outcome: 'skipped' };   // `skip` wrote the code and the line on the record
+        return {
+          outcome: ['pass', 'fail', 'unverified'].includes(value.verdict) ? value.verdict : 'unverified',
+          ...(value.failing?.length ? { message: value.failing.join('; ') } : {}),
+        };
+      },
+      onChange: (t) => store.touch(t),
+      onEnd: logRunEnd,
+    });
+}
+
+/**
+ * The run's last line, tagged with it: says how it ended, and is what tells
+ * an open «Past runs» list that the record closed (a refused or skipped pass
+ * may write nothing else at the end).
+ */
+function logRunEnd(task, record, verdict) {
+  const what = record.kind === 'qa' ? 'Browser QA' : 'demo steps';
+  store.addLog(task, record.kind, `${what} run ${record.id} ended: ${verdict?.outcome ?? 'error'}${verdict?.code ?? record.code ? ` (${verdict?.code ?? record.code})` : ''}`);
+}
+
+/** The machine a run record names: the task's, as the pass will reach it. */
+function runMachineOf(task) {
+  try {
+    return machineOf(task).name;
+  } catch {
+    return task.machine ?? null;
+  }
+}
+
+/** How a Browser QA or demo pass that threw ended, for its record (`runs.js`). */
+function failedRunVerdict(task, e) {
+  if (e?.qaSkip) return { outcome: 'skipped', code: e.code ?? null, message: e.message };
+  if (e instanceof QuotaExhausted) return { outcome: 'quota', code: 'quota', message: e.message };
+  if (e instanceof StoppedByUser || stopRequested(task)) return { outcome: 'stopped', code: 'stopped', message: e?.message ?? null };
+  if (e instanceof PausedForMode) return { outcome: 'stopped', code: 'paused', message: e.message };
+  return { outcome: 'error', code: e?.code ?? null, message: e?.message ?? String(e) };
+}
+
+/** The pass itself; `record` is its open record in `task.runs` (`runQaOnce`). */
+async function qaPass(task, issue, { manual = false, state = null }, record) {
   const cfg = cfgOf(task);
   // The person forced it from the card: a «no UI» from a model is not the last word.
   const forced = task.browserQa === 'on';
@@ -5935,7 +6020,9 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   // click never ends in silence.
   const skip = (line, code, status = 409) => {
     store.addLog(task, 'qa', line);
-    if (manual) throw Object.assign(new Error(line), { status, code });
+    record.code = code;
+    record.message = line;
+    if (manual) throw Object.assign(new Error(line), { status, code, qaSkip: true });
     return null;
   };
   // Browser QA needs an app in front of it: the servers the start would run,
@@ -5967,12 +6054,17 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   const qaDir = qaDirOf(machine, task);
   const onEvent = claudeLogger(task, 'qa');
   const startedAt = Date.now();
+  // One id per pass: it versions the evidence URLs (same file names, new
+  // bytes, a cache that would otherwise serve the old ones) and is the mark the
+  // session puts in the names of the data it creates.
+  const runId = record.id;
 
   // The commit this QA is about to look at, read now rather than at the end: a
   // chat turn or the «Browser QA» button can commit during the twenty-five
   // minutes it takes, and a mark read afterwards would name a commit this run
   // never saw — which would then skip a QA that was never done on it.
   const headAtStart = await headCommit(machine, task.worktreePath);
+  record.head = headAtStart;
 
   // Forced, and on this very commit the refined plan already said «no UI» with
   // nothing to walk: a resume would start the stack and pay that session again
@@ -5980,6 +6072,14 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   if (forced && !manual && headAtStart && task.qa?.forcedNoUiAt === headAtStart) {
     return skip('⚠️ Browser QA was forced, but on this commit the refined plan already said there is no UI and left no steps: skipped without starting the stack again («Run Browser QA» tries again)', 'qa_forced_no_steps');
   }
+
+  // The button shows only what this click produced: whatever an earlier pass
+  // left goes now, before the stack starts — a click refused above deleted
+  // nothing, and a pass that fails from here on leaves the panel empty with
+  // its reason rather than the old results.
+  // From here on the pass does real work: its record is history, not a refusal (`trimRuns`).
+  record.started = true;
+  if (manual) await clearForManualRun(task, machine, qaDir, runId, state);
 
   store.addLog(task, 'qa', 'starting the task stack for Browser QA');
   const stack = await withInfraRetries(task, 'qa', 'the stack', () => qaHooks.ensureStackRunning(keyOf(task)));
@@ -5992,7 +6092,7 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   // earlier attempt of this same phase already proved, if any, so it can
   // carry those steps forward instead of restating them.
   const initial = task.qa?.initial;
-  const carry = usableCarry(task.qa?.carry, { dir: qaDir, machine: machine.name });
+  const carry = carryFor(task.qa?.carry, { manual, dir: qaDir, machine: machine.name });
   const diff = await machine.exec('git', ['diff', '--stat', `origin/${baseOf(task)}...HEAD`], { cwd: task.worktreePath });
   const e2eTail = task.log.filter((l) => l.phase === 'e2e').slice(-40).map((l) => l.line).join('\n');
   const planTune = tunedSession(task, 'qaPlan', { stage: 'qa', cfg });
@@ -6043,22 +6143,15 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
     plan = fallback;
   }
   if (!plan.ui) {
-    task.qa = { ...(task.qa ?? {}), ui: false, plan, carry: null };
+    // A verdict of its own: an earlier pass's reason no longer explains the panel.
+    task.qa = { ...(task.qa ?? {}), ui: false, plan, carry: null, runError: null };
     store.touch(task);
     return skip('the refined plan says there is no UI to test; Browser QA does not apply', 'qa_no_ui');
   }
   // Evidence recorded on another machine before a move is replaced by this
   // run's; nothing would point at it any more. Best effort and not awaited:
   // that machine may well be unreachable now.
-  const previousQa = task.qa;
-  if (previousQa?.dir && previousQa.machine && previousQa.machine !== machine.name) {
-    const { machine: there } = machineViewFor(task, previousQa.machine);
-    if (there) {
-      Promise.resolve()
-        .then(() => there.fs.rm(previousQa.dir, { retries: 3 }))
-        .catch((e) => store.addLog(task, 'qa', `⚠️ could not delete the previous evidence on ${previousQa.machine}: ${e.message}`));
-    }
-  }
+  forgetEvidenceElsewhere(task, task.qa, machine.name);
 
   // Cut the plan into what an earlier attempt already proved and what this
   // one has to run, then clear the directory down to exactly the evidence the
@@ -6067,6 +6160,8 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   // re-record the very steps this attempt is skipping.
   const before = await machine.fs.readdirDeep(qaDir).catch(() => []);
   const { carried, fresh, keep, dropped } = splitPlan(plan, carry, { files: before });
+  // When each carried file was captured: the attempt that recorded it said so.
+  const takenAt = Object.fromEntries(Object.entries(evidenceTakenAt(task.qa?.evidence)).filter(([p]) => keep.includes(p)));
   warnScenarioCap(task, plan.steps);
   for (const d of dropped) store.addLog(task, 'qa', `step ${d.id}: ${d.why}`);
   if (!keep.length) {
@@ -6079,8 +6174,8 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   }
 
   task.qa = {
-    ...(task.qa ?? {}), ui: true, plan, dir: qaDir, machine: machine.name, results: null,
-    evidence: listEvidence(keep, { steps: plan.steps }),
+    ...(task.qa ?? {}), ui: true, plan, dir: qaDir, machine: machine.name, results: null, runId, runError: null,
+    evidence: withTakenAt(listEvidence(keep, { steps: plan.steps }), takenAt),
     videos: Object.fromEntries(Object.entries(task.qa?.videos ?? {}).filter(([p]) => keep.includes(p))),
     carry,
   };
@@ -6120,6 +6215,7 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
       // template needs a directory, not a promise that tests live in it.
       e2eDir: machine.path.join(task.worktreePath, cfg.e2e?.relativeCwd ?? '.'),
       plan: renderScenarios(fresh, (s) => `- **${s.id}** — ${s.what}\n  · debe verse: ${s.expect}${s.longWait ? '\n  · espera larga: usa los helpers y el dato más pequeño' : ''}`),
+      runMark: qaRunMark(runId),
       carriedNote: carried.length
         ? `\n> Otros ${carried.length} paso(s) de este plan (${carriedNames(carried)}) ya quedaron probados en un intento anterior y su evidencia está grabada: **no son cosa tuya**. No los ejecutes, no escribas tests para ellos y no los reportes — el tablero los añade a los resultados por su cuenta.\n`
         : '',
@@ -6149,6 +6245,13 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
   // would destroy evidence a carried step still points at.
   const files = await machine.fs.readdirDeep(qaDir).catch(() => []);
   const spared = new Set(keep);
+  // When each new screenshot and video was captured: its mtime, read before
+  // the condensing below rewrites the videos. Best effort — a runner without
+  // `/fs/realpath` leaves the time out, never the file.
+  for (const rel of files.filter((f) => isEvidenceFile(f) && !spared.has(f))) {
+    const st = await machine.fs.realpath(machine.path.join(qaDir, ...rel.split('/'))).catch(() => null);
+    if (Number.isFinite(st?.mtimeMs)) takenAt[rel] = new Date(st.mtimeMs).toISOString();
+  }
   const videos = { ...(task.qa.videos ?? {}) };
   for (const rel of files.filter((f) => /\.webm$/i.test(f) && !spared.has(f))) {
     const full = machine.path.join(qaDir, rel);
@@ -6161,7 +6264,8 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
     videos[rel] = { condensed: r.condensed, reason: r.reason ?? null, cuts: r.cuts };
     if (r.cuts.length) store.addLog(task, 'qa', `${rel}: ${r.cuts.map(describeCut).join('; ')}`);
   }
-  const evidence = listEvidence(files, { steps: plan.steps });
+  const evidence = withTakenAt(listEvidence(files, { steps: plan.steps }), takenAt);
+  record.counts = merged?.counts ?? null;
 
   task.qa = {
     ...task.qa,
@@ -6197,6 +6301,50 @@ async function runQaOnce(task, issue, { manual = false } = {}) {
 }
 
 /**
+ * Evidence recorded on another machine before a move is replaced by this
+ * pass's; nothing would point at it any more. Best effort and not awaited:
+ * that machine may well be unreachable now.
+ */
+function forgetEvidenceElsewhere(task, previousQa, here) {
+  if (!(previousQa?.dir && previousQa.machine && previousQa.machine !== here)) return;
+  const { machine: there } = machineViewFor(task, previousQa.machine);
+  if (!there) return;
+  Promise.resolve()
+    .then(() => there.fs.rm(previousQa.dir, { retries: 3 }))
+    .catch((e) => store.addLog(task, 'qa', `⚠️ could not delete the previous evidence on ${previousQa.machine}: ${e.message}`));
+}
+
+/**
+ * The start of a pass from the card: the whole QA folder goes, and then
+ * `task.qa` keeps only the triage's plan and verdict (`manualQaRecord`).
+ *
+ * The folder first (with the infrastructure retries): a folder that will not
+ * delete leaves the previous record exactly as it was — its results, its
+ * verdict marks, and the `dir`/`machine` that still find that folder, so
+ * nothing is lost and nothing is orphaned — plus `runError: qa_clean_failed`,
+ * which the panel shows. That record keeps its own `runId`, so its evidence is
+ * never shown as this pass's. The evidence on another machine (after a move)
+ * is only forgotten once this one is clean.
+ */
+async function clearForManualRun(task, machine, qaDir, runId, state) {
+  const previousQa = task.qa;
+  try {
+    await withInfraRetries(task, 'qa', 'deleting the previous Browser QA folder', () => machine.fs.rm(qaDir, { retries: 3 }));
+  } catch (e) {
+    store.addLog(task, 'qa', `⚠️ could not delete the previous Browser QA folder ${qaDir}: ${e.message}`);
+    const message = `could not delete the previous Browser QA folder ${qaDir}: ${e.message}`;
+    task.qa = { ...(previousQa ?? {}), runError: { code: 'qa_clean_failed', message, at: new Date().toISOString() } };
+    store.touch(task);
+    throw Object.assign(new Error(message), { status: 500, code: 'qa_clean_failed' });
+  }
+  forgetEvidenceElsewhere(task, previousQa, machine.name);
+  task.qa = manualQaRecord(previousQa, runId);
+  if (state) state.cleaned = true;
+  store.touch(task);
+  store.addLog(task, 'qa', 'Browser QA from the card: the previous results and evidence are cleared; only this run will be shown');
+}
+
+/**
  * The button: one QA pass on demand, outside the pipeline. Reports and stops;
  * the repair loop is the pipeline's, not a click's.
  */
@@ -6210,16 +6358,35 @@ export async function runBrowserQa(issue) {
   assertNotMoving(task);
   if (task.qaBusy) throw new Error('A Browser QA run is already in progress');
   if (ACTIVE_STATES.includes(task.state) || running.has(keyOf(task))) throw new Error('The task is working; wait for it to finish');
-  if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
-    throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
-  }
+  // Taken before the first await: two clicks in the same tick must not both
+  // get past `qaBusy`. Released in the `finally`, however the pass ends.
   task.qaBusy = true;
-  store.touch(task);
+  const key = keyOf(task);
+  let ended;
+  const mine = new Promise((resolve) => { ended = resolve; });
+  manualQaRuns.set(key, mine);
+  // Whether the pass already cleared the earlier results: from then on a
+  // failure is kept on `task.qa` (it survives a reload; the next pass clears
+  // it), since the panel has nothing else left to show.
+  const state = { cleaned: false };
   try {
+    store.touch(task);
+    if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
+      throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
+    }
     const meta = await qaHooks.issueFor(task);
-    await runQaOnce(task, meta, { manual: true });
+    await runQaOnce(task, meta, { manual: true, state });
+  } catch (e) {
+    if (state.cleaned) {
+      const code = e.code ?? (e instanceof QuotaExhausted ? 'qa_quota' : null);
+      task.qa = { ...(task.qa ?? {}), runError: { code, message: e.message, at: new Date().toISOString() } };
+    }
+    throw e;
   } finally {
     task.qaBusy = false;
+    // Only this pass's entry: never one a later pass put there.
+    if (manualQaRuns.get(key) === mine) manualQaRuns.delete(key);
+    ended();
     store.touch(task);
   }
   return task.qa;
@@ -6698,7 +6865,18 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
  * Manual validation steps for the Demo panel. Resumes the fix session, so the
  * steps describe what was actually changed rather than what the issue asked for.
  */
-export async function generateDemoSteps(task, issue = null) {
+export async function generateDemoSteps(task, issue = null, { trigger = 'pipeline' } = {}) {
+  // One record per generation (`task.runs`), refusals included, and its id on
+  // every log line the generation writes.
+  return withRun(task, { kind: 'demo', trigger, machine: runMachineOf(task) }, (record) => demoStepsPass(task, issue, record), {
+    classify: ({ error }) => (error ? failedRunVerdict(task, error) : { outcome: 'done' }),
+    onChange: (t) => store.touch(t),
+    onEnd: logRunEnd,
+  });
+}
+
+/** The generation itself; `record` is its open record in `task.runs` (`generateDemoSteps`). */
+async function demoStepsPass(task, issue, record) {
   // It resumes the principal's session on the worktree a move is leaving.
   assertNotMoving(task);
   // A click gets a 409 with the hour; the pipeline's own last step gets the
@@ -6709,6 +6887,7 @@ export async function generateDemoSteps(task, issue = null) {
   if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
     throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
   }
+  record.head = await headCommit(machineOf(task), task.worktreePath).catch(() => null);
   // The servers, as the start reads them (the runner's recipe file included).
   // Unknown is not "none": the board may well be able to start them.
   const servers = await qaHooks.stackAvailability(task);
@@ -6716,6 +6895,7 @@ export async function generateDemoSteps(task, issue = null) {
   const declared = servers.stack;
   const startable = servers.state !== 'no';
   task.demoBusy = true;
+  record.started = true;
   store.touch(task);
   try {
     const meta = issue ?? await getIssue(task.issue, task.project);
@@ -6796,6 +6976,8 @@ ${services.map((s) => `- ${s.label}: ${s.localUrl ?? s.url}`).join('\n')}
     // Drop any "voy a escribir los pasos…" preamble before the first heading.
     const start = steps.indexOf('## ');
     task.demoSteps = start > 0 ? steps.slice(start) : steps;
+    // When they were written, for the panel's stamp.
+    task.demoStepsAt = new Date().toISOString();
     store.addLog(task, 'demo', 'manual validation steps generated');
 
     const plan = await workPlanFrom(task, 'demo', result, {
@@ -10356,7 +10538,7 @@ async function runChangeRequestBody(task, cr, phases) {
   }
   store.touch(task);
 
-  await generateDemoSteps(task, issue).catch((e) =>
+  await generateDemoSteps(task, issue, { trigger: 'change_request' }).catch((e) =>
     store.addLog(task, 'demo', `⚠️ could not regenerate the demo steps: ${e.message}`));
 }
 

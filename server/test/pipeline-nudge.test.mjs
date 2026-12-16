@@ -400,6 +400,7 @@ test('demo, end to end: a one-sentence nudge reply leaves the first answer as th
     await pipeline.generateDemoSteps(task, issueOf(task));
   } finally { undo(); }
   assert.equal(task.demoSteps.trim(), steps.trim());
+  assert.ok(Math.abs(Date.parse(task.demoStepsAt) - Date.now()) < 60_000, 'stamped when written (demoStepsAt)');
   assert.match(logOf(task), /manual validation steps generated/);
   assert.equal(logOf(task).split('\n').filter((l) => /using the first answer/.test(l)).length, 1);
 });

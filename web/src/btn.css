@@ -15,6 +15,7 @@
  *             .btn-warn     tonal amber · .btn-warn-outline  amber ring only
  *             .btn-danger   tonal red  · .btn-danger-solid   solid red
  *             .btn-live     tonal cyan · .btn-ghost          transparent
+ *             .btn-app      tonal green ring (start a task's app)
  *
  * Local variables (--btn-h --btn-bg --btn-bg-hover --btn-fg --btn-ring) are
  * what a variant changes; a surface may also set them on its own wrapper.
@@ -118,6 +119,14 @@
   --btn-bg: var(--danger-solid);
   --btn-bg-hover: var(--red);
   --btn-fg: #fff;
+  font-weight: 600;
+}
+/* tonal green: «press to make it green», the start of a task's app */
+:where(.btn-app) {
+  --btn-bg: var(--tint-ok);
+  --btn-bg-hover: color-mix(in srgb, var(--green) 22%, transparent);
+  --btn-fg: var(--app-ink);
+  --btn-ring: var(--ok-border);
   font-weight: 600;
 }
 :where(.btn-live) { --btn-bg: var(--tint-live); --btn-bg-hover: var(--tint-live); --btn-fg: var(--info-fg); }

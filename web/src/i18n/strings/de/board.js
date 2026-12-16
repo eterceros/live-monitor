@@ -9,6 +9,7 @@ export default {
   openColumn: '{label} öffnen',
   viewRight: 'Spalten rechts anzeigen: {names}',
   moreColumns: { one: '{n} weitere Spalte', other: '{n} weitere Spalten' },
+  moreApps: { one: '{n} App läuft in diesen Spalten', other: '{n} Apps laufen in diesen Spalten' },
 
   // ProjectChatCard.jsx
   projectTitle: 'Projekt',

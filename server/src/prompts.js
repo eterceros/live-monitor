@@ -123,7 +123,7 @@ export const ALLOWED = {
   // Sent to a session right before its task leaves the machine: no tools, just memory.
   handoff: [],
   'qa-plan': ['issueNumber', 'issueTitle', 'branch', 'issueBody', 'initialPlan', 'previousAttempt', 'diffStat', 'e2eTail', 'stackSection', 'parallel', 'processRule', 'qaPlan', 'baseBranch'],
-  'qa-run': ['issueNumber', 'issueTitle', 'branch', 'servers', 'qaDir', 'e2eDir', 'plan', 'carriedNote', 'parallel', 'processRule', 'shellRule', 'tmpRule', 'qaResults', 'githubRule'],
+  'qa-run': ['issueNumber', 'issueTitle', 'branch', 'servers', 'qaDir', 'e2eDir', 'plan', 'carriedNote', 'parallel', 'processRule', 'shellRule', 'tmpRule', 'qaResults', 'githubRule', 'runMark'],
   // Plan mode in a chat: the body of the CLI's plan-mode reminder.
   'plan-mode': ['workPlan', 'processRule', 'parallel', 'planBrief'],
   // One task of an approved plan, run by the board in a session of its own.

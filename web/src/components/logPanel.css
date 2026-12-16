@@ -1,0 +1,11 @@
+/* LogPanel.jsx: the day dividers and the «one run only» banner. */
+.subpanel-log .log-day {
+  color: var(--muted); font-weight: 600; margin: 6px 0 2px; padding-top: 4px; border-top: 1px solid var(--line);
+}
+.subpanel-log .log-day:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.subpanel-log .log-run-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 14px;
+  background: var(--tint-neutral); font-size: var(--fs-xs);
+}
+.subpanel-log .log-run-note { margin: 4px 14px; font-size: var(--fs-xs); color: var(--warn-fg); }
+.subpanel-log .sp-log .log-run-note { margin: 0; color: var(--muted); }

@@ -24,9 +24,10 @@ Cómo fueron los tests e2e (la cola de su salida):
 Tu trabajo aquí:
 
 1. **Lee el diff** de los archivos de UI que tocó el fix (`git diff origin/<<baseBranch>>...HEAD -- <ruta>`) para saber qué pantallas y qué textos concretos existen ahora. No adivines nombres de botones que puedes leer en una plantilla.
-2. **Escribe el plan refinado**, agrupado en escenarios: quédate con los pocos recorridos que prueban lo que el issue cambió y marca cada paso con su `scenario` (el contrato de abajo explica el formato y el tope). Los pasos, en lenguaje de usuario, con la URL real de cada pantalla (los servidores están arriba: úsalos con curl para confirmar que la ruta existe y qué datos hay), el dato concreto que se usa, y en `expect` lo que debe verse — el texto exacto, el número, el estado.
+2. **Escribe el plan refinado**, agrupado en escenarios: quédate con los pocos recorridos que prueban lo que el issue cambió y marca cada paso con su `scenario` (el contrato de abajo explica el formato y el tope). Los pasos, en lenguaje de usuario, con la URL real de cada pantalla (los servidores están arriba: úsalos con curl para confirmar que la ruta existe y qué forma tienen sus datos), el dato que el propio paso crea, y en `expect` lo que debe verse — el texto exacto, el número, el estado.
 3. **No vuelvas a pedir lo ya probado.** Un paso que el intento anterior dio por `pass` y que el diff de esta ronda no puede haber roto se copia **literal** —mismo `id`, mismo `what`, mismo `expect`— y se marca `carried: true`: no se ejecutará otra vez, se reutiliza su evidencia. Si este fix pudo romperlo, no lo marques: se comprobará entero. Lo peor que puedes hacer es reescribir con otras palabras un paso que ya pasó: el QA vuelve a grabarlo de cero para demostrar exactamente lo mismo.
 4. **Datos pequeños.** Si un paso espera a un proceso (import, export, indexación), elige el dato más pequeño que demuestre lo mismo y márcalo `longWait: true`. Nadie mira una barra tres horas.
+5. **Datos propios.** El QA crea lo que usa, «con un nombre propio de esta ejecución», y no abre registros que ya existían: arrastran errores de pasadas anteriores. Lo que ves con curl te dice cómo son los datos, no cuáles usar. Si un paso necesita un dato previo, lo crea ese mismo paso. Sin nombres fijos ni marcas concretas en el texto: el paso tiene que salir idéntico en cada reintento, y la marca la pone el QA al ejecutarlo. Tú no creas nada: sólo lo planificas. Excepción: si el issue trata justo de datos que ya existían, el paso lo dice explícitamente.
 
 ## Paralelismo: repártete el trabajo, no vayas en fila
 
@@ -70,7 +71,7 @@ Cada pantalla o endpoint que necesites confirmar es una pregunta independiente: 
 Termina también con **una línea** que empiece por `QA_PLAN:` seguida de un
 JSON válido en esa misma línea, sin bloque de código:
 
-QA_PLAN: {"ui":true,"steps":[{"id":"q1","scenario":"Importar y revisar informes","what":"Abrir /items y buscar 'informe-mensual'","expect":"la fila «Informe mensual» aparece con su recuento"},{"id":"q2","scenario":"Importar y revisar informes","what":"Lanzar la importación de un archivo pequeño","expect":"la barra llega a 100% y el estado pasa a Completed","longWait":true}]}
+QA_PLAN: {"ui":true,"steps":[{"id":"q1","scenario":"Importar y revisar informes","what":"Crear en /items un informe con un nombre propio de esta ejecución y buscarlo","expect":"la fila con ese nombre aparece con su recuento"},{"id":"q2","scenario":"Importar y revisar informes","what":"Lanzar la importación de un archivo pequeño","expect":"la barra llega a 100% y el estado pasa a Completed","longWait":true}]}
 
 Ese plan describe **lo que un QA haría en el navegador para comprobar este issue**:
 
@@ -83,9 +84,17 @@ Ese plan describe **lo que un QA haría en el navegador para comprobar este issu
   selectores CSS aquí: eso se descubre en el navegador.
 - **Compón, no enumeres.** Lo que es condición previa de otro paso —entrar,
   navegar hasta la pantalla, crear el dato— va DENTRO del paso que lo necesita,
-  no como un paso propio. «Abrir /items y buscar "informe-mensual"» es **un**
-  paso, no dos. Un paso es una comprobación con su `expect`, no un clic; y una
+  no como un paso propio. «Crear un informe y buscarlo» es **un** paso, no
+  dos. Un paso es una comprobación con su `expect`, no un clic; y una
   precondición repetida en cinco pasos es cinco vídeos del mismo login.
+- **Datos propios de cada ejecución.** El QA crea lo que usa y **no abre
+  registros que ya existían**: arrastran errores de pasadas anteriores. Si un
+  paso necesita un dato previo, ese mismo paso lo crea «con un nombre propio de
+  esta ejecución». No escribas un nombre fijo ni una marca concreta: el texto
+  del paso tiene que ser idéntico en cada reintento, y la marca la pone el QA
+  al ejecutarlo. Única excepción: el issue trata justo de datos que ya
+  existían; entonces el paso lo dice explícitamente («abrir el registro ya
+  existente …»).
 - **Escenarios: como mucho 3.** Un escenario es un
   recorrido de usuario de principio a fin, y se ejecuta como un solo test que
   graba un solo vídeo. Marca cada paso con `scenario`: el mismo texto exacto

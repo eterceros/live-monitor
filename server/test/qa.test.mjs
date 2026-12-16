@@ -216,7 +216,7 @@ test('triage pide el QA_PLAN, y qa-plan / qa-run renderizan con los contratos au
   assert.match(p, /QA_PLAN:/);
   assert.match(p, /No toques nada/);
   const r = renderPrompt('qa-run', {
-    issueNumber: 1, issueTitle: 't', branch: 'b', servers: '-', qaDir: '/q', e2eDir: '/e', plan: '-', carriedNote: '',
+    issueNumber: 1, issueTitle: 't', branch: 'b', servers: '-', qaDir: '/q', e2eDir: '/e', plan: '-', carriedNote: '', runMark: 'qa-ab12cd',
   });
   assert.match(r, /QA_RESULTS:/);
   assert.match(r, /browser_take_screenshot/);

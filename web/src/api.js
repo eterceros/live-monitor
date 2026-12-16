@@ -239,6 +239,8 @@ export const api = {
   // Model and effort per role, for the board's «Modelos» section.
   tuning: () => get('/api/tuning'),
   timings: (project, issue) => get(`${T(project, issue)}/timings`),
+  // The Browser QA / demo executions of a task, newest first; `kind` is 'qa' or 'demo'.
+  runs: (project, issue, kind = null) => get(`${T(project, issue)}/runs${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   metrics: (project) => get(project ? `/api/projects/${encodeURIComponent(project)}/metrics` : '/api/metrics'),
   setTuning: (patch) => send('/api/tuning', patch),
   // Who can review a project's PRs (the reviewer dialog's search).
@@ -258,7 +260,10 @@ export const api = {
   // The demo phase, per task: 'auto' | 'on' | 'off'. `auto` follows the
   // project's setting; the card's switch only ever writes 'on' or 'off'.
   setDemo: (project, issue, mode) => send(`${T(project, issue)}/demo-mode`, { mode }),
-  qaEvidenceUrl: (project, issue, rel) => withToken(`${T(project, issue)}/qa/evidence/${rel.split('/').map(encodeURIComponent).join('/')}`),
+  // `runId`: the QA pass that recorded the file. Every pass writes the same
+  // file names and the server caches evidence for an hour, so without it a
+  // re-run would show the previous run's bytes. `withToken` appends with `&`.
+  qaEvidenceUrl: (project, issue, rel, runId = null) => withToken(`${T(project, issue)}/qa/evidence/${rel.split('/').map(encodeURIComponent).join('/')}${runId ? `?run=${encodeURIComponent(runId)}` : ''}`),
   // `opts`: { force, reviewer, noReviewer, always }. A project with no reviewer
   // answers `{ needsReviewer: true, suggested, excludeLogin }` and does nothing.
   ready: (project, issue, opts = {}) => send(`${T(project, issue)}/ready`, {
