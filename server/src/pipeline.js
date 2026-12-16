@@ -100,7 +100,8 @@ import {
   warmColdItem, warmForEvent, forgetColdChat, setColdGuard,
 } from './projectchats.js';
 import { withRetries, isTransient, lastLines, BACKOFF_MS } from './retry.js';
-import { StoppedByUser, newRunControl, runWithControl, outsideRunControl } from './stop.js';
+import { StoppedByUser, newRunControl, runWithControl, outsideRunControl, currentRunControl } from './stop.js';
+import { trackProgress, progressOf, progressRunId } from './qaprogress.js';
 import { begin as beginSpan, end as endSpan, span, record as recordSpan, openPhaseOf, metricsHooks } from './metrics.js';
 import { DEFAULT_PROJECT_ID, coerceKey, keyOf, makeKey } from './keys.js';
 import { configFor, projectOf, baseBranchOf, projectDesignOf, rememberReviewer, setReviewer, setNoReviewer, setBaseBranch, LOGIN_RE } from './projects.js';
@@ -176,6 +177,11 @@ const userRuns = new Set();
 // key. Only `startPipeline` runs are here: a conflict resolution or a change
 // request holds `running` too, but is not what the button stops.
 const runStops = new Map();
+// The control of each Browser QA pass started from the card, by task key. Its
+// own map: stopping the click must not read as stopping a pipeline, or back.
+const manualStops = new Map();
+// The pipelines that are waiting for a click's pass to end (`waitForManualQa`).
+const waitingOnManualQa = new Set();
 
 /**
  * The key a caller meant: a canonical key as it is, a bare issue number as the
@@ -227,16 +233,22 @@ export const isStoppable = (issue) => {
 /** Whether the person stopped the run and it is still winding down (an install it waits for, a git lock). */
 export const isStopping = (issue) => Boolean(runStops.get(keyIn(issue))?.stopped);
 
+/**
+ * The control this code runs under: its own (a pipeline run, or a click's
+ * Browser QA pass, by async context), else the task's pipeline run.
+ */
+const controlOf = (task) => currentRunControl(task) ?? runStops.get(keyOf(task));
+
 /** Whether the run in flight for this task was stopped by the person. */
-const stopRequested = (task) => Boolean(runStops.get(keyOf(task))?.stopped);
+const stopRequested = (task) => Boolean(controlOf(task)?.stopped);
 
 /** A checkpoint of the run: past a stop, nothing else of it starts. */
 function throwIfStopped(task) {
   if (stopRequested(task)) throw new StoppedByUser();
 }
 
-/** The abort signal of this task's run, for the commands «Detener» may cut. Undefined outside a pipeline run. */
-const runSignal = (task) => runStops.get(keyOf(task))?.abort.signal;
+/** The abort signal of this task's run, for the commands «Detener» may cut. Undefined outside a run. */
+const runSignal = (task) => controlOf(task)?.abort.signal;
 
 /** The same question, by the name `move.js` asks it. */
 export const isPipelineRunning = (issue) => running.has(keyIn(issue));
@@ -2831,6 +2843,7 @@ function startPipeline(task, resumeFrom = 'assigned') {
   }
   running.add(key);
   const ctl = newRunControl(task);
+  ctl.from = resumeFrom;   // what the run has to do (`wouldRunQa`)
   runStops.set(key, ctl);
   // The time spent in `assigned` waiting for a free slot (see `tick`).
   if (task.slotWaitSince) {
@@ -3617,7 +3630,15 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
       }
       enter('browser_qa');
       store.setState(task, 'browser_qa');
+      // The person stopped Browser QA while this run was behind the card's
+      // pass: it does not pay for a pass of its own.
+      if (runStops.get(keyOf(task))?.stopAtQa) {
+        stopWaitingPipeline(task);
+        throw new StoppedByUser();
+      }
       await steps.browserQaPhase(task, issue);
+      // A «Stop» that let the pass finish (while condensing) ends the run here.
+      throwIfStopped(task);
     }
   } else if (task.qa?.ui === false) {
     store.addLog(task, 'qa', 'no UI component according to the triage; Browser QA does not apply');
@@ -3925,7 +3946,14 @@ export async function withInfraRetries(task, stage, what, fn) {
     },
     // The wait itself, as a span: it is time the run is not working.
     wait: (ms) => span(task, { kind: 'wait', name: 'infra_backoff', attempt: retry, within: openPhaseOf(task), stage, what },
-      () => new Promise((resolve) => setTimeout(resolve, ms))),
+      () => new Promise((resolve) => {
+        // «Detener» ends the wait too.
+        const signal = runSignal(task);
+        const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+        const timer = setTimeout(done, ms);
+        signal?.addEventListener('abort', done, { once: true });
+        if (signal?.aborted) done();
+      })),
   }).then((r) => r.value);
 }
 
@@ -5686,6 +5714,34 @@ const qaDirOf = (machine, task) => machine.path.join(machine.worktreeRoot, '.qa'
 const manualQaRuns = new Map();
 
 /**
+ * Whether the pipeline run `ctl` would run a Browser QA of its own when it gets
+ * there, as far as the record tells without asking git: not when the task does
+ * not want it, the mode pauses the run first, or a pass is on record for the
+ * commit the task is on (the last one tested, else fixed). The gate in
+ * `runPipeline` reads HEAD and is the authority; this is what the panel
+ * (`stopsTask`) and the immediate stop of a waiting run go by.
+ */
+function wouldRunQa(task, ctl) {
+  if (!qaWanted(task) || !mayCarryOn(task)) return false;
+  const head = task.e2ePassedAt ?? task.fixedAt;
+  if (!head) return true;
+  if (task.qa?.passedAt === head) return false;
+  return planOfRun(ctl?.from).qa || task.qa?.ranAtHead !== head;
+}
+
+/** «Detener» on the pipeline run for a stopped Browser QA; a refusal leaves only the run's own checkpoints. */
+function stopWaitingPipeline(task) {
+  const key = keyOf(task);
+  const ctl = runStops.get(key);
+  if (!ctl || ctl.stopped) return;
+  try {
+    stopTask(key);
+  } catch (e) {
+    store.addLog(task, 'qa', `⚠️ the pipeline could not be stopped now: ${e.message}`);
+  }
+}
+
+/**
  * A pipeline about to reach Browser QA while the card's own pass runs on the
  * same folder waits for that pass to end. `runBrowserQa` already refuses a
  * click while a pipeline runs; this is the other direction — a start, a retry,
@@ -5701,11 +5757,24 @@ async function waitForManualQa(task) {
   const signal = runSignal(task);
   const stopped = () => (signal?.reason instanceof StoppedByUser ? signal.reason : new StoppedByUser());
   if (signal?.aborted || stopRequested(task)) throw stopped();
-  await new Promise((resolve, reject) => {
-    const onAbort = () => reject(stopped());
-    signal?.addEventListener('abort', onAbort, { once: true });
-    pending.then(() => { signal?.removeEventListener('abort', onAbort); resolve(); });
-  });
+  const key = keyOf(task);
+  const click = manualStops.get(key);
+  waitingOnManualQa.add(key);
+  try {
+    await new Promise((resolve, reject) => {
+      const onAbort = () => reject(stopped());
+      signal?.addEventListener('abort', onAbort, { once: true });
+      pending.then(() => { signal?.removeEventListener('abort', onAbort); resolve(); });
+    });
+  } finally {
+    waitingOnManualQa.delete(key);
+  }
+  // The click's pass was stopped: the person wants no more Browser QA now, so
+  // this run stops too instead of starting a pass of its own.
+  if (click?.stopped && wouldRunQa(task, runStops.get(key))) {
+    stopWaitingPipeline(task);
+    throw new StoppedByUser();
+  }
   store.addLog(task, 'qa', 'the Browser QA run from the card ended; the pipeline goes on with what it left');
 }
 
@@ -5722,6 +5791,7 @@ async function browserQaPhase(task, issue) {
   const cfg = cfgOf(task);
   for (let attempt = 1; ; attempt += 1) {
     const outcome = await runQaOnce(task, issue);
+    throwIfStopped(task);
     if (!outcome) return;                                // no UI after all, or no usable plan
     if (outcome.verdict !== 'fail') return;
 
@@ -5906,7 +5976,7 @@ function carriedNames(carried) {
 /** Seams for tests: where Browser QA learns whether there are servers, starts them, and reads the issue. */
 export const qaHooks = {
   stackAvailability: (task) => stackAvailability(task),
-  ensureStackRunning: (key) => ensureStackRunning(key),
+  ensureStackRunning: (key, opts) => ensureStackRunning(key, opts),
   issueFor: async (task) => listened(await getIssue(task.issue, task.project), task),
 };
 
@@ -5968,7 +6038,19 @@ async function runQaOnce(task, issue, { manual = false, state = null, trigger = 
   // `runId` (evidence URLs, the session's run mark), and every log line the
   // pass writes is tagged with it.
   return withRun(task, { kind: 'qa', trigger: trigger ?? (manual ? 'button' : 'pipeline'), id: newRunId(), machine: runMachineOf(task) },
-    (record) => qaPass(task, issue, { manual, state }, record), {
+    async (record) => {
+      const progress = { current: null };
+      const ctl = controlOf(task);
+      if (ctl) ctl.condensing = false;   // of this pass: a run may have several
+      try {
+        return await qaPass(task, issue, { manual, state, progress }, record);
+      } catch (e) {
+        if (cutByStop(e, controlOf(task))) markQaStopped(task);
+        throw e;
+      } finally {
+        progress.current?.end();
+      }
+    }, {
       classify: ({ value, error }) => {
         if (error) return failedRunVerdict(task, error);
         if (!value) return { outcome: 'skipped' };   // `skip` wrote the code and the line on the record
@@ -6005,13 +6087,13 @@ function runMachineOf(task) {
 function failedRunVerdict(task, e) {
   if (e?.qaSkip) return { outcome: 'skipped', code: e.code ?? null, message: e.message };
   if (e instanceof QuotaExhausted) return { outcome: 'quota', code: 'quota', message: e.message };
-  if (e instanceof StoppedByUser || stopRequested(task)) return { outcome: 'stopped', code: 'stopped', message: e?.message ?? null };
+  if (cutByStop(e, controlOf(task))) return { outcome: 'stopped', code: 'stopped', message: e?.message ?? null };
   if (e instanceof PausedForMode) return { outcome: 'stopped', code: 'paused', message: e.message };
   return { outcome: 'error', code: e?.code ?? null, message: e?.message ?? String(e) };
 }
 
 /** The pass itself; `record` is its open record in `task.runs` (`runQaOnce`). */
-async function qaPass(task, issue, { manual = false, state = null }, record) {
+async function qaPass(task, issue, { manual = false, state = null, progress }, record) {
   const cfg = cfgOf(task);
   // The person forced it from the card: a «no UI» from a model is not the last word.
   const forced = task.browserQa === 'on';
@@ -6077,12 +6159,20 @@ async function qaPass(task, issue, { manual = false, state = null }, record) {
   // left goes now, before the stack starts — a click refused above deleted
   // nothing, and a pass that fails from here on leaves the panel empty with
   // its reason rather than the old results.
+  // A pass already stopped deletes nothing.
+  throwIfStopped(task);
   // From here on the pass does real work: its record is history, not a refusal (`trimRuns`).
   record.started = true;
+  progress.current = trackProgress(task, { runId, stepsTotal: task.qa?.initial?.steps?.length ?? 0, onChange: () => store.touch(task) });
   if (manual) await clearForManualRun(task, machine, qaDir, runId, state);
 
   store.addLog(task, 'qa', 'starting the task stack for Browser QA');
-  const stack = await withInfraRetries(task, 'qa', 'the stack', () => qaHooks.ensureStackRunning(keyOf(task)));
+  const stack = await withInfraRetries(task, 'qa', 'the stack', () => {
+    throwIfStopped(task);
+    return qaHooks.ensureStackRunning(keyOf(task), { signal: runSignal(task) });
+  });
+  throwIfStopped(task);
+  progress.current.to('plan');
   const services = Object.values(stack.services ?? {});
   const hfs = services.find((s) => /hfs/i.test(s.label)) ?? services[0];
   if (!hfs) throw new Error('the stack has no service to test');
@@ -6098,6 +6188,7 @@ async function qaPass(task, issue, { manual = false, state = null }, record) {
   const planTune = tunedSession(task, 'qaPlan', { stage: 'qa', cfg });
   const planModel = planTune.model;
   store.addLog(task, 'qa', `refining the Browser QA plan with ${planModel}`);
+  throwIfStopped(task);
   const planRun = await nudgedSession(task, 'qa-plan', {
     machine, cwd: task.worktreePath, ...planTune, maxTurns: 25, onEvent,
     hooks: ghGateHooks(task, 'qa'),
@@ -6148,6 +6239,8 @@ async function qaPass(task, issue, { manual = false, state = null }, record) {
     store.touch(task);
     return skip('the refined plan says there is no UI to test; Browser QA does not apply', 'qa_no_ui');
   }
+  // Nothing of the earlier evidence goes for a pass that will not run.
+  throwIfStopped(task);
   // Evidence recorded on another machine before a move is replaced by this
   // run's; nothing would point at it any more. Best effort and not awaited:
   // that machine may well be unreachable now.
@@ -6199,8 +6292,12 @@ async function qaPass(task, issue, { manual = false, state = null }, record) {
   const mcp = qaMcpServers({ version: cfg.qa?.mcpVersion ?? '0.0.80', outputDir: machine.path.join(qaDir, 'explore') });
   const runPlan = { ui: true, steps: fresh };
   store.addLog(task, 'qa', `Browser QA with ${qaModel}: ${scenariosOf(fresh).length} scenario(s), ${fresh.length} step(s)${carried.length ? `, ${carried.length} reused` : ''}, live browser and then the spec`);
+  progress.current.plan({ total: plan.steps.length, carriedIds: carried.map((c) => c.step.id), freshIds: fresh.map((s) => s.id) });
+  progress.current.to('explore');
+  throwIfStopped(task);
   const run = await runClaude({
-    machine, cwd: task.worktreePath, ...qaTune, maxTurns: maxTurnsFor('qa', cfg), mcpServers: mcp, onEvent,
+    machine, cwd: task.worktreePath, ...qaTune, maxTurns: maxTurnsFor('qa', cfg), mcpServers: mcp,
+    onEvent: (ev) => { onEvent?.(ev); progress.current.see(ev); },
     canUseTool: taskCanUseTool(task, 'qa'),
     hooks: ghGateHooks(task, 'qa'),
     prompt: renderPrompt('qa-run', {
@@ -6253,13 +6350,25 @@ async function qaPass(task, issue, { manual = false, state = null }, record) {
     if (Number.isFinite(st?.mtimeMs)) takenAt[rel] = new Date(st.mtimeMs).toISOString();
   }
   const videos = { ...(task.qa.videos ?? {}) };
+  progress.current.to('condense');
+  // The session is over: from here «Stop» cuts nothing, it only skips condensing.
+  const control = controlOf(task);
+  if (control) control.condensing = true;
   for (const rel of files.filter((f) => /\.webm$/i.test(f) && !spared.has(f))) {
+    // The session is paid for by now: «Stop» only skips the condensing left.
+    if (stopRequested(task)) {
+      videos[rel] = { condensed: false, reason: 'stopped by the user', cuts: [] };
+      continue;
+    }
     const full = machine.path.join(qaDir, rel);
     const tmp = `${full}.condensed.webm`;
-    const r = await condenseVideo(machine, { input: full, output: tmp });
+    const r = await condenseVideo(machine, { input: full, output: tmp, signal: runSignal(task) });
     if (r.condensed) {
       await machine.fs.copy(tmp, full);
       await machine.fs.rm(tmp);
+    } else {
+      // A cut or failed ffmpeg may leave half a file behind.
+      await machine.fs.rm(tmp).catch(() => {});
     }
     videos[rel] = { condensed: r.condensed, reason: r.reason ?? null, cuts: r.cuts };
     if (r.cuts.length) store.addLog(task, 'qa', `${rel}: ${r.cuts.map(describeCut).join('; ')}`);
@@ -6365,18 +6474,30 @@ export async function runBrowserQa(issue) {
   let ended;
   const mine = new Promise((resolve) => { ended = resolve; });
   manualQaRuns.set(key, mine);
+  // The run control of this pass, for «Stop» (`stopQa`): every session it
+  // opens registers there (stop.js).
+  const ctl = newRunControl(task);
+  manualStops.set(key, ctl);
   // Whether the pass already cleared the earlier results: from then on a
   // failure is kept on `task.qa` (it survives a reload; the next pass clears
   // it), since the panel has nothing else left to show.
   const state = { cleaned: false };
   try {
     store.touch(task);
-    if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
-      throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
-    }
-    const meta = await qaHooks.issueFor(task);
-    await runQaOnce(task, meta, { manual: true, state });
+    await runWithControl(ctl, async () => {
+      if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
+        throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
+      }
+      const meta = await qaHooks.issueFor(task);
+      throwIfStopped(task);
+      await runQaOnce(task, meta, { manual: true, state });
+    });
   } catch (e) {
+    // Whatever the cut made the pass throw is the stop.
+    if (cutByStop(e, ctl)) {
+      markQaStopped(task);
+      throw Object.assign(new StoppedByUser(QA_STOPPED), { status: 409, code: 'qa_stopped' });
+    }
     if (state.cleaned) {
       const code = e.code ?? (e instanceof QuotaExhausted ? 'qa_quota' : null);
       task.qa = { ...(task.qa ?? {}), runError: { code, message: e.message, at: new Date().toISOString() } };
@@ -6384,12 +6505,70 @@ export async function runBrowserQa(issue) {
     throw e;
   } finally {
     task.qaBusy = false;
+    ctl.active = false;
+    if (manualStops.get(key) === ctl) manualStops.delete(key);
     // Only this pass's entry: never one a later pass put there.
     if (manualQaRuns.get(key) === mine) manualQaRuns.delete(key);
     ended();
     store.touch(task);
   }
   return task.qa;
+}
+
+const QA_STOPPED = 'Browser QA stopped by you';
+
+/**
+ * Whether `e` is what a «Stop» made a pass throw. Once the session is over and
+ * only condensing is left, a stop cuts nothing: an error then is its own.
+ */
+const cutByStop = (e, ctl) => e instanceof StoppedByUser || Boolean(ctl?.stopped && !ctl.condensing);
+
+/** Why the panel has no results: the person stopped the pass. */
+function markQaStopped(task) {
+  task.qa = { ...(task.qa ?? {}), runError: { code: 'qa_stopped', message: QA_STOPPED, at: new Date().toISOString() } };
+  store.touch(task);
+}
+
+/**
+ * The panel's «Stop»: ends the Browser QA pass in flight so it spends no more.
+ * A click's pass is cut, together with a pipeline waiting on it (which would
+ * otherwise start a pass of its own); a pipeline in Browser QA is stopped as
+ * «Detener» stops it. 409 `qa_not_running` when there is neither.
+ */
+export function stopQa(issue) {
+  const task = store.get(issue);
+  if (!task) throw Object.assign(new Error(`Unknown task #${issue}`), { status: 404 });
+  const key = keyOf(task);
+  const click = manualStops.get(key);
+  if (click) {
+    if (!click.stopped) {
+      // The click's pass first: whatever happens with the pipeline, it spends no more.
+      click.stopped = true;
+      click.cut = true;
+      store.addLog(task, 'qa', '⏹ stop requested by you: the Browser QA run started from the card is cut');
+      click.abort.abort(new StoppedByUser());
+      for (const cut of [...click.sessions]) {
+        try { cut(); } catch { /* a session already gone */ }
+      }
+      if (task.pending?.kind === 'question' && task.pending.phase === 'qa') expireTaskPending(task, 'you stopped Browser QA');
+      // A pipeline waiting on this pass stops now; one still on its way to
+      // Browser QA stops when it gets there. Cutting the pass is synchronous and
+      // its end is not, so a waiting one is stopped before it could go on.
+      // Marked even when it is predicted to skip Browser QA: the mark is read
+      // only where a pass is really about to run (the commit may have changed).
+      const behind = runStops.get(key);
+      if (behind) {
+        behind.stopAtQa = true;
+        if (waitingOnManualQa.has(key) && wouldRunQa(task, behind)) stopWaitingPipeline(task);
+      }
+      store.touch(task);
+    }
+  } else if (task.state === 'browser_qa' && runStops.has(key)) {
+    stopTask(key);
+  } else {
+    throw Object.assign(conflict('No Browser QA run to stop'), { code: 'qa_not_running' });
+  }
+  return qaInfo(task);
 }
 
 /** The card's switch: follow triage, force it on, or skip it. */
@@ -6427,12 +6606,26 @@ export function setDemo(issue, mode) {
 
 /** What the panel shows. */
 export function qaInfo(task) {
+  const key = coerceKey(task.issue, task.project);
+  const click = manualStops.get(key);
+  const run = task.state === 'browser_qa' ? runStops.get(key) : null;
+  const behind = click ? runStops.get(key) : null;
+  // A pipeline rerun keeps the earlier pass's record until its own plan is in
+  // (the carry is read from it): its verdict is not this pass's.
+  const passId = progressRunId(task);
+  const earlier = Boolean(passId && task.qa && task.qa.runId !== passId);
   return {
+    progress: progressOf(task),
+    stoppable: Boolean(click || run),
+    stopping: Boolean(click?.stopped || run?.stopped),
+    // «Stop» also ends the task's pipeline run: it is in Browser QA, or it is
+    // behind the card's pass and would run its own next.
+    stopsTask: Boolean(run || (behind && (behind.stopped || wouldRunQa(task, behind)))),
     browserQa: task.browserQa ?? 'auto',
     wanted: qaWanted(task),
     globalOn: settings.browserQaFor(task.project),
     busy: Boolean(task.qaBusy) || task.state === 'browser_qa',
-    qa: task.qa,
+    qa: earlier ? { ...task.qa, results: null, runError: null } : task.qa,
     triageCouldTell: triageCouldTell(task),
   };
 }

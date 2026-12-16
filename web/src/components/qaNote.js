@@ -18,12 +18,15 @@ export function qaNoteKey(qa, { forced, triageCouldTell, error }) {
   return 'noUi';
 }
 
+/** Codes whose translated text leaves the server's English line nothing to add. */
+const SAYS_IT_ALL = new Set(['qa_stopped']);
+
 /**
  * Why the last Browser QA pass ended without results, as the panel shows it,
  * or `null`. The server keeps it on `task.qa.runError` once a pass from the
  * card has cleared the earlier results, so it survives a reload; the next pass
  * clears it. A known `code` reads in the person's language, with the server's
- * own line as the detail.
+ * own line as the detail, unless that line only repeats it (`SAYS_IT_ALL`).
  *
  * @param {{ runError?: { code?: string|null, message?: string } }|null} qa
  * @param {Record<string, string>} errors `t.card.qa.errors`.
@@ -33,8 +36,24 @@ export function qaRunErrorOf(qa, errors) {
   const failed = qa?.runError;
   if (!failed) return null;
   const known = failed.code ? errors?.[failed.code] : null;
-  return known ? { text: known, detail: failed.message || null } : { text: failed.message || '', detail: null };
+  const detail = SAYS_IT_ALL.has(failed.code) ? null : failed.message || null;
+  return known ? { text: known, detail } : { text: failed.message || '', detail: null };
 }
+
+/**
+ * What the panel says when «Stop» is refused. Never the server's own line: a
+ * refusal with no translated code gets the general text.
+ *
+ * @param {{ data?: { code?: string } }} refusal what `api.stopQa` threw.
+ * @param {Record<string, string>} errors `t.card.qa.errors`.
+ * @param {string} fallback `t.card.qa.stopFailed`.
+ */
+export function qaStopErrorOf(refusal, errors, fallback) {
+  return errors?.[refusal?.data?.code] ?? fallback;
+}
+
+/** How long a refused «Stop» stays on screen. */
+export const STOP_ERROR_MS = 15_000;
 
 /**
  * What the panel keeps of `task.qa` the moment a pass is clicked: what the

@@ -300,6 +300,7 @@ class Store extends EventEmitter {
         t.qa.runError = { code: 'qa_interrupted', message: 'the board restarted while this Browser QA was running', at: new Date().toISOString() };
       }
       t.qaBusy = false;
+      delete t.qaProgress;
       for (const cr of t.changeRequests ?? []) {
         delete cr.answerDrafting;
         // Their sessions died with the process: proposed again at the next look, drafted again on a click.

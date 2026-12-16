@@ -20,6 +20,7 @@ import { createSealNet, REPORT_SETTLE_MS } from './sealnet.js';
 import { boardPluginPath } from './boardplugin.js';
 import { ghEnvAt } from './gh-account.js';
 import { currentRunControl, registerSession, StoppedByUser } from './stop.js';
+import { captureTree, endCaptured } from './holders.js';
 
 // The cost a session had reached at its last result, by session id. The SDK's
 // `total_cost_usd` is cumulative and continues from the transcript on resume,
@@ -143,6 +144,12 @@ export const claudeHooks = {
   // Ends the process tree of a pid the SDK reported for its local CLI. A remote
   // machine reports none, so this never runs there.
   killTree: (pid, machine) => machine?.daemon?.kill?.(pid),
+  // A session the person stops: what hangs below its local CLI (the MCP
+  // server, its browser, a test run) is looked at before the CLI goes and
+  // ended after it, as the runner does for its own sessions.
+  captureTree: (pid) => captureTree(pid),
+  endCaptured: (tree) => endCaptured(tree),
+  treeLookMs: 5_000,
   reportSettleMs: REPORT_SETTLE_MS,
   // Called with the machine name when a session of that machine reports that
   // its Claude login is dead. Wired by the board; unset in tests.
@@ -927,10 +934,15 @@ export async function runClaude({
   let endTimer = null;
   let abandon = () => {};
   const abandoned = new Promise((resolve) => { abandon = resolve; });
-  const endSession = () => {
+  const endSession = (beforeClosing = null) => {
     // Not awaited: with the input already released the control request may
     // never be answered.
     try { session?.interrupt?.()?.catch?.(() => {}); } catch { /* unsupported or already gone */ }
+    // With `beforeClosing`, the input (and so the CLI) stays until it settles.
+    if (beforeClosing) beforeClosing.then(() => { if (!loopDone) closeSession(); });
+    else closeSession();
+  };
+  const closeSession = () => {
     turn.release();
     endTimer = setTimeout(async () => {
       if (loopDone) return;
@@ -948,6 +960,7 @@ export async function runClaude({
   // CLI's tree by pid, then close — and the frames that follow are not read:
   // the CLI's reaction to the interrupt is not an answer.
   let userStopped = false;
+  let userTree = null;   // the look at the CLI's tree, when the person stopped
   const cutByUser = () => {
     if (userStopped || loopDone) return;
     userStopped = true;
@@ -955,7 +968,14 @@ export async function runClaude({
     stopSettle();
     stopGrace();
     onEvent?.({ kind: 'warn', warning: 'stopped by the user: the session is interrupted' });
-    endSession();
+    if (cliPid == null) { endSession(); return; }
+    let timer = null;
+    userTree = Promise.race([
+      Promise.resolve().then(() => claudeHooks.captureTree(cliPid)),
+      new Promise((resolve) => { timer = setTimeout(resolve, claudeHooks.treeLookMs, []); timer.unref?.(); }),
+    ]).catch(() => []).finally(() => clearTimeout(timer));
+    // Interrupted at once, so it spends no more; closed once its tree is seen.
+    endSession(userTree);
   };
   let unregisterStop = () => {};
   const stoppedEnd = () => {
@@ -1100,6 +1120,10 @@ export async function runClaude({
     if (endTimer) clearTimeout(endTimer);
     turn.release();
     unregisterStop();
+    if (userTree) {
+      await userTree.then((tree) => tree?.length && claudeHooks.endCaptured(tree))
+        .catch((e) => onEvent?.({ kind: 'warn', warning: `ending the stopped session's processes: ${e.message}` }));
+    }
   }
 
   if (userStopped) throw stoppedEnd();

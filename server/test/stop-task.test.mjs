@@ -60,6 +60,8 @@ const keyOf = (task) => `hfs#${task.issue}`;
 function hungSdk({ endsOn = 'interrupt', pid = 4242 } = {}) {
   const sdk = { queries: 0, order: [], kills: [] };
   claudeHooks.killTree = async (p) => { sdk.kills.push(p); sdk.order.push('kill'); };
+  // Never the real process table for a made-up pid.
+  claudeHooks.captureTree = async () => [];
   claudeHooks.query = ({ prompt, options }) => {
     sdk.queries += 1;
     (async () => { for await (const _ of prompt) { /* the prompt is consumed */ } })();

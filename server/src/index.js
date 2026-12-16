@@ -16,7 +16,7 @@ import {
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, draftAnswer, publishAnswer, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
-  runBrowserQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr,
+  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr,
   setDemo, demoWanted,
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
@@ -292,6 +292,8 @@ const publicTask = (t, known = machines()) => {
     timings: undefined,
     timingsDropped: undefined,
     nudged: undefined,
+    // Served by `GET …/qa`, with the time left as of the question.
+    qaProgress: undefined,
     timing: timingSummary(t),
     eta: timeLeftOf(t),
     logLength: t.log.length,
@@ -1271,6 +1273,13 @@ app.post('/api/projects/:project/tasks/:issue/qa/run', withTask(async (task, _re
   } catch (e) {
     // With its `code` (`qa_no_stack`, `qa_stack_unknown`, …): the panel says it
     // in the person's language, and the message stays as the detail.
+    res.status(e.status ?? 400).json(errorBody(e));
+  }
+}));
+app.post('/api/projects/:project/tasks/:issue/qa/stop', withTask((task, _req, res) => {
+  try {
+    res.json(stopQa(keyOf(task)));
+  } catch (e) {
     res.status(e.status ?? 400).json(errorBody(e));
   }
 }));

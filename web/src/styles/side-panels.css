@@ -147,6 +147,15 @@
 .qa-scenario-status.qa-pass { color: var(--green); }
 .qa-scenario-status.qa-fail { color: var(--red); }
 .qa-scenario-status.qa-unverified { color: var(--amber); }
+/* While a pass runs: where it is, per section and per step. */
+.qa-section-prog { display: inline-flex; align-items: center; gap: 6px; flex: none; font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.qa-section-prog .tc-prog-bar { width: 64px; height: 5px; gap: 2px; }
+.qa-live { font-size: var(--fs-xs); color: var(--muted); }
+.qa-step.is-checking .qa-live, .qa-step.is-checking .qa-status { color: var(--text); font-weight: 600; }
+.qa-step.is-checking { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px var(--card-border); }
+.qa-spin { animation: qa-spin 1.2s linear infinite; }
+@keyframes qa-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .qa-spin { animation: none; } }
 .qa-scenario > .qa-steps { padding-left: 12px; }
 .qa-step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .qa-step.qa-pass .qa-status { color: var(--green); }
@@ -300,6 +309,8 @@
 
 .qa-step-head .sp-listen, .qa-scenario-head .sp-listen { margin-left: auto; }
 .qa-verdict .sp-listen { align-self: center; }
+.qa-prog { margin: 0 0 10px; }
+.qa-narrow { display: none; }
 .qa-ran-at .date-stamp { font-weight: 400; }
 .qa-shot-fig { margin: 0; display: flex; flex-direction: column; gap: 2px; }
 .qa-taken { display: block; font-size: var(--fs-xs); }
@@ -315,7 +326,13 @@
   .cp-head .cp-max,
   .task-tabs-bar .task-tabs-max { width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin: -8px 0; }
   .task-tabs-bar .task-tabs-max { margin: 0; }
+  .subpanel > header .qa-run,
+  .subpanel > header .qa-stop { width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin: -8px 0; padding: 0; justify-content: center; }
+  .subpanel > header .qa-btn-text { display: none; }
+  .subpanel > header .qa-narrow { display: inline-block; }
   .subpanel-qa .sp-listen, .subpanel-demo .sp-listen { width: 44px; min-width: 44px; height: 44px; min-height: 44px; margin: -8px 0; }
+  /* A narrow panel: the section's bar goes under its title rather than squeeze it. */
+  .qa-scenario-head { flex-wrap: wrap; }
   .demo-section { padding-right: 48px; }
   .demo-section > .demo-section-listen { margin: -6px 0 0; }
 }

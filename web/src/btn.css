@@ -14,6 +14,7 @@
  *             .btn-amber    solid amber (the decision that is yours)
  *             .btn-warn     tonal amber · .btn-warn-outline  amber ring only
  *             .btn-danger   tonal red  · .btn-danger-solid   solid red
+ *             .btn-stop     solid red with AA hover (stop a task's app)
  *             .btn-live     tonal cyan · .btn-ghost          transparent
  *             .btn-app      tonal green ring (start a task's app)
  *
@@ -119,6 +120,13 @@
   --btn-bg: var(--danger-solid);
   --btn-bg-hover: var(--red);
   --btn-fg: #fff;
+  font-weight: 600;
+}
+/* solid red, both themes: stopping a task's app is never a quiet button */
+:where(.btn-stop) {
+  --btn-bg: var(--danger-solid);
+  --btn-bg-hover: var(--danger-solid-hover);
+  --btn-fg: var(--on-danger);
   font-weight: 600;
 }
 /* tonal green: «press to make it green», the start of a task's app */

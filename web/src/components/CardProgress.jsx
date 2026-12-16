@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { formatMs } from '../metricsView.js';
 import { fill } from '../i18n/index.js';
 import { useStrings } from '../i18n/useStrings.js';
+import SegmentedBar from './SegmentedBar.jsx';
 
 /** A running task's progress: the phase and the time left in words, over a bar with one segment per phase. */
 export default function CardProgress({ eta }) {
@@ -40,11 +41,7 @@ export default function CardProgress({ eta }) {
           </span>
         )}
       </div>
-      <span className="tc-prog-bar" aria-hidden="true">
-        {eta.phases.map((p, i) => (
-          <i key={p} className={i < eta.current ? 'is-done' : i === eta.current ? 'is-now' : undefined} />
-        ))}
-      </span>
+      <SegmentedBar segments={eta.phases} current={eta.current} aria-hidden="true" />
     </div>
   );
 }
