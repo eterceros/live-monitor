@@ -47,7 +47,7 @@ export function qaPlanContract(subject = 'lo que un QA haría en el navegador pa
 Termina también con **una línea** que empiece por \`${QA_PLAN_TAG}:\` seguida de un
 JSON válido en esa misma línea, sin bloque de código:
 
-${QA_PLAN_TAG}: {"ui":true,"steps":[{"id":"q1","scenario":"Importar y revisar informes","what":"Abrir /items y buscar 'informe-mensual'","expect":"la fila «Informe mensual» aparece con su recuento"},{"id":"q2","scenario":"Importar y revisar informes","what":"Lanzar la importación de un archivo pequeño","expect":"la barra llega a 100% y el estado pasa a Completed","longWait":true}]}
+${QA_PLAN_TAG}: {"ui":true,"steps":[{"id":"q1","scenario":"Importar y revisar informes","what":"Crear en /items un informe con un nombre propio de esta ejecución y buscarlo","expect":"la fila con ese nombre aparece con su recuento"},{"id":"q2","scenario":"Importar y revisar informes","what":"Lanzar la importación de un archivo pequeño","expect":"la barra llega a 100% y el estado pasa a Completed","longWait":true}]}
 
 Ese plan describe **${subject}**:
 
@@ -60,9 +60,17 @@ Ese plan describe **${subject}**:
   selectores CSS aquí: eso se descubre en el navegador.
 - **Compón, no enumeres.** Lo que es condición previa de otro paso —entrar,
   navegar hasta la pantalla, crear el dato— va DENTRO del paso que lo necesita,
-  no como un paso propio. «Abrir /items y buscar "informe-mensual"» es **un**
-  paso, no dos. Un paso es una comprobación con su \`expect\`, no un clic; y una
+  no como un paso propio. «Crear un informe y buscarlo» es **un** paso, no
+  dos. Un paso es una comprobación con su \`expect\`, no un clic; y una
   precondición repetida en cinco pasos es cinco vídeos del mismo login.
+- **Datos propios de cada ejecución.** El QA crea lo que usa y **no abre
+  registros que ya existían**: arrastran errores de pasadas anteriores. Si un
+  paso necesita un dato previo, ese mismo paso lo crea «con un nombre propio de
+  esta ejecución». No escribas un nombre fijo ni una marca concreta: el texto
+  del paso tiene que ser idéntico en cada reintento, y la marca la pone el QA
+  al ejecutarlo. Única excepción: el issue trata justo de datos que ya
+  existían; entonces el paso lo dice explícitamente («abrir el registro ya
+  existente …»).
 - **Escenarios: como mucho ${SUGGESTED_SCENARIOS}.** Un escenario es un
   recorrido de usuario de principio a fin, y se ejecuta como un solo test que
   graba un solo vídeo. Marca cada paso con \`scenario\`: el mismo texto exacto
@@ -247,6 +255,32 @@ export const sameStep = (a, b) =>
 /** A carry only applies to the attempt that wrote it, on the machine that ran it. */
 export const usableCarry = (carry, { dir, machine }) =>
   (carry && carry.dir === dir && carry.machine === machine ? carry : null);
+
+/**
+ * The carry one pass may lean on. The card's «Run Browser QA / Run again» is
+ * `manual`: it shows only what that run produced, so it never inherits an
+ * earlier attempt's steps — not in `splitPlan`, not in the refining prompt's
+ * `previousAttempt`, not as `continuity`. Carrying stays for the pipeline's own
+ * retries after a fix and its resumes.
+ */
+export const carryFor = (carry, { manual = false, dir, machine }) =>
+  (manual ? null : usableCarry(carry, { dir, machine }));
+
+/**
+ * What a manual pass leaves of `task.qa` before it starts the stack: the
+ * triage's plan and verdict (`initial`, `ui`, `triageStack`) and the new
+ * pass's `runId`, nothing else — no results, evidence, videos, refined plan,
+ * carry, marks (`ranAt`, `passedAt`, `ranAtHead`), directory, machine or
+ * `forcedNoUiAt`. Absent fields stay absent rather than becoming `undefined`.
+ */
+export function manualQaRecord(qa, runId) {
+  const kept = {};
+  for (const key of ['initial', 'ui', 'triageStack']) if (qa?.[key] !== undefined) kept[key] = qa[key];
+  return { ...kept, runId };
+}
+
+/** The mark the run prompt asks the session to put in the names of what it creates. */
+export const qaRunMark = (runId) => `qa-${runId}`;
 
 /**
  * The refined plan cut in two: what an earlier attempt already proved (never

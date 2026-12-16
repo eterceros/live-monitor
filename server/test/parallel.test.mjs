@@ -111,7 +111,7 @@ test('las fases de solo lectura no reciben la regla de editar y las que editan s
     triage: { issueNumber: 1, issueTitle: 'x', issueLabels: '', issueBody: '' },
     advisor: { issueNumber: 1, issueTitle: 'x', triageSummary: '', issueBody: '' },
     'change-request': { issueNumber: 1, issueTitle: 'x', branch: 'b', changeRequestSection: '' },
-    'qa-run': { issueNumber: 1, issueTitle: 'x', branch: 'b', servers: '', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1' },
+    'qa-run': { issueNumber: 1, issueTitle: 'x', branch: 'b', servers: '', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1', runMark: 'qa-ab12cd' },
     fix: VARS.fix,
     'plan-task': VARS['plan-task'],
     'chat-rules': VARS['chat-rules'],
@@ -176,7 +176,7 @@ const VARS = {
     taskId: 't1', what: 'x', files: '`a.js`', checkLine: '', upstream: '', hint: '', e2ePortEnv: 'PORT', approvalRule: 'La persona decide.',
   },
   'qa-run': {
-    issueNumber: 1, issueTitle: 'x', branch: 'b', servers: '', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1',
+    issueNumber: 1, issueTitle: 'x', branch: 'b', servers: '', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1', runMark: 'qa-ab12cd',
   },
   'chat-rules': { text: 'hola', siblings: '', e2ePortEnv: 'PORT', attachments: '' },
 };

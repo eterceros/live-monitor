@@ -258,7 +258,10 @@ export const api = {
   // The demo phase, per task: 'auto' | 'on' | 'off'. `auto` follows the
   // project's setting; the card's switch only ever writes 'on' or 'off'.
   setDemo: (project, issue, mode) => send(`${T(project, issue)}/demo-mode`, { mode }),
-  qaEvidenceUrl: (project, issue, rel) => withToken(`${T(project, issue)}/qa/evidence/${rel.split('/').map(encodeURIComponent).join('/')}`),
+  // `runId`: the QA pass that recorded the file. Every pass writes the same
+  // file names and the server caches evidence for an hour, so without it a
+  // re-run would show the previous run's bytes. `withToken` appends with `&`.
+  qaEvidenceUrl: (project, issue, rel, runId = null) => withToken(`${T(project, issue)}/qa/evidence/${rel.split('/').map(encodeURIComponent).join('/')}${runId ? `?run=${encodeURIComponent(runId)}` : ''}`),
   // `opts`: { force, reviewer, noReviewer, always }. A project with no reviewer
   // answers `{ needsReviewer: true, suggested, excludeLogin }` and does nothing.
   ready: (project, issue, opts = {}) => send(`${T(project, issue)}/ready`, {

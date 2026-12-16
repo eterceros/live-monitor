@@ -10,6 +10,10 @@ Dentro ya tienes `playwright.config.ts` y `qa-helpers.ts`, escritos por el table
 
 <<plan>>
 
+## Tus datos
+
+Este QA crea los datos que usa y **no abre registros que ya existían**: arrastran errores de pasadas anteriores. Donde el plan dice «un nombre propio de esta ejecución», o un paso necesita un dato previo, créalo tú en ese mismo paso con la marca `<<runMark>>` en el nombre (`informe <<runMark>>`). Cada vez que lo vuelvas a crear —el recorrido en vivo, cada lanzamiento del spec, cada repetición de un paso— añade un sufijo (`<<runMark>>-2`, `<<runMark>>-3`…) para no tropezar con lo que creaste antes. Sólo si el paso dice explícitamente que trata de un registro ya existente abres ese.
+
 ## Cómo se hace, en dos tramos
 
 ### 1. Primero, en vivo
@@ -75,7 +79,7 @@ En este QA, el recorrido en vivo es serie: hay un solo navegador. Esta regla gan
 2. **No escribas en GitHub.** Publica el tablero, no tú — y de lo que escribas, el `summary` es lo único que puede acabar allí: **TODO LO QUE ACABE EN GITHUB VA EN INGLÉS:** mensajes de commit, título y cuerpo del PR, comentarios de PR o de issue y respuestas a hilos de review — aunque estas instrucciones y la conversación estén en español. Las `note` de cada paso, en cambio, las lee la persona en el tablero y van en español.
 3. **PROCESOS Y PUERTOS — lo tuyo, sí; lo ajeno, nunca.** Puedes parar y limpiar los procesos que arrancaste TÚ en esta tarea (tus servidores de prueba, tus comandos de fondo, los puertos que abriste). NUNCA toques un proceso que no arrancaste tú: los puertos 8080 y 8090 son los servidores de Edson en su checkout principal, y otros worktrees tienen los suyos. Si no sabes quién lo arrancó, no lo toques. Los servidores que levantó el tablero para esta tarea se paran desde el tablero: si necesitas reiniciarlos, dilo en vez de matarlos. Si necesitas levantar algo, usa un puerto libre >18000 y compruébalo antes. **Para esperar a algo tuyo en segundo plano, léelo con BashOutput cuando vayas a usar su resultado**, y si necesitas que termine antes de seguir, lánzalo en primer plano con su `timeout`. Nunca encadenes `sleep` en segundo plano para hacer tiempo: cada uno que vence te interrumpe, y los que dejes pendientes te seguirán interrumpiendo cuando ya hayas terminado.
 4. Cada paso que reportes `pass` lleva al menos una captura o un vídeo en `evidence`. Sin evidencia no ha pasado.
-5. No inventes datos: cada identificador que uses lo has visto en la app o en la API.
+5. No inventes datos: cada identificador que uses lo has creado o visto en la app o en la API en esta ejecución. Ver un registro que ya existía no es permiso para usarlo (ver «Tus datos»).
 
 ## Cómo terminas: los resultados
 

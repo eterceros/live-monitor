@@ -5,7 +5,7 @@ import { serviceUrl } from '../serviceUrl.js';
 import EvidencePreview, { QaVideo, SpeedBar, useQaSpeed } from './EvidencePreview.jsx';
 import { PREVIEW_ID, useHoverPreview } from './useHoverPreview.js';
 import { useStrings } from '../i18n/useStrings.js';
-import { qaNoteKey } from './qaNote.js';
+import { qaNoteKey, qaRunErrorOf, qaClearedForRun } from './qaNote.js';
 import { fill, plural } from '../i18n/index.js';
 import { formatDateTime } from '../i18n/format.js';
 
@@ -64,6 +64,10 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   const run = () => {
     setRunning(true);
     setError(null);
+    // The pass clears the earlier results on the server before it starts the
+    // stack; the panel stops showing them now rather than at the next poll. A
+    // refused click reloads below and gets them back, since nothing was deleted.
+    setInfo((i) => (i?.qa ? { ...i, qa: qaClearedForRun(i.qa) } : i));
     // A refusal says why in the person's language (its `code`); the server's
     // own line follows as the detail, since it names the machine and the cause.
     api.runQa(task.project, task.issue).then(load)
@@ -78,7 +82,10 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   const forced = info?.browserQa === 'on';
 
   const qa = info?.qa ?? null;
-  const noteKey = qaNoteKey(qa, { forced, triageCouldTell: info?.triageCouldTell, error });
+  // Why the last pass ended without results, kept on the task so it survives
+  // a reload: the click's own error while it is fresh, else the stored one.
+  const shownError = error ?? qaRunErrorOf(qa, t.card.qa.errors);
+  const noteKey = qaNoteKey(qa, { forced, triageCouldTell: info?.triageCouldTell, error: shownError });
   const plan = qa?.plan ?? qa?.initial ?? null;
   const results = qa?.results ?? null;
   const byStep = new Map((results?.steps ?? []).map((s) => [s.id, s]));
@@ -86,15 +93,18 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   // A scenario video names several steps, so it is listed under each of them.
   // Tolerates the old stored shape (`step`, no `steps`) still in tasks.json.
   const idsOf = (e) => e.steps ?? (e.step ? [e.step] : []);
-  // One URL string per file, kept across polls. The panel re-renders every
-  // four seconds with what the poll brings, and a `src` that changed on each
-  // render would reload the player and throw the position away mid-playback.
+  // One URL string per file and pass, kept across polls. The panel re-renders
+  // every four seconds with what the poll brings, and a `src` that changed on
+  // each render would reload the player and throw the position away
+  // mid-playback. The pass's `runId` is in the key and in the URL: a new pass
+  // rewrites the same file names, and the browser caches them for an hour.
+  const runId = qa?.runId ?? null;
   const urls = useRef(new Map());
   const url = useCallback((rel) => {
-    const key = `${task.issue}/${rel}`;
-    if (!urls.current.has(key)) urls.current.set(key, api.qaEvidenceUrl(task.project, task.issue, rel));
+    const key = `${task.issue}/${runId ?? ''}/${rel}`;
+    if (!urls.current.has(key)) urls.current.set(key, api.qaEvidenceUrl(task.project, task.issue, rel, runId));
     return urls.current.get(key);
-  }, [task.issue]);
+  }, [task.issue, runId]);
 
   // The lens and the speed. The preview is fed the live list, so a re-run that
   // replaces the files closes it instead of showing a file that no longer exists.
@@ -245,10 +255,10 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
             <button type="button" className="btn btn-primary btn-sm" onClick={() => onStartStack(task.issue)}><Icon name="play"/> {t.card.qa.startApp}</button>
           </div>
         )}
-        {error && (
+        {shownError && !busy && (
           <p className="sp-error" role="alert">
-            {error.text}
-            {error.detail && <span className="muted"> · {error.detail}</span>}
+            {shownError.text}
+            {shownError.detail && <span className="muted"> · {shownError.detail}</span>}
           </p>
         )}
         {busy && <p className="muted"><span className="spinner" /> {t.card.qa.walking}</p>}

@@ -4,7 +4,7 @@
 Termina también con **una línea** que empiece por `QA_PLAN:` seguida de un
 JSON válido en esa misma línea, sin bloque de código:
 
-QA_PLAN: {"ui":true,"steps":[{"id":"q1","scenario":"Importar y revisar informes","what":"Abrir /items y buscar 'informe-mensual'","expect":"la fila «Informe mensual» aparece con su recuento"},{"id":"q2","scenario":"Importar y revisar informes","what":"Lanzar la importación de un archivo pequeño","expect":"la barra llega a 100% y el estado pasa a Completed","longWait":true}]}
+QA_PLAN: {"ui":true,"steps":[{"id":"q1","scenario":"Importar y revisar informes","what":"Crear en /items un informe con un nombre propio de esta ejecución y buscarlo","expect":"la fila con ese nombre aparece con su recuento"},{"id":"q2","scenario":"Importar y revisar informes","what":"Lanzar la importación de un archivo pequeño","expect":"la barra llega a 100% y el estado pasa a Completed","longWait":true}]}
 
 Ese plan describe **lo que un QA haría en el navegador para comprobar este issue**:
 
@@ -17,9 +17,17 @@ Ese plan describe **lo que un QA haría en el navegador para comprobar este issu
   selectores CSS aquí: eso se descubre en el navegador.
 - **Compón, no enumeres.** Lo que es condición previa de otro paso —entrar,
   navegar hasta la pantalla, crear el dato— va DENTRO del paso que lo necesita,
-  no como un paso propio. «Abrir /items y buscar "informe-mensual"» es **un**
-  paso, no dos. Un paso es una comprobación con su `expect`, no un clic; y una
+  no como un paso propio. «Crear un informe y buscarlo» es **un** paso, no
+  dos. Un paso es una comprobación con su `expect`, no un clic; y una
   precondición repetida en cinco pasos es cinco vídeos del mismo login.
+- **Datos propios de cada ejecución.** El QA crea lo que usa y **no abre
+  registros que ya existían**: arrastran errores de pasadas anteriores. Si un
+  paso necesita un dato previo, ese mismo paso lo crea «con un nombre propio de
+  esta ejecución». No escribas un nombre fijo ni una marca concreta: el texto
+  del paso tiene que ser idéntico en cada reintento, y la marca la pone el QA
+  al ejecutarlo. Única excepción: el issue trata justo de datos que ya
+  existían; entonces el paso lo dice explícitamente («abrir el registro ya
+  existente …»).
 - **Escenarios: como mucho 3.** Un escenario es un
   recorrido de usuario de principio a fin, y se ejecuta como un solo test que
   graba un solo vídeo. Marca cada paso con `scenario`: el mismo texto exacto

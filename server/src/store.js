@@ -286,6 +286,11 @@ class Store extends EventEmitter {
         delete t.stopRequestedAt;
       }
       t.demoBusy = false;
+      // A Browser QA started from the card that the restart cut: it had
+      // already cleared the earlier results, so its panel says why it is empty.
+      if (t.qaBusy && t.qa && !t.qa.results && !t.qa.runError) {
+        t.qa.runError = { code: 'qa_interrupted', message: 'the board restarted while this Browser QA was running', at: new Date().toISOString() };
+      }
       t.qaBusy = false;
       for (const cr of t.changeRequests ?? []) {
         delete cr.answerDrafting;

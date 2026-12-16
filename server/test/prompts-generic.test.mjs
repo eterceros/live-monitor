@@ -22,7 +22,7 @@ const PR = {
 };
 const DEMO = { issueNumber: 7, issueTitle: 't', branch: 'b', diffSection: 'diff', serversSection: 'srv', baseBranch: 'main' };
 const QA = {
-  issueNumber: 7, issueTitle: 't', branch: 'b', servers: 's', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1',
+  issueNumber: 7, issueTitle: 't', branch: 'b', servers: 's', qaDir: '/qa', e2eDir: '/e2e', plan: '- q1', runMark: 'qa-ab12cd',
 };
 const TRIAGE = { issueNumber: 7, issueTitle: 't', issueLabels: 'bug', issueBody: 'body' };
 

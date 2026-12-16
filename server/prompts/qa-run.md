@@ -10,6 +10,10 @@ Dentro ya tienes `playwright.config.ts` y `qa-helpers.ts`, escritos por el table
 
 {{plan}}
 {{carriedNote}}
+## Tus datos
+
+Este QA crea los datos que usa y **no abre registros que ya existían**: arrastran errores de pasadas anteriores. Donde el plan dice «un nombre propio de esta ejecución», o un paso necesita un dato previo, créalo tú en ese mismo paso con la marca `{{runMark}}` en el nombre (`informe {{runMark}}`). Cada vez que lo vuelvas a crear —el recorrido en vivo, cada lanzamiento del spec, cada repetición de un paso— añade un sufijo (`{{runMark}}-2`, `{{runMark}}-3`…) para no tropezar con lo que creaste antes. Sólo si el paso dice explícitamente que trata de un registro ya existente abres ese.
+
 ## Cómo se hace, en dos tramos
 
 ### 1. Primero, en vivo
@@ -47,5 +51,5 @@ En este QA, el recorrido en vivo es serie: hay un solo navegador. Esta regla gan
 2. **No escribas en GitHub.** Publica el tablero, no tú — y de lo que escribas, el `summary` es lo único que puede acabar allí: {{githubRule}} Las `note` de cada paso, en cambio, las lee la persona en el tablero y van en español.
 3. {{tmpRule}}{{shellRule}}{{processRule}}
 4. Cada paso que reportes `pass` lleva al menos una captura o un vídeo en `evidence`. Sin evidencia no ha pasado.
-5. No inventes datos: cada identificador que uses lo has visto en la app o en la API.
+5. No inventes datos: cada identificador que uses lo has creado o visto en la app o en la API en esta ejecución. Ver un registro que ya existía no es permiso para usarlo (ver «Tus datos»).
 {{qaResults}}
