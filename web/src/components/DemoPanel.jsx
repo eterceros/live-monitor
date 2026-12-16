@@ -1,27 +1,50 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import { api } from '../api.js';
 import Markdown from './Markdown.jsx';
 import { serviceUrl } from '../serviceUrl.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill } from '../i18n/index.js';
+import DialogVoice from './DialogVoice.jsx';
+import ListenButton from './ListenButton.jsx';
+import MaximizeButton from './MaximizeButton.jsx';
+import RunHistory from './RunHistory.jsx';
+import { DateStamp } from './Stamp.jsx';
+import { VoiceReplayContext } from '../voiceReplay.js';
+import { demoBlocks, demoSections, sectionBlocks } from './panelSpeech.js';
 
-/** Manual-validation steps, shown under the chat so both are visible at once. */
-export default function DemoPanel({ task, onClose, onStartStack }) {
+/**
+ * Manual-validation steps, shown under the chat so both are visible at once.
+ * Its «listen» buttons have a voice of their own (`DialogVoice`), the page's
+ * one voice: starting here silences the chat and the other way round.
+ */
+export default function DemoPanel(props) {
+  return <DialogVoice stopOnEscape boardLang><DemoPanelBody {...props} /></DialogVoice>;
+}
+
+function DemoPanelBody({ task, onClose, onStartStack, maximized = false, onMaximize = null, onViewLog = null }) {
   const t = useStrings();
+  const voice = useContext(VoiceReplayContext);
+  // Another task in the panel: what was being read was the previous one's,
+  // and its «stop» button is gone with it.
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  useEffect(() => () => { if (voiceRef.current?.speaking) voiceRef.current.stop(); }, [task.project, task.issue]);
   const [steps, setSteps] = useState(null);
+  // When the steps on screen were written (`demoStepsAt`); older tasks have none.
+  const [writtenAt, setWrittenAt] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    api.demo(task.project, task.issue).then((r) => { setSteps(r.demoSteps); setBusy(r.busy); });
+    api.demo(task.project, task.issue).then((r) => { setSteps(r.demoSteps); setWrittenAt(r.demoStepsAt ?? null); setBusy(r.busy); });
   }, [task.issue]);
 
   useEffect(() => {
     if (!busy) return;
     const id = setInterval(() => {
       api.demo(task.project, task.issue).then((r) => {
-        if (r.demoSteps) setSteps(r.demoSteps);
+        if (r.demoSteps) { setSteps(r.demoSteps); setWrittenAt(r.demoStepsAt ?? null); }
         setBusy(r.busy);
       });
     }, 3000);
@@ -32,7 +55,7 @@ export default function DemoPanel({ task, onClose, onStartStack }) {
     setBusy(true);
     setError(null);
     api.generateDemo(task.project, task.issue)
-      .then((r) => setSteps(r.demoSteps))
+      .then((r) => { setSteps(r.demoSteps); setWrittenAt(r.demoStepsAt ?? null); })
       .catch((e) => setError(e.message))
       .finally(() => setBusy(false));
   };
@@ -55,15 +78,20 @@ export default function DemoPanel({ task, onClose, onStartStack }) {
       steps ?? '',
     )
     : steps;
+  // Section by section (`## `), so each one can be listened to alone; the
+  // markdown of each is rendered as it was rendered whole.
+  const sections = useMemo(() => demoSections(resolved), [resolved]);
+  const said = `demo:${task.project}#${task.issue}:`;
 
   return (
-    <section className="subpanel">
+    <section className={`subpanel subpanel-demo${maximized ? ' is-maximized' : ''}`}>
       <header>
         <h3><Icon name="film"/> {fill(t.card.demo.title, { issue: task.issue })}</h3>
         <div className="sp-actions">
           <button type="button" className="btn btn-sm" onClick={generate} disabled={busy || !task.hasWorktree}>
             {steps ? <><Icon name="refresh"/> {t.card.demo.regenerate}</> : t.card.demo.generate}
           </button>
+          <MaximizeButton maximized={maximized} onToggle={onMaximize} />
           <button type="button" className="btn btn-close" onClick={onClose} aria-label={t.common.close} title={t.common.close}><Icon name="x"/></button>
         </div>
       </header>
@@ -102,7 +130,26 @@ export default function DemoPanel({ task, onClose, onStartStack }) {
             {demoOff ? t.card.demo.noStepsOff : t.card.demo.noSteps}
           </p>
         )}
-        {resolved && <Markdown text={resolved} />}
+        {resolved && (
+          <div className="demo-steps">
+            <div className="demo-steps-head">
+              {writtenAt && <span className="muted demo-written">{t.card.demo.writtenAt} <DateStamp ts={writtenAt} /></span>}
+              <span className="demo-spacer" />
+              <ListenButton voice={voice} id={`${said}all`} blocks={demoBlocks(resolved)}
+                label={t.card.demo.listenAll} className="sp-listen" />
+            </div>
+            {sections.map((section, i) => (
+              <div className="demo-section" key={`${i}:${section.title}`}>
+                <ListenButton voice={voice} id={`${said}s${i}`} blocks={sectionBlocks(section)}
+                  label={section.title ? fill(t.card.demo.listenSection, { title: section.title }) : t.card.demo.listenIntro}
+                  className="sp-listen demo-section-listen" />
+                <Markdown text={section.text} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        <RunHistory project={task.project} issue={task.issue} kind="demo" onViewLog={onViewLog} />
       </div>
     </section>
   );

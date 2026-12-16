@@ -1,7 +1,6 @@
 import React from 'react';
 import Icon from '../Icon.jsx';
 import CardSection from './CardSection.jsx';
-import { serviceUrl } from '../../serviceUrl.js';
 import { useStrings } from '../../i18n/useStrings.js';
 import { fill, splitAround } from '../../i18n/index.js';
 
@@ -32,14 +31,16 @@ export function PlacesList({ task, m, h }) {
 
 export default function EnvGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { busy, machine, canPickMachine, stack, services, branch, canMove, goBack, parked } = m;
-  const { onCreateWorktree, onStartStack, onStopStack, machines, onSetMachine, onMove } = h;
+  const { busy, machine, canPickMachine, branch, canMove, goBack, parked } = m;
+  const { onCreateWorktree, machines, onSetMachine, onMove } = h;
 
+  // The app (its stack, start and stop) lives in the band at the foot of the
+  // card (AppBand.jsx), shortened or lengthened: this group keeps the machine,
+  // the worktree and the places.
   const canCreate = !task.hasWorktree && !busy;
-  const canStartApp = task.hasWorktree && !stack && task.hasStack !== false;
   const hasPlaces = parked.length > 0;
-  const hasButtons = canPickMachine || canMove || Boolean(goBack) || canCreate || canStartApp;
-  if (!hasButtons && !stack && !hasPlaces) return null;
+  const hasButtons = canPickMachine || canMove || Boolean(goBack) || canCreate;
+  if (!hasButtons && !hasPlaces) return null;
 
   return (
     <CardSection title={t.card.env.title} note={<><Icon name="map-pin" /> {machine}</>}>
@@ -75,44 +76,6 @@ export default function EnvGroup({ task, m, h, compact = false, variant = 'expan
               <Icon name="tree" /> {t.card.env.createWorktree}
             </button>
           )}
-          {canStartApp && (
-            <button type="button" className="btn btn-sm" onClick={() => onStartStack(task.issue)}
-              title={t.card.env.startAppTitle}>
-              <Icon name="play" /> {t.card.env.startApp}
-            </button>
-          )}
-        </div>
-      )}
-      {stack && (
-        <div className={`tce-stack tce-stack-${stack.status}`}>
-          <div className="tce-stack-row">
-            <span className="tce-stack-status">
-              {stack.status === 'starting' && <><Icon name="hourglass" /> <span>{t.card.env.stackStarting}</span></>}
-              {stack.status === 'stopping' && <><Icon name="hourglass" /> <span>{t.card.env.stackStopping}</span></>}
-              {stack.status === 'running' && <><span className="tce-dot tce-dot-ok" aria-hidden="true" /> <span>{t.card.env.stackRunning}</span></>}
-              {stack.status === 'error' && <><span className="tce-dot tce-dot-error" aria-hidden="true" /> <span>{stack.error ?? t.card.env.stackError}</span></>}
-            </span>
-            {stack.status !== 'starting' && stack.status !== 'stopping' && (
-              <button type="button" className="btn btn-xs tce-stop" onClick={() => onStopStack(task.issue)}
-                title={t.card.env.stopTitle}>
-                <Icon name="stop" /> {t.card.env.stop}
-              </button>
-            )}
-          </div>
-          {services.length > 0 && (
-            <div className="tce-links">
-              {services.map((s) => (
-                <a key={s.label} className={`tce-link ${s.healthy ? 'is-up' : 'is-pending'}`}
-                  href={serviceUrl(s)} target="_blank" rel="noreferrer"
-                  title={fill(s.healthy ? t.card.env.linkUp : t.card.env.linkPending, { label: s.label, url: serviceUrl(s) })}>
-                  <Icon name={s.healthy ? 'link' : 'hourglass'} />
-                  <span>{s.label} :{s.port}</span>
-                  <Icon name="external" />
-                </a>
-              ))}
-            </div>
-          )}
-          {/* No "desde HH:MM": the stack record (server/src/stack.js) carries no start time. */}
         </div>
       )}
       {hasPlaces && <PlacesList task={task} m={m} h={h} />}

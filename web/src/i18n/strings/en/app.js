@@ -168,6 +168,8 @@ export default {
     closePanel: 'Close the panel',
     expandPanel: 'Expand the panel',
     collapsePanel: 'Collapse the panel',
+    maximize: 'Maximize: the panel covers the whole screen',
+    restore: 'Restore the layout (Esc)',
   },
   dataHealth: {
     title: 'Problem with the data files of the board',

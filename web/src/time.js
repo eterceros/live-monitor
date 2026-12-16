@@ -49,6 +49,12 @@ export function hhmm(ts) {
   return d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : null;
 }
 
+/** «14:32:05», in the reader's own time zone: a log line needs the seconds. */
+export function hhmmss(ts) {
+  const d = parseTs(ts);
+  return d ? `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` : null;
+}
+
 /** The local calendar day a stamp belongs to, as a comparable key. */
 export function dayKey(ts) {
   const d = parseTs(ts);

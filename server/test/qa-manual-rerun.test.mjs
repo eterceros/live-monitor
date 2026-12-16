@@ -369,3 +369,167 @@ test('a pipeline reaching Browser QA while a click\'s pass runs waits for it, th
   assert.ok(linesOf(task, 'qa').some((l) => /run from the card ended/.test(l)));
   assert.ok(!linesOf(task, 'qa').some((l) => /already passed on this commit/.test(l)), 'the stale passedAt was not read');
 });
+
+// ---------------------------------------------------------------------------
+// Review fixes: the folder delete, two clicks at once, Stop during the wait,
+// a task that does not want Browser QA, and the stale reason of a skipped pass.
+
+/** The pipeline steps of a run that reaches Browser QA (as in the test above). */
+function stepsFor(task, calls) {
+  const step = (name, fn) => async (...args) => { calls.push(name); return fn?.(...args); };
+  return {
+    getIssue: async () => issueOf(task),
+    classifyIssue: step('classifyIssue', async () => ({ state: 'assigned', branches: [], prs: [], reasons: [] })),
+    isProjectWorktree: async () => true,
+    ensureWorktree: step('ensureWorktree'),
+    bringMain: step('bringMain', async () => ({ merged: false, behind: 0, conflicts: [], blocked: null })),
+    headCommit: async () => HEAD,
+    hasCommits: async () => true,
+    continuationContext: async () => '',
+    triagePhase: step('triagePhase'),
+    prepareDependencies: step('prepareDependencies', async () => ({ ok: true })),
+    fixPhase: step('fixPhase'),
+    testPhase: step('testPhase'),
+    browserQaPhase: step('browserQaPhase'),
+    composePrBody: step('composePrBody'),
+    draftPrPhase: step('draftPrPhase', async (t) => { t.prNumber = 1; t.prUrl = 'https://x/pull/1'; }),
+    generateDemoSteps: step('generateDemoSteps'),
+  };
+}
+const waitFor = async (cond) => { for (let i = 0; i < 400 && !cond(); i += 1) await new Promise((r) => { setTimeout(r, 5); }); };
+
+test('manual run whose folder will not delete: the previous record stays whole (results, marks, dir, machine, runId) with qa_clean_failed', async () => {
+  quietGit();
+  qaHooks.issueFor = async (task) => issueOf(task);
+  let started = false;
+  qaHooks.ensureStackRunning = async () => { started = true; return RUNNING; };
+  const fs = localMachine().fs;
+  const savedRm = fs.rm;
+  fs.rm = async () => { throw new Error('EPERM: operation not permitted, access denied'); };
+  const task = failedAttempt();
+  const before = structuredClone(task.qa);
+  try {
+    await assert.rejects(() => runBrowserQa(keyOf(task)), (e) => e.code === 'qa_clean_failed');
+  } finally {
+    fs.rm = savedRm;
+  }
+  assert.equal(started, false, 'the stack never started');
+  const { runError, ...rest } = task.qa;
+  assert.deepEqual(rest, before, 'nothing of the previous record is lost');
+  assert.equal(runError.code, 'qa_clean_failed');
+  assert.match(runError.message, /could not delete the previous Browser QA folder/);
+  assert.equal(task.qa.runId, 'old0run0', 'its evidence keeps its own runId: never shown as this pass\'s');
+  assert.ok(existsSync(path.join(qaDirOf(task), 'results', 'q1-portada.png')), 'the folder is still found by the record');
+  assert.equal(task.qaBusy, false);
+});
+
+test('manual run: a transient failure deleting the folder is retried, and then the pass goes on', async () => {
+  quietGit();
+  qaHooks.issueFor = async (task) => issueOf(task);
+  const fs = localMachine().fs;
+  const savedRm = fs.rm;
+  const savedBackoff = pipeline.retryHooks.backoff;
+  pipeline.retryHooks.backoff = [1, 1, 1];
+  let failures = 0;
+  fs.rm = async (...args) => {
+    if (failures === 0) { failures += 1; throw new Error('ETIMEDOUT: the share timed out'); }
+    return savedRm.apply(fs, args);
+  };
+  let seenFolder = null;
+  qaHooks.ensureStackRunning = async () => { seenFolder = existsSync(qaDirOf(task)); throw new Error('STOP-HERE'); };
+  const task = failedAttempt();
+  try {
+    await assert.rejects(() => runBrowserQa(keyOf(task)), /STOP-HERE/);
+  } finally {
+    fs.rm = savedRm;
+    pipeline.retryHooks.backoff = savedBackoff;
+  }
+  assert.equal(failures, 1);
+  assert.equal(seenFolder, false, 'deleted on the retry, before the stack');
+  assert.ok(linesOf(task, 'qa').some((l) => /deleting the previous Browser QA folder failed/.test(l)), 'the retry is logged');
+  assert.equal(task.qa.evidence, undefined);
+});
+
+test('two clicks in the same tick: only one pass runs; the busy flag is taken before the first await', async () => {
+  quietGit();
+  qaHooks.issueFor = async (task) => issueOf(task);
+  let stacks = 0;
+  qaHooks.ensureStackRunning = async () => { stacks += 1; throw new Error('STOP-HERE'); };
+  const task = failedAttempt();
+  const first = runBrowserQa(keyOf(task));
+  const second = runBrowserQa(keyOf(task));
+  assert.equal(task.qaBusy, true, 'taken synchronously');
+  await assert.rejects(() => second, /already in progress/);
+  await assert.rejects(() => first, /STOP-HERE/);
+  assert.equal(stacks, 1);
+  assert.equal(task.qaBusy, false, 'released when the pass ends');
+  // Released on an early refusal too (no worktree), so the next click is not stuck.
+  const wt = task.worktreePath;
+  task.worktreePath = path.join(DIR, 'nowhere', String(task.issue));
+  await assert.rejects(() => runBrowserQa(keyOf(task)), /no worktree/);
+  assert.equal(task.qaBusy, false);
+  task.worktreePath = wt;
+});
+
+test('Stop ends a pipeline waiting for a click\'s pass; a task that does not want Browser QA does not wait at all', async () => {
+  quietGit();
+  qaHooks.issueFor = async (task) => issueOf(task);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  qaHooks.ensureStackRunning = async () => { await gate; throw new Error('STOP-HERE'); };
+  const savedRun = pipeline.pipelineHooks.run;
+  const task = failedAttempt({ state: 'error', browserQa: 'on', complexity: 'simple', fixedAt: HEAD, e2ePassedAt: HEAD });
+  const manual = runBrowserQa(keyOf(task)).catch((e) => e);
+  await waitFor(() => task.qaBusy && /^[0-9a-f]{8}$/.test(task.qa.runId ?? ''));
+  const calls = [];
+  try {
+    pipeline.pipelineHooks.run = (t) => pipeline.runPipeline(t, 'pr', stepsFor(t, calls));
+    pipeline.startPipelineOf(task, 'pr');
+    await waitFor(() => linesOf(task, 'qa').some((l) => /waiting for it to end/.test(l)));
+    assert.ok(linesOf(task, 'qa').some((l) => /waiting for it to end/.test(l)));
+    pipeline.stopTask(keyOf(task));
+    await waitFor(() => !pipeline.isRunning(keyOf(task)));
+    assert.equal(pipeline.isRunning(keyOf(task)), false, 'the stop ended the wait while the click still runs');
+    assert.equal(task.qaBusy, true);
+    assert.equal(task.errorCode, 'stopped');
+    assert.equal(calls.includes('browserQaPhase'), false);
+
+    // Not wanted: the same click in flight, and the pipeline goes straight on.
+    task.browserQa = 'off';
+    task.state = 'error';
+    const calls2 = [];
+    await pipeline.runPipeline(task, 'pr', stepsFor(task, calls2));
+    assert.equal(linesOf(task, 'qa').filter((l) => /waiting for it to end/.test(l)).length, 1, 'no second wait');
+    assert.ok(calls2.includes('draftPrPhase') || calls2.includes('composePrBody'), 'the run went on past Browser QA');
+  } finally {
+    pipeline.pipelineHooks.run = savedRun;
+    release();
+    await manual;
+  }
+  assert.equal(task.qaBusy, false);
+});
+
+test('a skipping pass or a refused click keeps the earlier failed run\'s reason; a pass with a verdict of its own replaces it', async () => {
+  quietGit();
+  const old = { code: 'qa_no_plan', message: 'old', at: '2026-12-01T00:00:00.000Z' };
+  // The pipeline skips (no servers): the panel keeps explaining the last failure.
+  const task = failedAttempt({}, 'bare');
+  task.qa.runError = { ...old };
+  assert.equal(await PIPELINE_STEPS.runQaOnce(task, issueOf(task)), null, 'skipped: no servers');
+  assert.deepEqual(task.qa.runError, old);
+  assert.equal(task.qa.results.summary, 'old', 'nothing else changed');
+
+  // A click refused the same way: the same.
+  qaHooks.issueFor = async (t) => issueOf(t);
+  await assert.rejects(() => runBrowserQa(keyOf(task)), (e) => e.code === 'qa_no_stack');
+  assert.deepEqual(task.qa.runError, old);
+
+  // A pass that reaches its own verdict («no UI»): the old reason no longer explains the panel.
+  qaHooks.ensureStackRunning = async () => RUNNING;
+  fakeSdk(() => `QA_PLAN: ${JSON.stringify({ ui: false, steps: [] })}`);
+  const other = failedAttempt();
+  other.qa.runError = { ...old };
+  assert.equal(await PIPELINE_STEPS.runQaOnce(other, issueOf(other)), null);
+  assert.equal(other.qa.ui, false);
+  assert.equal(other.qa.runError, null);
+});

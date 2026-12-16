@@ -7,6 +7,7 @@ import { holderKey, keyOf, parseHolderTab, taskKey } from '../taskKey.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
 import { machineColour } from '../machineColor.js';
+import MaximizeButton from './MaximizeButton.jsx';
 
 /**
  * The strip over the chat panel: one tab per task, like editor tabs in VS
@@ -28,6 +29,7 @@ import { machineColour } from '../machineColor.js';
 export default function TaskTabs({
   tabs = [], tasks, holders = [], activeKey, onSelect, onClose, onSelectHolder, onCloseHolder, onCollapse, phone = false,
   machines = [],
+  maximized = false, onMaximize = null,   // the chat covering the whole screen, and its toggle (App holds it)
 }) {
   const t = useStrings();
   const byKey = new Map(tasks.map((t) => [taskKey(t), t]));
@@ -190,6 +192,9 @@ export default function TaskTabs({
           <button className="btn btn-ghost btn-sm btn-icon task-tabs-arrow is-right" onClick={() => nudge(1)} title={t.chat.tabs.next} aria-label={t.chat.tabs.next}><Icon name="chevron-right"/></button>
         )}
       </div>
+      {/* Maximize the chat, beside the collapse button: the strip is the chat's
+          own top edge. Without a strip the chat's header carries it. */}
+      <MaximizeButton maximized={maximized} onToggle={onMaximize} className="task-tabs-max" />
       {/* The panel's other collapse tab is on its far left edge: with a wide
           panel that is a whole screen away, so the strip carries one too. On
           a phone there is no rail to collapse to and the same button closes

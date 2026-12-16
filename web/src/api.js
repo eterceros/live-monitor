@@ -239,6 +239,8 @@ export const api = {
   // Model and effort per role, for the board's «Modelos» section.
   tuning: () => get('/api/tuning'),
   timings: (project, issue) => get(`${T(project, issue)}/timings`),
+  // The Browser QA / demo executions of a task, newest first; `kind` is 'qa' or 'demo'.
+  runs: (project, issue, kind = null) => get(`${T(project, issue)}/runs${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   metrics: (project) => get(project ? `/api/projects/${encodeURIComponent(project)}/metrics` : '/api/metrics'),
   setTuning: (patch) => send('/api/tuning', patch),
   // Who can review a project's PRs (the reviewer dialog's search).

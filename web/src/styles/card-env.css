@@ -25,40 +25,40 @@
   cursor: pointer;
 }
 
-/* Stack box. A new class (not the old `.stack`) so the old margin-top: 8px
-   of styles.css does not add to the section's gap. */
-.tce-stack {
+/* ---------- the app band (AppBand.jsx) ----------
+   Closes every card, shortened or lengthened: it bleeds to the card's edges
+   and takes its bottom corners. Each state has its own icon, word and shape:
+   solid green (serving), green stripes (starting), grey stripes (stopping),
+   red with a triangle (failed), a quiet line with «Iniciar app» (stopped). */
+.tc-app {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin: 0;
-  padding: 6px 6px 8px 10px;
-  border-radius: var(--r-ctl);
-  background: var(--bg);
-  min-width: 0;
-}
-.tce-stack-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.tce-stack-status {
-  flex: 1 1 auto;
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: var(--fs-xs);
-  color: var(--text-2);
+  position: relative;
+  margin: 2px -12px -12px;
+  padding: 8px 12px 10px;
+  border-radius: 0 0 var(--r-md) var(--r-md);
+  color: var(--text);
 }
-.tce-stack-error .tce-stack-status { white-space: normal; overflow-wrap: anywhere; }
-.tce-stop { flex: none; height: 26px; }
-.tce-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
-.tce-dot-ok { background: var(--green); }
-.tce-dot-error { background: var(--red); }
+.tc.is-expanded > .tc-app { margin: 2px -14px -14px; padding: 8px 14px 10px; }
+/* A card with an amber or red left stripe keeps it: the band starts after it. */
+.tc-waiting > .tc-app, .tc-error > .tc-app { margin-left: -9px; border-bottom-left-radius: 0; }
+.tc-waiting.is-expanded > .tc-app, .tc-error.is-expanded > .tc-app { margin-left: -11px; }
 
-.tce-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.tce-link {
+/* The button wraps under a long headline («No se pudo parar del todo») instead of squeezing it. */
+.tc-app-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px; min-width: 0; font-size: var(--fs-sm); font-weight: 600; }
+.tc-app-line > svg { flex: none; width: 15px; height: 15px; }
+.tc-app-msg { flex: 1 0 auto; max-width: 100%; overflow-wrap: anywhere; }
+.tc-app-stop, .tc-app-start { flex: none; margin-left: auto; }
+.tc-app-detail { margin: 0; font-size: var(--fs-xs); font-weight: 400; color: var(--text-2); overflow-wrap: anywhere; }
+.tc-app-ports { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.tc-app-port {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
+  min-height: 22px;
   padding: 0 8px;
   border-radius: var(--r-sm);
   background: var(--tint-neutral);
@@ -68,10 +68,50 @@
   text-decoration: none;
   white-space: nowrap;
 }
-.tce-link:hover { background: var(--tint-neutral-hover); }
-.tce-link.is-up > svg:first-child { color: var(--green); }
-.tce-link.is-pending > svg:first-child { color: var(--amber); }
-.tce-link > svg:last-child { color: var(--muted); }
+.tc-app-port > svg { flex: none; width: 12px; height: 12px; }
+.tc-app-port:hover { background: var(--tint-neutral-hover); }
+.tc-app-port.is-pending { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text-2); }
+
+/* serving: solid green, ink and sunk chips on it (--on-app: AA on --app) */
+.tc-app.is-running { background: var(--app); color: var(--on-app); }
+.tc-app.is-running .tc-app-port, .tc-app.is-running .tc-app-stop { background: var(--app-well); color: var(--on-app); }
+.tc-app.is-running .tc-app-port:hover, .tc-app.is-running .tc-app-stop:hover:not(:disabled) { background: var(--app-well-hover); }
+.tc-app.is-running .tc-app-port.is-pending { background: transparent; box-shadow: inset 0 0 0 1px var(--on-app); }
+.tc-app.is-running .tc-app-detail { color: var(--on-app); }
+.tc-app.is-running :focus-visible { outline-color: var(--on-app); }
+
+/* on the way: stripes that march (they stand still under reduced motion) */
+.tc-app-stripes {
+  background-image: linear-gradient(-45deg, var(--app-stripe) 25%, transparent 25% 50%, var(--app-stripe) 50% 75%, transparent 75%);
+  background-size: 16px 16px;
+  animation: tc-app-march 0.9s linear infinite;
+}
+@keyframes tc-app-march { to { background-position: 16px 0; } }
+.tc-app.is-starting { background-color: var(--tint-ok); box-shadow: inset 0 1px 0 var(--ok-border); }
+.tc-app.is-starting .tc-app-line > svg { color: var(--green); }
+.tc-app.is-stopping { --app-stripe: var(--tint-neutral-hover); box-shadow: inset 0 1px 0 var(--line); color: var(--text-2); }
+
+/* failed, lost, could not stop: red, a triangle (or ?), the cause */
+.tc-app.is-error, .tc-app.is-lost, .tc-app.is-stopFailed { background: var(--tint-danger); box-shadow: inset 0 1px 0 var(--ring-danger); }
+.tc-app.is-error .tc-app-line > svg, .tc-app.is-lost .tc-app-line > svg, .tc-app.is-stopFailed .tc-app-line > svg { color: var(--red); }
+
+/* stopped: one quiet line, the start button on the right */
+.tc-app.is-stopped { box-shadow: inset 0 1px 0 var(--line); color: var(--muted); }
+.tc-app.is-stopped .tc-app-line { font-size: var(--fs-xs); font-weight: 400; }
+
+/* the live region every state shares: read, not drawn */
+.tc-app-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tc-app-stripes { animation: none; }
+}
 
 /* Worktrees kept on other machines. */
 .tce-place {
@@ -93,5 +133,7 @@
 /* Half-width (phone, two sections side by side): buttons wrap, never overflow. */
 @media (max-width: 780px) {
   .tce-actions .btn, .tce-machine { max-width: 100%; }
-  .tce-stop { height: var(--h-touch); }
+  /* A finger needs 44px: the band's buttons and links grow on a phone. */
+  .tc-app-stop, .tc-app-start, .tc-app-port { min-height: 44px; }
+  .tc-app-stop, .tc-app-start { --btn-h: 44px; }
 }

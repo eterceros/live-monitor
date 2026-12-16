@@ -1,13 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Icon from './Icon.jsx';
 import { api } from '../api.js';
 import { serviceUrl } from '../serviceUrl.js';
 import EvidencePreview, { QaVideo, SpeedBar, useQaSpeed } from './EvidencePreview.jsx';
 import { PREVIEW_ID, useHoverPreview } from './useHoverPreview.js';
 import { useStrings } from '../i18n/useStrings.js';
-import { qaNoteKey, qaRunErrorOf, qaClearedForRun } from './qaNote.js';
+import { qaNoteKey, qaRunErrorOf, qaClearedForRun, qaShownFromPoll } from './qaNote.js';
 import { fill, plural } from '../i18n/index.js';
-import { formatDateTime } from '../i18n/format.js';
+import DialogVoice from './DialogVoice.jsx';
+import ListenButton from './ListenButton.jsx';
+import MaximizeButton from './MaximizeButton.jsx';
+import RunHistory from './RunHistory.jsx';
+import { DateStamp } from './Stamp.jsx';
+import { parseTs } from '../time.js';
+import { VoiceReplayContext } from '../voiceReplay.js';
+import { scenarioBlocks, stepBlocks, verdictBlocks } from './panelSpeech.js';
 
 /**
  * Browser QA: the plan a tester would follow, what happened at each step, and
@@ -45,14 +52,34 @@ function scenarioStatus(steps, byStep) {
   return 'pending';
 }
 
-export default function BrowserQaPanel({ task, onClose, onStartStack }) {
+/**
+ * The panel has a voice of its own for its «listen» buttons (the chat's is in
+ * another subtree): the same engine, and the page's one voice, so starting
+ * here silences the chat and the other way round.
+ */
+export default function BrowserQaPanel(props) {
+  return <DialogVoice stopOnEscape boardLang><QaPanelBody {...props} /></DialogVoice>;
+}
+
+function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximize = null, onViewLog = null }) {
   const t = useStrings();
+  const voice = useContext(VoiceReplayContext);
+  // Another task in the panel: what was being read was the previous one's,
+  // and its «stop» button is gone with it.
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  useEffect(() => () => { if (voiceRef.current?.speaking) voiceRef.current.stop(); }, [task.project, task.issue]);
+  const said = `qa:${task.project}#${task.issue}:`;
+  const speechLabels = { expectLabel: t.card.qa.expectLabel };
   const [info, setInfo] = useState(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(null);
 
-  const load = () => api.qa(task.project, task.issue).then(setInfo).catch(() => {});
-  useEffect(() => { load(); }, [task.issue]);
+  // The `runId` hidden by a click until its pass replaces it (`qaShownFromPoll`);
+  // `undefined` while nothing is hidden.
+  const hiding = useRef(undefined);
+  const load = () => api.qa(task.project, task.issue).then((r) => setInfo(qaShownFromPoll(r, hiding.current))).catch(() => {});
+  useEffect(() => { hiding.current = undefined; load(); }, [task.issue]);
   // While it runs — from the pipeline or from the button — poll for results.
   const busy = Boolean(info?.busy) || running || task.state === 'browser_qa';
   useEffect(() => {
@@ -68,10 +95,16 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
     // stack; the panel stops showing them now rather than at the next poll. A
     // refused click reloads below and gets them back, since nothing was deleted.
     setInfo((i) => (i?.qa ? { ...i, qa: qaClearedForRun(i.qa) } : i));
+    // Until the server has cleared them too, the polls must not bring them
+    // back: they are hidden until the pass's own `runId` arrives or the
+    // request ends (refused, the reload below gets them back).
+    hiding.current = info?.qa?.runId ?? null;
+    const done = () => { hiding.current = undefined; };
     // A refusal says why in the person's language (its `code`); the server's
     // own line follows as the detail, since it names the machine and the cause.
-    api.runQa(task.project, task.issue).then(load)
+    api.runQa(task.project, task.issue).then(() => { done(); return load(); })
       .catch((e) => {
+        done();
         const known = t.card.qa.errors[e.data?.code];
         setError(known ? { text: known, detail: e.message } : { text: e.message, detail: null });
         load();
@@ -110,6 +143,11 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   // replaces the files closes it instead of showing a file that no longer exists.
   const [rate, setRate] = useQaSpeed();
   const preview = useHoverPreview(evidence, task.issue);
+  // A video's lens open when the panel goes big closes: maximized, the video
+  // has no lens (see `player`). Screenshots keep theirs.
+  useEffect(() => {
+    if (maximized && preview.open?.kind === 'video') preview.close();
+  }, [maximized, preview.open]);
 
   // The small players, by path, so the big view can take their position and
   // give it back. A scenario video belongs to every step of its scenario, so
@@ -155,10 +193,18 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
     },
   }), []);
 
+  // When each file was taken (`takenAt`, absent on older runs), chat style
+  // with the date on the line; a video says it is its recording time.
+  const taken = (e) => (parseTs(e.takenAt)
+    ? <span className="qa-taken muted">{e.kind === 'video' ? t.card.qa.recordedAt : t.card.qa.takenAt} <DateStamp ts={e.takenAt} /></span>
+    : null);
   const shot = (e) => (
-    <a key={e.path} href={url(e.path)} target="_blank" rel="noreferrer" className="qa-shot" title={e.name} {...preview.bind(e)}>
-      <img src={url(e.path)} alt={e.name} loading="lazy" />
-    </a>
+    <figure key={e.path} className="qa-shot-fig">
+      <a href={url(e.path)} target="_blank" rel="noreferrer" className="qa-shot" title={e.name} {...preview.bind(e)}>
+        <img src={url(e.path)} alt={e.name} loading="lazy" />
+      </a>
+      {taken(e)}
+    </figure>
   );
   // Keyed by its path, so a poll that brings the same files reconciles onto
   // the same <video> element instead of mounting a new one at zero.
@@ -168,24 +214,30 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
         <QaVideo src={url(e.path)} rate={rate} onEl={register(e.path, owner)} controls playsInline preload="metadata" />
         {/* The hot zone stops 44 px short of the bottom: the native controls
             are still the video's own, not the lens's. */}
-        <span className="qa-hot" {...preview.bind(e)} />
+        {/* Not while maximized: the inline video is already bigger than the
+            lens would be, and the lens would reopen under the pointer right
+            after Escape closed it. */}
+        {!maximized && <span className="qa-hot" {...preview.bind(e)} />}
       </div>
       <div className="qa-video-bar">
         {/* Wide touch screens only (CSS): there the hot zone is click-through so
             the native play button works, and this is the way to the zoomed view.
             Outside the video, so it never clashes with iOS's own controls. */}
-        <button type="button" className="qa-zoom" aria-label={t.card.qa.zoomAria} data-qa-anchor=""
-          aria-describedby={preview.open?.path === e.path ? PREVIEW_ID : undefined}
-          onClick={(ev) => {
-            const frame = ev.currentTarget.closest('figure')?.querySelector('.qa-video-frame');
-            preview.openAt(e, frame ?? ev.currentTarget, ev.currentTarget);
-          }}><Icon name="maximize"/> {t.card.qa.zoom}</button>
+        {!maximized && (
+          <button type="button" className="qa-zoom" aria-label={t.card.qa.zoomAria} data-qa-anchor=""
+            aria-describedby={preview.open?.path === e.path ? PREVIEW_ID : undefined}
+            onClick={(ev) => {
+              const frame = ev.currentTarget.closest('figure')?.querySelector('.qa-video-frame');
+              preview.openAt(e, frame ?? ev.currentTarget, ev.currentTarget);
+            }}><Icon name="maximize"/> {t.card.qa.zoom}</button>
+        )}
         {/* Also here, not only in the big view: a video at 0,25× with no
             visible control is a mystery, and this copy is the one the keyboard
             can reach — the portal lives at the end of `body`. */}
         <SpeedBar rate={rate} onRate={setRate} />
       </div>
       {caption}
+      {taken(e)}
     </figure>
   );
   // «1 min from 0:12» / «30 s from 1:05»: a static stretch the video dropped.
@@ -206,6 +258,8 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
           <code>{step.id}</code>
           <span className="qa-what">{step.what}</span>
           {step.longWait && <span className="tag">{t.card.qa.longWait}</span>}
+          <ListenButton voice={voice} id={`${said}step:${step.id}`} blocks={stepBlocks(step, r, speechLabels)}
+            label={fill(t.card.qa.listenStep, { id: step.id })} className="sp-listen" />
         </div>
         <div className="qa-expect">{fill(t.card.qa.expect, { expect: step.expect })}</div>
         {r?.note && <div className="qa-note">{r.note}</div>}
@@ -228,9 +282,13 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
   };
   const services = Object.values(task.stack?.services ?? {});
   const live = task.stack?.status === 'running' && services.some((s) => s.healthy);
+  const verdictText = !results ? null
+    : results.verdict === 'pass' ? t.card.qa.verdictPass
+      : results.verdict === 'fail' ? plural(results.counts.failed, t.card.qa.verdictFail)
+        : plural(results.counts.unverified, t.card.qa.verdictUnverified);
 
   return (
-    <section className="subpanel subpanel-qa">
+    <section className={`subpanel subpanel-qa${maximized ? ' is-maximized' : ''}`}>
       <header>
         <h3><Icon name="compass"/> Browser QA · #{task.issue}</h3>{/* i18n-ok: Browser QA is a product name */}
         <div className="sp-actions">
@@ -238,6 +296,7 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
             title={live ? t.card.qa.runLive : t.card.qa.runCold}>
             {busy ? t.card.qa.running : results ? <><Icon name="refresh"/> {t.card.qa.rerun}</> : <><Icon name="play"/> {t.card.qa.run}</>}
           </button>
+          <MaximizeButton maximized={maximized} onToggle={onMaximize} />
           <button type="button" className="btn btn-close" onClick={onClose} aria-label={t.common.close} title={t.common.close}><Icon name="x"/></button>
         </div>
       </header>
@@ -272,8 +331,10 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
 
         {results && (
           <p className={`qa-verdict qa-${results.verdict}`}>
-            <StatusIcon status={results.verdict} /> {results.verdict === 'pass' ? t.card.qa.verdictPass : results.verdict === 'fail' ? plural(results.counts.failed, t.card.qa.verdictFail) : plural(results.counts.unverified, t.card.qa.verdictUnverified)}
-            {qa.ranAt && <span className="muted"> · {formatDateTime(qa.ranAt)}</span>}
+            <StatusIcon status={results.verdict} /> {verdictText}
+            {qa.ranAt && <span className="muted qa-ran-at"> · <DateStamp ts={qa.ranAt} /></span>}
+            <ListenButton voice={voice} id={`${said}verdict`} blocks={verdictBlocks(verdictText, results.summary)}
+              label={t.card.qa.listenVerdict} className="sp-listen" />
             {results.summary && <span className="qa-summary">{results.summary}</span>}
           </p>
         )}
@@ -289,6 +350,9 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
                   <div className="qa-scenario-head">
                     <span className={`qa-scenario-status qa-${status}`}><StatusIcon status={status} /></span>
                     <span className="qa-scenario-title">{group.title}</span>
+                    <ListenButton voice={voice} id={`${said}scenario:${group.steps[0].id}`}
+                      blocks={scenarioBlocks(group.title, group.steps, byStep, speechLabels)}
+                      label={fill(t.card.qa.listenScenario, { title: group.title })} className="sp-listen" />
                   </div>
                   <ol className="qa-steps">{group.steps.map(stepItem)}</ol>
                 </li>
@@ -316,6 +380,8 @@ export default function BrowserQaPanel({ task, onClose, onStartStack }) {
             ))}
           </p>
         )}
+
+        <RunHistory project={task.project} issue={task.issue} kind="qa" onViewLog={onViewLog} />
       </div>
 
       {preview.open && preview.anchor && (

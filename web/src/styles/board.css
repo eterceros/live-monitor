@@ -141,6 +141,20 @@
   cursor: pointer;
 }
 .bd-more:hover { color: var(--text); }
+/* Apps serving in the columns out of view: the band's solid green, icon and count. */
+.bd-more-apps {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--app);
+  color: var(--on-app);
+  font-weight: 700;
+}
+.bd-more-apps > svg { width: 11px; height: 11px; }
 
 /* ---- the project chat card ---- */
 .bd-project {

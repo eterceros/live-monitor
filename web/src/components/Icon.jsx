@@ -5,8 +5,8 @@ import {
   CircleX, Circle, ClipboardList, Command, Compass, Construction, Copy, Ellipsis, ExternalLink, Eye, EyeOff,
   File, FileCode, FilePen, FileText, Film, Flame, FlaskConical, Folder, FolderGit2, GitBranch,
   GitPullRequest, Hand, History, Hourglass, Image, Inbox, Info, KeyRound, LayoutGrid, Layers, Lightbulb, Link,
-  LoaderCircle, Lock, MapPin, Maximize2, Menu, MessageSquare, Mic, Minimize2, Minus, Moon, Palette,
-  Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, Puzzle, Recycle, Redo2, RefreshCw, Repeat, Reply, Rocket,
+  LoaderCircle, LocateFixed, Lock, MapPin, Maximize2, Menu, MessageSquare, Mic, Minimize2, Minus, Moon, Palette,
+  Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, Puzzle, Radio, Recycle, Redo2, RefreshCw, Repeat, Reply, Rocket,
   RotateCcw, ScrollText, Search, Server, Settings, SkipForward, Slash, SlidersHorizontal, Sprout, Terminal,
   Timer, Trash2, TreeDeciduous, TriangleAlert, OctagonAlert, Truck, Undo2, User, Volume2, VolumeX, Wrench, X, Zap,
 } from 'lucide-react';
@@ -117,6 +117,8 @@ import {
  *   ⋯                    more             Ellipsis         (overflow / more)
  *   (none)               sliders          SlidersHorizontal (settings, filters)
  *   (none)               moon             Moon             (dark theme marker)
+ *   (none)               radio            Radio            (a task's app is serving)
+ *   (none)               locate           LocateFixed      (go to a card on the board)
  *
  * An unknown `name` is drawn as the plain text it is, so a screen can migrate
  * one glyph at a time and a literal emoji keeps working until it is replaced.
@@ -226,6 +228,8 @@ const ICONS = {
   more: Ellipsis,
   sliders: SlidersHorizontal,
   moon: Moon,
+  radio: Radio,
+  locate: LocateFixed,
 };
 
 export const ICON_NAMES = Object.keys(ICONS);

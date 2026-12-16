@@ -64,6 +64,7 @@ import { filesRouter } from './files.js';
 import { leftoversRouter } from './leftovers.js';
 import { browseRouter } from './browse.js';
 import { sendEvidence } from './qa.js';
+import { runsOf, RUN_KINDS } from './runs.js';
 import {
   upgradeRouter, upgradeGuard, currentUpgradeState, upgradeEvents, resumeOnBoot, startUpgradeChecks,
   upgradeHoldsNewWork, upgradeHooks, idleReasons, bundledCliPath,
@@ -280,6 +281,9 @@ const publicTask = (t, known = machines()) => {
     ...t,
     log: undefined,
     demoSteps: undefined,
+    demoStepsAt: undefined,
+    // Up to 50 run records (`runs.js`): asked for by the history when it opens.
+    runs: undefined,
     // Bookkeeping of which comments were read: server only, and it only grows.
     seenComments: undefined,
     workComments: undefined,
@@ -1014,6 +1018,13 @@ app.post('/api/chat-tabs/close', (req, res) => {
 });
 
 app.get('/api/projects/:project/tasks/:issue/log', withTask((task, _req, res) => res.json({ log: task.log })));
+// The Browser QA and demo executions of one task, newest first (`runs.js`):
+// metadata only, never results or evidence. `?kind=qa|demo` narrows it.
+app.get('/api/projects/:project/tasks/:issue/runs', withTask((task, req, res) => {
+  const kind = req.query.kind ? String(req.query.kind) : null;
+  if (kind && !RUN_KINDS.includes(kind)) return res.status(400).json({ error: `kind must be one of ${RUN_KINDS.join(', ')}` });
+  return res.json({ runs: runsOf(task, kind) });
+}));
 // The timeline of one task: every span plus the totals. An old task has none.
 app.get('/api/projects/:project/tasks/:issue/timings', withTask((task, _req, res) => res.json({
   timings: Array.isArray(task.timings) ? task.timings : [],
@@ -1238,7 +1249,7 @@ app.post('/api/projects/:project/tasks/:issue/chats/:chatId/plan/continue', with
   }
 }));
 app.get('/api/projects/:project/tasks/:issue/demo', withTask((task, _req, res) =>
-  res.json({ demoSteps: task.demoSteps, busy: task.demoBusy, demo: task.demo ?? 'auto' })));
+  res.json({ demoSteps: task.demoSteps, demoStepsAt: task.demoStepsAt ?? null, busy: task.demoBusy, demo: task.demo ?? 'auto' })));
 // The card's switch for the demo phase. Only the pipeline reads it, at the
 // start of its PR step (`demoWanted`), before the PR; POST /demo still
 // generates the steps with it off, because a click is explicit.
@@ -1288,8 +1299,8 @@ app.get('/api/projects/:project/tasks/:issue/qa/evidence/*rel', withTask(async (
 
 app.post('/api/projects/:project/tasks/:issue/demo', withTask(async (task, _req, res) => {
   try {
-    await generateDemoSteps(task);
-    res.json({ demoSteps: task.demoSteps });
+    await generateDemoSteps(task, null, { trigger: 'button' });
+    res.json({ demoSteps: task.demoSteps, demoStepsAt: task.demoStepsAt ?? null });
   } catch (e) {
     res.status(e.status ?? 400).json({ error: e.message });
   }

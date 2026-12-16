@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Recognition, dictationSupport, dropMic, recognitionLang, takeMic } from './useDictation.js';
 import { detailCommand, isStopCommand, pickVoice, toUtterances } from './voice.js';
 import { onVoicePrefsChange, readVoiceListen, readVoiceName, readVoiceRate } from './voicePrefs.js';
+import { claimVoice, releaseVoice, voiceOwner } from './speechOwner.js';
 
 /**
  * Why the browser's own synthesiser: like the dictation, it costs nothing and
@@ -45,6 +46,13 @@ const BCP47 = { es: 'es-ES', en: 'en-US', fr: 'fr-FR', de: 'de-DE' };
  * request for more or less detail or a repeat silences it and is handed to
  * `onCommand`, which sends it. It listens in the language of the browser, like
  * the dictation, and it needs headphones, or the chat would hear itself.
+ *
+ * One voice per page (`speechOwner.js`): starting to speak here silences
+ * whichever other `useSpeech` was talking, and its queue does not carry on
+ * after ours. Every utterance belongs to a generation of this instance; a
+ * stop, or being silenced, starts a new one, so the `end` the browser fires
+ * for a cancelled sentence — late, after the next one has started — is
+ * ignored instead of moving a queue that is no longer its own.
  */
 export function useSpeech({ onCommand = null } = {}) {
   const commandRef = useRef(onCommand);
@@ -55,6 +63,12 @@ export function useSpeech({ onCommand = null } = {}) {
   // Whether one of OUR sentences is in flight. `speechSynthesis.speaking` is not asked: a phone can leave the silent unlocking word «speaking» for good, and the reply would wait behind it forever.
   const playing = useRef(false);
   const listener = useRef(null);
+  // Which run of sentences an utterance's callbacks belong to (see above).
+  const gen = useRef(0);
+  // This instance as the page's voice sees it. `silence` is filled in below,
+  // once the functions it calls exist; the object itself never changes.
+  const me = useRef(null);
+  if (!me.current) me.current = { silence: () => {}, speaking: () => playing.current || queue.current.length > 0 };
 
   const stopListening = useCallback(() => {
     const entry = listener.current;
@@ -65,12 +79,27 @@ export function useSpeech({ onCommand = null } = {}) {
   }, []);
 
   const stop = useCallback(() => {
+    gen.current += 1;
+    const mine = playing.current || voiceOwner() === me.current;
     queue.current = [];
     playing.current = false;
     stopListening();
-    if (speechSupport()) window.speechSynthesis.cancel();
+    releaseVoice(me.current);
+    // Only our own sentence is cut: another panel may be the one talking, and
+    // a stop here (a tab changing, a panel closing) is not a stop there.
+    if (mine && speechSupport()) window.speechSynthesis.cancel();
     if (alive.current) setSpeaking(false);
   }, [stopListening]);
+
+  // Another `useSpeech` took the voice: drop everything without touching the
+  // synthesiser, which the new owner cancels as it starts.
+  me.current.silence = () => {
+    gen.current += 1;
+    queue.current = [];
+    playing.current = false;
+    stopListening();
+    if (alive.current) setSpeaking(false);
+  };
 
   const listenForStop = useCallback(() => {
     if (listener.current || !readVoiceListen() || !dictationSupport().ok) return;
@@ -107,10 +136,13 @@ export function useSpeech({ onCommand = null } = {}) {
     if (item === undefined) {
       playing.current = false;
       stopListening();
+      releaseVoice(me.current);
       if (alive.current) setSpeaking(false);
       return;
     }
     playing.current = true;
+    const mine = gen.current;
+    const current = () => mine === gen.current;
     const utterance = new window.SpeechSynthesisUtterance(item.text);
     const voice = pickVoice(window.speechSynthesis.getVoices(), readVoiceName(), item.lang);
     if (voice) { utterance.voice = voice; utterance.lang = voice.lang; } else if (item.lang) utterance.lang = BCP47[item.lang] ?? item.lang;
@@ -118,17 +150,25 @@ export function useSpeech({ onCommand = null } = {}) {
     // The command microphone opens once the voice is actually sounding, never
     // before: a phone that opens a microphone first switches its audio to the
     // call route and the reply is never heard. It is a no-op while it listens.
-    utterance.onstart = () => listenForStop();
-    utterance.onend = next;
-    utterance.onerror = () => { if (queue.current.length) next(); else { playing.current = false; if (alive.current) setSpeaking(false); } };
+    utterance.onstart = () => { if (current()) listenForStop(); };
+    utterance.onend = () => { if (current()) next(); };
+    utterance.onerror = () => {
+      if (!current()) return;
+      if (queue.current.length) next();
+      else { playing.current = false; releaseVoice(me.current); if (alive.current) setSpeaking(false); }
+    };
     window.speechSynthesis.speak(utterance);
   }, [stopListening, listenForStop]);
 
-  const speak = useCallback((blocks) => {
+  const speak = useCallback((blocks, { fallbackLang = null } = {}) => {
     if (!speechSupport()) return;
-    // A summary the detection cannot place is read in the browser's language.
-    const parts = toUtterances(blocks, recognitionLang().slice(0, 2).toLowerCase());
+    // A summary the detection cannot place is read in the browser's language,
+    // unless the caller names another: the Browser QA and Demo panels name the
+    // board's, since their short labels are the board's words.
+    const parts = toUtterances(blocks, fallbackLang ?? recognitionLang().slice(0, 2).toLowerCase());
     if (!parts.length) return;
+    // Ours from now on: whoever else was talking stops, queue and all.
+    claimVoice(me.current);
     const idle = !playing.current;
     queue.current.push(...parts);
     setSpeaking(true);
@@ -146,7 +186,15 @@ export function useSpeech({ onCommand = null } = {}) {
     alive.current = true;
     // Only our own sentence is cut: the synthesiser is the page's, and another
     // voice (the chat's, under a dialog that closes) may be speaking.
-    return () => { alive.current = false; queue.current = []; stopListening(); if (playing.current && speechSupport()) window.speechSynthesis.cancel(); };
+    return () => {
+      alive.current = false;
+      gen.current += 1;
+      queue.current = [];
+      stopListening();
+      releaseVoice(me.current);
+      if (playing.current && speechSupport()) window.speechSynthesis.cancel();
+      playing.current = false;
+    };
   }, [stopListening]);
 
   return { speaking, speak, stop };

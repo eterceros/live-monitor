@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { connectWs, api, reportView, reportLanguage } from './api.js';
 import Board from './components/Board.jsx';
 import NoProjectState from './components/NoProjectState.jsx';
@@ -37,9 +37,12 @@ import { requestLoginRenew } from './loginChip.js';
 import { useQuotaClock } from './components/QuotaChip.jsx';
 import { BUSY_STATES, phaseLabel } from './status.js';
 import { useSidePanel } from './useSidePanel.js';
+import { escapeClaimed, isScrollIntent, maximizedAfter, restoreScroll, scrollSnapshot, scrollsToRestore, toggleMaximized } from './maximize.js';
+import { someoneSpeaking } from './speechOwner.js';
 import { useDialog } from './useDialog.jsx';
 import { lastChatOf, rememberChat } from './lastChat.js';
 import { pickActiveProject, readActiveProject, rememberActiveProject, rememberNoProject } from './activeProject.js';
+import { waitForElement, focusTarget, LOCATE_WAIT_MS } from './locateCard.js';
 import { cardId, holderKey, holderTabEntry, keyOf, parseHolderTab, taskKey } from './taskKey.js';
 import { parseQuery, matchTask, isExempt } from './boardFilter.js';
 import { useFileViewerScope } from './viewer/FileViewer.jsx';
@@ -142,6 +145,11 @@ export default function App() {
   const [demoIssue, setDemoIssue] = useState(null);
   const [qaIssue, setQaIssue] = useState(null);
   const [logIssue, setLogIssue] = useState(null);
+  // The one run the log shows (from a run history's «view log»), or null for all of it.
+  const [logRunId, setLogRunId] = useState(null);
+  // Which panel of the side column covers the whole screen: null, 'chat', 'qa'
+  // or 'demo'. This screen's own and never stored (see maximize.js).
+  const [maxPanel, setMaxPanel] = useState(null);
   const [timelineIssue, setTimelineIssue] = useState(null);
   const [metricsOpen, setMetricsOpen] = useState(false);
   // The project dialogs live here: the empty state, the bar and the manager all open them.
@@ -992,6 +1000,34 @@ export default function App() {
     }
   };
   const jumpToAwaiting = (task) => { if (task) openAwaiting(task); };
+  // «Ir» of the «apps en marcha» list: the same jump as «esperan» (the project
+  // first, the card centred once painted) and the flash of the Completadas
+  // strip (`.tc.is-located`); the focus lands in the card's app band. A card
+  // not painted yet is made visible first: the search that hides it is cleared,
+  // and a finished one asks the Completadas strip to open on its page
+  // (`locateReq`). Then it waits for the card itself, not a fixed delay.
+  const [locateReq, setLocateReq] = useState(null);
+  const goToApp = (task) => {
+    const id = cardId(task.project, task.issue);
+    if (task.project !== activeProject) selectProject(task.project);
+    if (!document.getElementById(id) && query.trim()) setQuery('');
+    const req = { project: task.project, issue: task.issue, at: Date.now() };
+    setLocateReq(req);
+    waitForElement(id, { timeoutMs: LOCATE_WAIT_MS }).then((el) => {
+      // Consumed once, found or not: a strip mounted later, or this task
+      // finishing later, must not replay the jump.
+      setLocateReq((cur) => (cur === req ? null : cur));
+      if (!el) return;
+      const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches; // i18n-ok: media query
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: still ? 'auto' : 'smooth' });
+      el.classList.remove('is-located');
+      void el.offsetWidth; // restart the flash when it is pressed twice
+      el.classList.add('is-located');
+      setTimeout(() => el.classList.remove('is-located'), 1400);
+      focusTarget(el)?.focus({ preventScroll: true });
+    });
+  };
+  const stopApp = (task) => api.stopStack(task.project, task.issue).catch(say);
   // A harmful request opens itself, whatever else the task is waiting for.
   const openDanger = (task, reviewId) => {
     if (task.project !== activeProject) selectProject(task.project);
@@ -1013,6 +1049,108 @@ export default function App() {
   const timelineTask = visible.find((t) => t.issue === timelineIssue) ?? null;
   const crTask = crView ? visible.find((t) => t.issue === crView.issue && (!crView.project || t.project === crView.project)) ?? null : null;
   const sideOpen = chatTask || demoTask || qaTask || logTask || timelineTask || crTask;
+
+  // ---- One panel of the column over the whole screen (see maximize.js) ----
+  // Nothing moves and nothing remounts: the panel only changes class, so a
+  // draft, a scroll or a video's place survive. What it covers is made inert.
+  const appRef = useRef(null);
+  const asideRef = useRef(null);
+  const maxRef = useRef(maxPanel);
+  maxRef.current = maxPanel;
+  // The column's scroll positions when a panel went big, given back on restore:
+  // the others grow while it is out of the flow, and a scroll at its end would
+  // come back short.
+  const savedScroll = useRef(null);
+  const bigPanel = useRef(null);
+  const toggleMax = (panel) => {
+    const next = toggleMaximized(maxPanel, panel);
+    if (!maxPanel && next) savedScroll.current = scrollSnapshot(asideRef.current);
+    setMaxPanel(next);
+  };
+  // A log asked for from a run history: that task's log, that run only. It
+  // restores here, on the click: the same log already open changes no key,
+  // and the log would stay hidden under the big panel.
+  const openRunLog = (issue, runId) => { setMaxPanel(null); setLogIssue(issue); setLogRunId(runId ?? null); side.expand(); };
+  // What each panel shows: the maximized one gives way when it closes, or
+  // when another one opens or changes (what was just opened must be seen).
+  const panelKeys = JSON.stringify({
+    chat: chatTask ? taskKey(chatTask) : null,
+    qa: qaTask ? taskKey(qaTask) : null,
+    demo: demoTask ? taskKey(demoTask) : null,
+    log: logTask ? `${taskKey(logTask)}:${logRunId ?? ''}` : null,
+    timeline: timelineTask ? taskKey(timelineTask) : null,
+    cr: crTask ? `${taskKey(crTask)}:${crView?.reviewId ?? ''}` : null,
+  });
+  const lastPanelKeys = useRef(panelKeys);
+  useEffect(() => {
+    const prev = JSON.parse(lastPanelKeys.current);
+    lastPanelKeys.current = panelKeys;
+    setMaxPanel((cur) => maximizedAfter(cur, prev, JSON.parse(panelKeys)));
+  }, [panelKeys]);
+  // A column collapsed to its rail has nothing to show big.
+  useEffect(() => { if (side.collapsed) setMaxPanel(null); }, [side.collapsed]);
+  // Escape restores, but only if nothing else takes it. The snapshot is taken
+  // first, in the capture phase (this listener is registered once, at mount,
+  // before any dialog's or microphone's): by the time the key bubbles back up,
+  // the popover or the preview it closed is already gone from the page.
+  const escTaken = useRef(false);
+  useEffect(() => {
+    const snapshot = (e) => {
+      if (e.key === 'Escape') escTaken.current = escapeClaimed(document, { speaking: someoneSpeaking() });
+    };
+    const restore = (e) => {
+      if (e.key !== 'Escape' || !maxRef.current || escTaken.current || e.defaultPrevented) return;
+      setMaxPanel(null);
+    };
+    window.addEventListener('keydown', snapshot, true);
+    window.addEventListener('keydown', restore);
+    return () => {
+      window.removeEventListener('keydown', snapshot, true);
+      window.removeEventListener('keydown', restore);
+    };
+  }, []);
+  // Everything the big panel covers goes inert — the board, the bars, the
+  // other panels of the column — so neither Tab nor a screen reader lands
+  // under it. Run after every render: a panel can mount while one is big.
+  const madeInert = useRef(new Set());
+  useLayoutEffect(() => {
+    const covered = new Set();
+    const root = appRef.current;
+    const aside = asideRef.current;
+    const big = maxPanel && aside ? aside.querySelector(':scope > .is-maximized') : null;
+    if (big && root) {
+      for (const el of root.children) if (el !== aside) covered.add(el);
+      for (const el of aside.children) if (el !== big) covered.add(el);
+    }
+    for (const el of madeInert.current) {
+      if (!covered.has(el)) { el.inert = false; madeInert.current.delete(el); }
+    }
+    for (const el of covered) {
+      if (!el.inert) { el.inert = true; madeInert.current.add(el); }
+    }
+  });
+  // Restore: the scrolls of the column as they were — the big panel's too,
+  // unless the reader scrolled it while it was big (see scrollsToRestore).
+  const readerScrolled = useRef(false);
+  useLayoutEffect(() => {
+    if (maxPanel) {
+      const big = asideRef.current?.querySelector(':scope > .is-maximized') ?? null;
+      bigPanel.current = big;
+      readerScrolled.current = false;
+      if (!big) return undefined;
+      const mark = (e) => { if (isScrollIntent(e, big)) readerScrolled.current = true; };
+      const kinds = ['wheel', 'touchmove', 'keydown', 'pointerdown'];
+      for (const k of kinds) big.addEventListener(k, mark, { capture: true, passive: true });
+      return () => { for (const k of kinds) big.removeEventListener(k, mark, { capture: true }); };
+    }
+    const saved = savedScroll.current;
+    savedScroll.current = null;
+    if (saved) {
+      for (const entry of scrollsToRestore(saved, bigPanel.current, { readerScrolled: readerScrolled.current })) restoreScroll(entry);
+    }
+    bigPanel.current = null;
+    return undefined;
+  }, [maxPanel]);
 
   // Board search. Filters ONLY the board's columns; panels and dialogs keep
   // resolving against `visible`. Tasks waiting on the user or open in a
@@ -1078,7 +1216,8 @@ export default function App() {
 
   return (
     <div
-      className={`app ${sideOpen ? 'with-side' : ''} ${side.collapsed ? 'side-collapsed' : ''}`}
+      ref={appRef}
+      className={`app ${sideOpen ? 'with-side' : ''} ${side.collapsed ? 'side-collapsed' : ''}${maxPanel ? ' has-max' : ''}`}
       style={sideOpen ? { '--side-width': `${side.width}px` } : undefined}
     >
       <Topbar
@@ -1107,6 +1246,7 @@ export default function App() {
         machines={machines} perMachine={perMachine}
         onSetMachineMax={(name, n) => saveSettings({ machineLimits: { [name]: n } })}
         allTasks={shown} projectTasks={visible} usage={usage} quota={quota} now={quotaNow} onRefreshUsage={refreshUsage}
+        onGoToApp={goToApp} onStopApp={stopApp}
       />
 
       {dataHealth.some((d) => !hiddenHealth.has(d.id)) && (
@@ -1132,6 +1272,7 @@ export default function App() {
       {activeProject || !loaded ? (
         <Board
           tasks={boardTasks}
+          locateReq={locateReq}
           loading={!loaded}
           polling={buscando}
           onPollNow={runPoll}
@@ -1152,7 +1293,7 @@ export default function App() {
           onQa={(issue) => { setQaIssue(issue); side.expand(); }}
           onSetBrowserQa={(issue, mode) => api.setBrowserQa(activeProject, issue, mode).catch(say)}
           onSetDemo={(issue, mode) => api.setDemo(activeProject, issue, mode).catch(say)}
-          onLog={(issue) => { setLogIssue(issue); side.expand(); }}
+          onLog={(issue) => { setLogIssue(issue); setLogRunId(null); side.expand(); }}
           onTimeline={(issue) => { setTimelineIssue(issue); side.expand(); }}
           onReady={(issue) => markReady(activeProject, issue)}
           onReviewer={() => setReviewerSettings(activeProject)}
@@ -1244,7 +1385,8 @@ export default function App() {
           }}
           onCreateWorktree={(issue) => createWorktree(activeProject, issue)}
           onAuthorise={authoriseTask}
-          onStartStack={(issue) => api.startStack(activeProject, issue).catch(say)}
+          // Rethrown after saying it: the card's band holds «Iniciando…» until the push or the failure.
+          onStartStack={(issue) => api.startStack(activeProject, issue).catch((e) => { say(e); throw e; })}
           onStopStack={(issue) => api.stopStack(activeProject, issue).catch(say)}
           onDeleteWorktree={async (issue) => {
             const go = await ask({
@@ -1393,7 +1535,7 @@ export default function App() {
       )}
 
       {sideOpen && (
-        <aside className="side">
+        <aside className={`side${maxPanel ? ' has-max' : ''}`} ref={asideRef}>
           {/* Drag the edge to resize; the tab collapses the panel to a rail so
               the board can use the whole window without closing anything. */}
           {!side.collapsed && (
@@ -1436,8 +1578,12 @@ export default function App() {
                   // one on the panel's left edge is far away when it is wide.
                   onCollapse={collapseSide}
                   phone={side.phone}
+                  maximized={maxPanel === 'chat'}
+                  onMaximize={() => toggleMax('chat')}
                 />
               )}
+              maximized={maxPanel === 'chat'}
+              onMaximize={() => toggleMax('chat')}
               onSelectChat={(id) => {
                 // Las pestañas «+» y «⑂» no son pestañas: son acciones que
                 // crean una conversación y te llevan a ella.
@@ -1468,6 +1614,9 @@ export default function App() {
           {qaTask && (
             <BrowserQaPanel
               task={qaTask}
+              maximized={maxPanel === 'qa'}
+              onMaximize={() => toggleMax('qa')}
+              onViewLog={(runId) => openRunLog(qaTask.issue, runId)}
               onClose={() => setQaIssue(null)}
               onStartStack={(issue) => api.startStack(qaTask.project, issue).catch(say)}
             />
@@ -1475,6 +1624,9 @@ export default function App() {
           {demoTask && (
             <DemoPanel
               task={demoTask}
+              maximized={maxPanel === 'demo'}
+              onMaximize={() => toggleMax('demo')}
+              onViewLog={(runId) => openRunLog(demoTask.issue, runId)}
               onClose={() => setDemoIssue(null)}
               onStartStack={(issue) => api.startStack(demoTask.project, issue).catch(say)}
             />
@@ -1534,7 +1686,7 @@ export default function App() {
               onClose={() => setDecideView(null)}
             />
           )}
-          {logTask && <LogPanel task={logTask} onClose={() => setLogIssue(null)} />}
+          {logTask && <LogPanel task={logTask} runId={logRunId ?? undefined} onShowAll={() => setLogRunId(null)} onClose={() => { setLogIssue(null); setLogRunId(null); }} />}
           {timelineTask && <TimelinePanel task={timelineTask} onClose={() => setTimelineIssue(null)} />}
         </aside>
       )}

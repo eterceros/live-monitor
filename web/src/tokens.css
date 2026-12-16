@@ -160,6 +160,14 @@
 
   /* solid fills and the text on them */
   --on-amber: #0b0f14;                                  /* text on solid amber */
+  /* a task's app serving (the card's app band, the «apps en marcha» cell):
+     solid green with ink on it, the only green block with text on the board */
+  --app: #64de8c;                                       /* = --green */
+  --on-app: #06200f;                                    /* ink on --app: 11.6:1 */
+  --app-well: rgba(0, 0, 0, 0.16);                      /* chips and buttons sunk into --app */
+  --app-well-hover: rgba(0, 0, 0, 0.26);
+  --app-stripe: rgba(100, 222, 140, 0.13);              /* the stripes of an app starting */
+  --app-ink: #64de8c;                                   /* small green text on a green tint (AA) */
   --danger-solid: #c92f33;                              /* solid destructive confirm */
   --amber-soft-fg: #fbcb71;                             /* sub-title of the "waiting for you" count */
   /* who speaks in the chat: you, Claude, the board (label + time colour) */
@@ -288,6 +296,12 @@
 
   /* solid fills and the text on them */
   --on-amber: #ffffff;                 /* #9a6200 is dark: white text, 4.9:1 */
+  --app: #1d7f45;                      /* = --green */
+  --on-app: #ffffff;                   /* on #1d7f45: 5.0:1 */
+  --app-well: rgba(0, 0, 0, 0.18);
+  --app-well-hover: rgba(0, 0, 0, 0.28);
+  --app-stripe: rgba(29, 127, 69, 0.13);
+  --app-ink: #156236;                  /* --green is 4.0:1 on its tint: darker for small text */
   --danger-solid: #c42f2f;
   --amber-soft-fg: #7a4d00;
   --who-you: #005b6d;

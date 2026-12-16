@@ -617,6 +617,28 @@ export function listEvidence(files, { steps = [] } = {}) {
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
+ * When each piece of evidence was captured, by path: what `withTakenAt` reads.
+ * Taken from an earlier `task.qa.evidence`, so a carried file keeps the time
+ * of the attempt that recorded it rather than a later one.
+ */
+export function evidenceTakenAt(evidence) {
+  const out = {};
+  for (const e of Array.isArray(evidence) ? evidence : []) if (e?.path && e.takenAt) out[e.path] = e.takenAt;
+  return out;
+}
+
+/**
+ * `listEvidence`'s items with `takenAt` (ISO time the file was written, from
+ * its mtime) where one is known. Read BEFORE a video is condensed: the
+ * condensed copy is written later and would carry that later time.
+ */
+export const withTakenAt = (evidence, takenAt = {}) =>
+  evidence.map((e) => (takenAt[e.path] ? { ...e, takenAt: takenAt[e.path] } : e));
+
+/** Whether a path under the QA folder is a screenshot or a video. */
+export const isEvidenceFile = (f) => /\.(png|jpg|jpeg|webm|mp4)$/i.test(f);
+
+/**
  * The single byte range a request asks for, or what to do instead of one.
  *
  * `null` when there is no header, `'invalid'` when it is multi-range or does

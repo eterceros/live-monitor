@@ -1,10 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import TaskCard from './TaskCard.jsx';
 import CompletedRail from './CompletedRail.jsx';
 import Icon from './Icon.jsx';
 import SparkColumns from './charts/SparkColumns.jsx';
 import { completedByDay } from '../kpiView.js';
 import { taskKey } from '../taskKey.js';
+import { isFreshLocate } from '../locateCard.js';
 import {
   ALL, DEFAULT_PAGE_SIZE, clampPage, normalizePageSize, pageCount, pageSlice, pageWindow,
   serializePageSize, sortDone,
@@ -24,7 +25,7 @@ const readPageSize = () => {
 // The "Completadas" strip under the columns: collapsible, paginated, with the
 // rail map. `done` is the already-placed list of finished tasks; the board owns
 // the placement rules, the strip owns everything about showing them.
-export default function CompletedStrip({ done, doneTotal, query, parsed, actions }) {
+export default function CompletedStrip({ done, doneTotal, query, parsed, actions, locateReq = null }) {
   const t = useStrings();
   // Completed work is reference material, not the day's work: collapsing it
   // gives the columns the height back, and the choice is remembered.
@@ -101,6 +102,26 @@ export default function CompletedStrip({ done, doneTotal, query, parsed, actions
       go();
     }
   };
+
+  // «Ir» of the apps list asks for one card (App.goToApp): open the strip and
+  // turn to the page that holds it; App then waits for the card and flashes it.
+  const handledReq = useRef(null);
+  useEffect(() => {
+    // Fresh only: App clears it once the card is found or the wait ends, and a
+    // stale one (a strip remounted later) must not open anything.
+    if (!isFreshLocate(locateReq) || handledReq.current === locateReq) return;
+    const at = doneSorted.findIndex((x) => x.project === locateReq.project && x.issue === locateReq.issue);
+    // Not here (yet): a project just switched to may paint its tasks a render later.
+    if (at < 0) return;
+    handledReq.current = locateReq;
+    if (doneCollapsed) {
+      setDoneCollapsed(false);
+      try { localStorage.setItem(DONE_KEY, '0'); } catch { /* private mode */ }
+    }
+    if (!parsed && pageSize !== ALL) setPage(Math.floor(at / pageSize) + 1);
+    // Only a new request moves the strip (`handledReq`), not every poll that re-renders it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locateReq, doneSorted.length]);
 
   // Last two weeks, for the strip's own summary. Counted over what the strip
   // holds, so a search narrows it too.

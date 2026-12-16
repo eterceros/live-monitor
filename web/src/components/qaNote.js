@@ -46,3 +46,24 @@ export function qaClearedForRun(qa) {
   for (const key of ['initial', 'ui', 'triageStack']) if (qa?.[key] !== undefined) kept[key] = qa[key];
   return kept;
 }
+
+/**
+ * What a poll brings, as the panel shows it while a pass it started is on its
+ * way. The click hides the earlier results at once (`qaClearedForRun`), but
+ * the server only clears them when the pass gets going — on a slow remote
+ * runner, several polls later — and a poll in between would put them back on
+ * screen as if they were this pass's. So while `staleRunId` is set (the
+ * `runId` on screen at the click, `null` if it had none), a `qa` still
+ * carrying that run is shown cleared. A different `runId` is the new pass:
+ * shown as it is. `staleRunId === undefined` means nothing is hidden: the
+ * panel sets it back once the click's request ends, so a refused click gets
+ * the earlier results back, since nothing was deleted.
+ *
+ * @param {{ qa?: object|null }|null} info the answer of `GET …/qa`.
+ * @param {string|null|undefined} staleRunId
+ */
+export function qaShownFromPoll(info, staleRunId) {
+  if (staleRunId === undefined || !info?.qa) return info;
+  if ((info.qa.runId ?? null) !== staleRunId) return info;
+  return { ...info, qa: qaClearedForRun(info.qa) };
+}
