@@ -323,14 +323,21 @@ export const api = {
     send(`${T(project, issue)}/change-requests/${reviewId}/followups/${kind}/${action}`, body),
   setActiveCr: (project, issue, reviewId, active, acceptRisk = false) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/active`, acceptRisk ? { active, acceptRisk } : { active }),
-  resolveCr: (project, issue, reviewId, force = false) =>
-    send(`${T(project, issue)}/change-requests/${reviewId}/resolve`, { force }),
+  resolveCr: (project, issue, reviewId, force = false, requestReview = true) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/resolve`, { force, requestReview }),
   draftCrAnswer: (project, issue, reviewId) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/draft-answer`),
   publishCrAnswer: (project, issue, reviewId) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/publish-answer`),
-  draftCrReplies: (project, issue, reviewId) =>
-    send(`${T(project, issue)}/change-requests/${reviewId}/draft-replies`),
+  draftCrReplies: (project, issue, reviewId, language) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/draft-replies`, { language }),
+  // One drafted reply: `patch` is `{ decision?, body? }`; `rewrite` and `explain` answer through the task broadcast.
+  saveCrReply: (project, issue, reviewId, threadId, patch) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/replies/${encodeURIComponent(threadId)}`, patch),
+  rewriteCrReply: (project, issue, reviewId, threadId, body) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/replies/${encodeURIComponent(threadId)}/rewrite`, body),
+  explainCrReply: (project, issue, reviewId, threadId, body) =>
+    send(`${T(project, issue)}/change-requests/${reviewId}/replies/${encodeURIComponent(threadId)}/explain`, body),
   discardCrReplies: (project, issue, reviewId) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/discard-replies`),
   preview: () => fetch('/api/preview', { headers: authHeaders() }).then((r) => r.json()),

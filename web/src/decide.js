@@ -13,8 +13,8 @@ export const autoPoints = (cr) => (cr?.proposal?.points ?? []).filter((p) => tak
 /** The recommended choice first, the rest in their usual order. */
 export const optionsFor = (point) => [point.suggestion, ...CHOICES.filter((c) => c !== point.suggestion)];
 
-export const pageCount = (points) => Math.max(1, Math.ceil(points.length / PER_PAGE));
-export const pageOf = (points, page) => points.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
+export const pageCount = (points, per = PER_PAGE) => Math.max(1, Math.ceil(points.length / per));
+export const pageOf = (points, page, per = PER_PAGE) => points.slice(page * per, (page + 1) * per);
 
 export const acceptAll = (points) => Object.fromEntries(points.map((p) => [p.id, p.suggestion]));
 

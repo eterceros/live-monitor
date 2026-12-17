@@ -6,24 +6,23 @@ import FollowupDrafts from './FollowupDrafts.jsx';
 import { autoPoints } from '../decide.js';
 import { isCutShort, isDanger } from '../awaiting.js';
 import { useStrings } from '../i18n/useStrings.js';
-import { fill, splitAround } from '../i18n/index.js';
+import { fill, plural, splitAround } from '../i18n/index.js';
+import { hasReplies, repliesClosed, replyCount } from '../replies.js';
 import { formatDateTime } from '../i18n/format.js';
 
 /**
  * The review itself, read in the side panel next to the chat — which is where
  * it gets worked on. The card in the board only holds the controls.
  *
- * It is also where the drafted answers are read before they are published: the
- * agent writes them, but nothing reaches the reviewer until you have seen the
- * words that will carry your name.
+ * The drafted answers are read and published in their own window
+ * (RepliesDialog); here they are only counted.
  */
-export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, onAcceptRisk, onFollowup, onStart, onIgnore, onWaiting, onDraft, onDiscard, onPublish, onDraftAnswer, onPublishAnswer, pending = false }) {
+export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, onAcceptRisk, onFollowup, onStart, onIgnore, onWaiting, onDiscard, onReviewReplies, onDraftAnswer, onPublishAnswer }) {
   const t = useStrings();
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) return null;
 
   const fecha = cr.submittedAt ? formatDateTime(cr.submittedAt) : '';
-  const drafts = cr.draftReplies ?? [];
   const drafting = cr.status === 'drafting';
   const canAnswer = cr.source === 'comments' && cr.status === 'pending' && (!cr.risk || cr.risk.level === 'safe')
     && !cr.decidedAt && (cr.verdict?.points ?? []).some((p) => p.open && p.kind === 'question');
@@ -114,41 +113,17 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, 
             </div>
           </div>
         )}
-        {(drafts.length > 0 || cr.draftSummary || drafting) && (
-          <div className="cr-drafts">
-            <h4>
-              <Icon name="pencil"/> {t.card.crPanel.drafted}
+        {(replyCount(cr) > 0 || drafting) && (
+          <div className="cr-drafts cr-drafts-line">
+            <span role="status">
+              <Icon name="pencil"/> {replyCount(cr) > 0 ? plural(replyCount(cr), t.card.cr.drafted) : t.card.cr.drafting}
               {drafting && <span className="spinner" />}
-            </h4>
-            <p className="muted">{t.card.crPanel.draftsNote}</p>
-            {cr.status === 'needs_attention' && <p className="muted">{t.card.cr.notPushed}</p>}
-
-            {drafts.map((d) => (
-              <div className="cr-draft" key={d.threadId}>
-                <span className="cr-comment-where">{d.path}{d.line ? `:${d.line}` : ''}</span>
-                <Markdown text={d.body} />
-              </div>
-            ))}
-
-            {cr.draftSummary && (
-              <div className="cr-draft">
-                <span className="cr-comment-where">
-                  {drafts.length ? t.card.crPanel.summaryUnpublished : t.card.crPanel.prComment}
-                </span>
-                <Markdown text={cr.draftSummary} />
-              </div>
-            )}
-
-            {(drafts.length > 0 || cr.draftSummary) && cr.status !== 'resolved' && (
-              <div className="cr-draft-actions">
-                <button type="button" className="btn btn-primary btn-md" disabled={cr.status !== 'fixed' || pending} onClick={() => onPublish(cr.reviewId)}>
-                  <Icon name="check-circle"/> {fill(t.card.crPanel.publish, { author: cr.author })}
-                </button>
-                <button type="button" className="btn btn-md" onClick={() => onDraft(cr.reviewId)} disabled={drafting}><Icon name="refresh"/> {t.card.crPanel.redraft}</button>
-                <button type="button" className="btn btn-danger btn-sm" onClick={() => onDiscard(cr.reviewId)} disabled={drafting}>
-                  {t.card.crPanel.discard}
-                </button>
-              </div>
+              {cr.status === 'needs_attention' && <span className="muted"> · {t.card.cr.notPushed}</span>}
+            </span>
+            {hasReplies(cr) && (
+              <button type="button" className="btn btn-primary btn-md" onClick={() => onReviewReplies(cr.reviewId)}>
+                {fill(repliesClosed(cr) ? t.card.cr.view : t.card.cr.review, { n: replyCount(cr) })}
+              </button>
             )}
           </div>
         )}

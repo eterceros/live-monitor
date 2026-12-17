@@ -1,3 +1,4 @@
+import { completeReply } from './replyshape.js';
 import './bootsnapshot.js';   // first: the start-up snapshot comes before any write
 import { EventEmitter } from 'node:events';
 import { readFileSync, mkdirSync, existsSync, readdirSync, statSync } from 'node:fs';
@@ -303,6 +304,10 @@ class Store extends EventEmitter {
       delete t.qaProgress;
       for (const cr of t.changeRequests ?? []) {
         delete cr.answerDrafting;
+        for (const r of cr.draftReplies ?? []) {
+          completeReply(r, cr.status === 'resolved' ? 'posted' : 'draft');
+          if (r.rewriting) Object.assign(r, { rewriting: false, rewriteError: 'interrupted: the board restarted' });
+        }
         // Their sessions died with the process: proposed again at the next look, drafted again on a click.
         if (cr.proposal?.status === 'running') {
           cr.proposalCut = { language: cr.proposal.language, auto: Boolean(cr.proposal.auto) };

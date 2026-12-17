@@ -246,26 +246,15 @@ for (const lang of LOCALES) {
       let c = await expand(108);
       await expect(c.locator('.tcc-cr')).toContainText(s.card.cr.status.fixing);
       await expect(c.locator('.tcc-cr-actions button').first()).toBeDisabled();
-      // Fixed with drafts: «Listo para revisión» opens the drafts; publish asks first.
+      // Fixed with drafts: the card opens the replies window; only its summary publishes.
       c = await expand(109);
       await expect(c.locator('.tcc-cr')).toContainText(s.card.cr.status.fixed);
-      await c.getByRole('button', { name: s.card.cr.ready }).click();
-      const p = panel(page);
-      await expect(p).toContainText('Done: the filter now lives in the URL.');
-      const publish = p.getByRole('button', { name: s.card.crPanel.publish.replace('{author}', 'hana') });
-      await publish.click();
-      const confirm = page.getByRole('button', { name: s.app.publishCr.confirm, exact: true });
-      await expect(confirm).toBeVisible();
+      await c.getByRole('button', { name: s.card.cr.review.replace('{n}', '2') }).click();
+      const win = page.locator('.replies-dialog');
+      await expect(win).toContainText('Done: the filter now lives in the URL.');
       await page.keyboard.press('Escape');
-      await expect(confirm).toBeHidden();
+      await expect(win).toBeHidden();
       expect(sent).toEqual([]);
-      await publish.click();
-      await confirm.click();
-      await expect.poll(() => sent.at(-1)).toEqual({ path: crPath(109, 209, 'resolve'), body: { force: false } });
-      await p.getByRole('button', { name: s.card.crPanel.redraft }).click();
-      await expect.poll(() => sent.at(-1)).toEqual({ path: crPath(109, 209, 'draft-replies'), body: null });
-      await p.getByRole('button', { name: s.card.crPanel.discard }).click();
-      await expect.poll(() => sent.at(-1)).toEqual({ path: crPath(109, 209, 'discard-replies'), body: null });
       // Resolved: nothing to do but read it.
       c = await expand(110);
       await expect(c.locator('.tcc-cr')).toContainText(s.card.cr.status.resolved);
@@ -299,7 +288,7 @@ const PROPOSED = task(111, 'Tune the cache', {
 });
 
 for (const lang of LOCALES) {
-  test(`${lang}: points are decided page by page, summed up and only then sent`, async ({ page }) => {
+  test(`${lang}: points are decided one by one or all at once, summed up and only then sent`, async ({ page }) => {
     const s = textsOf(lang);
     const d = s.dialogs.decide;
     await page.setViewportSize({ width: 420, height: 900 });
@@ -308,14 +297,15 @@ for (const lang of LOCALES) {
     await expect(page.locator('.kpi-await-sub')).toContainText(s.kpi.verdict.CHANGES_REQUESTED);
     await page.locator('.kpi-await').click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.locator('.decide-point')).toHaveCount(4);
+    await expect(dialog.locator('.decide-point')).toHaveCount(1);
+    await dialog.getByRole('button', { name: s.dialogs.replies.all, exact: true }).click();
+    await expect(dialog.locator('.decide-point')).toHaveCount(POINTS.length);
     await expect(dialog.locator('.decide-point').nth(2).getByRole('radio').first()).toContainText(d.choice.issue);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${lang}-decide.png` });
     await dialog.getByRole('button', { name: d.acceptAll }).click();
     await expect(dialog.locator('.decide-summary')).toBeVisible();
     await dialog.getByRole('button', { name: d.back, exact: true }).click();
-    await dialog.getByRole('button', { name: s.chat.question.next }).click();
-    await dialog.locator('.decide-point').getByRole('radio', { name: d.choice.ignore }).click();
+    await dialog.locator('.decide-point').nth(4).getByRole('radio', { name: d.choice.ignore }).click();
     await dialog.getByRole('button', { name: d.review }).click();
     expect(sent).toEqual([]);
     await dialog.getByRole('button', { name: d.start, exact: true }).click();

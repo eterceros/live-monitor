@@ -34,7 +34,7 @@ import {
 import {
   getIssue, currentLogin, orgMembers, repoPermission, prFeedback, createDraftPr, linkedPullRequests, findPrForBranch,
   prsForBranch, prView, issueReopenInfo, readyPr, addReviewer,
-  getChangeRequests, requestReviewForChangeRequest, replyToReviewThread, commentOnPr,
+  getChangeRequests, requestReviewForChangeRequest, replyToReviewThread, findThreadReply, commentOnPr,
   checksForOpenPrs, GhUnavailableError,
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
   CLOSE_COMMENT_MAX,
@@ -44,7 +44,8 @@ import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.
 import { randomBytes } from 'node:crypto';
 import { READ_ONLY, answerHooks, answerPrompt, openQuestions, parseAnswer } from './answerdraft.js';
 import { heldForRisk, screenText, wasNotRead, worseRisk } from './riskscreen.js';
-import { publishProblems, assertPublishable } from './language.js';
+import { publishProblems, assertPublishable, replyProblems, LANGUAGE_NAMES } from './language.js';
+import { completeReply, newReply, EXPLANATION_MAX } from './replyshape.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
@@ -210,6 +211,8 @@ export const pipelineHooks = {
 // chats of one task run side by side; one chat is a sequence of turns.
 const liveChats = new Map();     // `${taskKey}:${chatId}` -> { session, activity, tails }
 const crDrafting = new Set();    // reviewIds whose replies are being written
+const crPublishing = new WeakSet(); // change requests whose replies are going out
+export const isPublishingReplies = (cr) => crPublishing.has(cr);
 // e2e phases run as wide as the dashboard's parallelism allows. They used to be
 // serialized because the suite defaulted to the fixed 8080 block; now each run
 // gets its own verified-free port block, so the only cost of overlapping is
@@ -1954,7 +1957,7 @@ export function gitBusyReason(task) {
   if (ACTIVE_STATES.includes(task.state) || running.has(keyOf(task))) return 'the task is working';
   if (isChatBusy(task)) return 'a chat turn is in progress';
   if (task.demoBusy) return 'the demo steps are being generated';
-  if (crDrafting.size && (task.changeRequests ?? []).some((c) => crDrafting.has(c.reviewId))) {
+  if ((task.changeRequests ?? []).some((c) => crDrafting.has(c.reviewId) || c.draftReplies?.some((r) => r.rewriting))) {
     return 'review replies are being drafted';
   }
   // Misma razón que la línea de arriba, para la otra fase que redacta: la
@@ -10489,6 +10492,7 @@ export function dismissChangeRequest(issue, reviewId) {
   const task = store.get(issue);
   const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) throw new Error('Unknown change request');
+  if (crPublishing.has(cr)) throw new Error('The replies are being published: wait for that to end');
   if (!['pending', 'needs_attention', 'fixed'].includes(cr.status)) throw new Error('Only a request that is not being worked on can be ignored');
   cr.status = 'superseded';
   if (task.activeChangeRequest === reviewId) task.activeChangeRequest = null;
@@ -10770,7 +10774,7 @@ export function reviewRepliesOf(task, result) {
  * before they reach the reviewer — the agent writes, you decide, the board
  * sends.
  */
-export async function draftReviewReplies(issue, reviewId) {
+export async function draftReviewReplies(issue, reviewId, { language } = {}) {
   assertNoUpgradeRunning();
   // Refused too: the replies are yours to publish, so writing them by surprise
   // hours later is not what the click asked for.
@@ -10786,9 +10790,14 @@ export async function draftReviewReplies(issue, reviewId) {
     throw new Error('There is no fix to report yet: draft the replies once the fix is pushed');
   }
   if (crDrafting.has(reviewId)) throw new Error('The replies are already being drafted');
+  if (crPublishing.has(cr)) throw new Error('The replies are being published: wait for that to end');
   if (!(await isProjectWorktree(machineOf(task), task.worktreePath))) {
     throw new Error('This task has no worktree. Create it first with «🌳 Create worktree».');
   }
+  // Asked again: a publish, a dismiss or another drafting may have run meanwhile.
+  if (!['fixed', 'needs_attention'].includes(cr.status)) throw new Error('The request changed while its replies were about to be drafted');
+  if (crDrafting.has(reviewId)) throw new Error('The replies are already being drafted');
+  if (crPublishing.has(cr)) throw new Error('The replies are being published: wait for that to end');
 
   const known = new Map((cr.comments ?? []).filter((c) => c.threadId).map((c) => [c.threadId, c]));
   // The commit the reviewer read, or the sha from just before the fix: either
@@ -10797,6 +10806,10 @@ export async function draftReviewReplies(issue, reviewId) {
   const threadList = known.size
     ? [...known.entries()].map(([id, c]) => `- \`${id}\` → ${c.path}${c.line ? `:${c.line}` : ''}`).join('\n')
     : '(esta review no dejó comentarios en línea: solo produce `summary`, que se publicará como un comentario del PR)';
+
+  const lang = replyLanguage(language);
+  // Explanations are for the person only, so the English rule does not reach them.
+  const explain = lang === 'en' ? '' : `\n\n## Explicación para el autor\n\nEn cada objeto de \`replies\` añade además \`explanation\`: dos o tres frases en ${LANGUAGE_NAMES[lang]} que expliquen en lenguaje llano qué dice la respuesta y qué se hizo. Es solo para el autor, nunca se publica, y es la única excepción a la regla de escribir en inglés.`;
 
   const cfg = cfgOf(task);
   const previous = cr.status;
@@ -10828,7 +10841,7 @@ export async function draftReviewReplies(issue, reviewId) {
               .filter((p) => cr.decisions[p.id]).map((p) => `${p.quote || p.summary} => ${cr.decisions[p.id]}`).join(' | ')}`
             : changeRequestSection(cr),
           threadList,
-        }) + extra,
+        }) + explain + extra,
       }, { before: () => releasePrincipalForNudge(task) });
       if (result.sessionId) principalChat(task).sessionId = result.sessionId;
 
@@ -10844,32 +10857,42 @@ export async function draftReviewReplies(issue, reviewId) {
       // with the reason, instead of failing at the wire with nothing to show.
       const replies = [];
       const rejected = [];
+      // What already reached the reviewer stays as it is: never drafted or posted twice.
+      const kept = (cr.draftReplies ?? []).filter((d) => d.status === 'posted');
       for (const r of parsed.replies ?? []) {
         const comment = known.get(r.threadId);
-        if (!comment) continue;
-        const problems = publishProblems(r.body);
+        if (!comment || [...kept, ...replies].some((d) => d.threadId === r.threadId)) continue;
+        const problems = replyProblems(r.body);
         if (problems.length) rejected.push(`${comment.path}: ${problems.join('; ')}`);
-        else replies.push({ threadId: r.threadId, path: comment.path, line: comment.line, body: r.body.trim() });
+        else {
+          const explanation = lang !== 'en' && typeof r.explanation === 'string' ? r.explanation.trim().slice(0, EXPLANATION_MAX) : '';
+          replies.push(newReply({ threadId: r.threadId, path: comment.path, line: comment.line, body: r.body.trim(), explanation: explanation || null }));
+        }
       }
       const summary = String(parsed.summary ?? '').trim();
-      const summaryProblems = summary ? publishProblems(summary) : ['falta el resumen'];
+      const summaryProblems = summary ? replyProblems(summary) : ['falta el resumen'];
       if (summary && summaryProblems.length) rejected.push(`resumen: ${summaryProblems.join('; ')}`);
 
       if (rejected.length) {
         store.addLog(task, 'cr', `⚠️ ${rejected.length} reply(ies) rejected by the filter: ${rejected[0]}`);
-        extra = `\n\nEl filtro de publicación rechazó parte de tu salida anterior:\n${rejected.map((r) => `- ${r}`).join('\n')}\n\nReescribe TODAS las respuestas en inglés, sin acentos ni palabras en español fuera de los bloques de código, y devuelve la línea REVIEW_REPLIES completa otra vez.`;
+        extra = `\n\nEl filtro de publicación rechazó parte de tu salida anterior:\n${rejected.map((r) => `- ${r}`).join('\n')}\n\nReescribe TODAS las respuestas (\`body\` y \`summary\`) en inglés, sin acentos ni palabras en español fuera de los bloques de código, y devuelve la línea REVIEW_REPLIES completa otra vez.`;
         continue;
       }
 
-      const missing = [...known.keys()].filter((id) => !replies.some((r) => r.threadId === id));
+      const missing = [...known.keys()].filter((id) => ![...kept, ...replies].some((r) => r.threadId === id));
       if (missing.length) {
         store.addLog(task, 'cr', `⚠️ ${missing.length} thread(s) were left without a reply; only the ${replies.length} written will be published`);
       }
 
-      cr.draftReplies = replies;
+      cr.draftReplies = [...kept, ...replies];
+      cr.unanswered = missing.map((id) => {
+        const c = known.get(id);
+        return { threadId: id, path: c.path, line: c.line, body: c.body ?? '' };
+      });
+      cr.explanationLang = lang;
       cr.draftSummary = summary && !summaryProblems.length ? summary : null;
       cr.draftedAt = new Date().toISOString();
-      cr.status = previous;
+      if (cr.status === 'drafting') cr.status = previous;
       store.addLog(task, 'cr', `${replies.length} reply(ies) written in English; review them before publishing`);
       store.touch(task);
       return cr;
@@ -10967,6 +10990,10 @@ export async function publishAnswer(issue, reviewId) {
   });
 }
 
+/** The language explanations are written in: the one asked for, else the board's. */
+export const replyLanguage = (language) => [language, settings.values.uiLanguage]
+  .find((l) => Object.hasOwn(LANGUAGE_NAMES, l)) ?? 'es';
+
 /** The threads to mark resolved: after a point-by-point decision, only those whose points were all done. */
 function doneThreads(cr) {
   if (!cr.decisions) return cr.threadIds;
@@ -10982,7 +11009,10 @@ export function discardReviewReplies(issue, reviewId) {
   const task = store.get(issue);
   const cr = task && (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) throw new Error('Change request desconocido');
-  cr.draftReplies = [];
+  if (crPublishing.has(cr)) throw new Error('The replies are being published: wait for that to end');
+  // A published reply is not a draft: forgetting it would post it twice.
+  cr.draftReplies = (cr.draftReplies ?? []).filter((r) => r.status === 'posted');
+  cr.unanswered = [];
   cr.answerDraft = null;
   cr.draftSummary = null;
   cr.draftedAt = null;
@@ -10994,16 +11024,16 @@ export function discardReviewReplies(issue, reviewId) {
  * Publishes the drafted answers, marks the threads resolved and re-requests
  * review — only on your click, and only with text you have seen.
  */
-export async function resolveChangeRequest(issue, reviewId, { force = false } = {}) {
+export async function resolveChangeRequest(issue, reviewId, { force = false, requestReview = true } = {}) {
   assertNoUpgradeRunning();
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
   // Same per-task queue as `markReady`: a second click waits, then finds the
   // change request already resolved instead of publishing the answers twice.
-  return readyMutex.runExclusive(keyOf(task), () => resolveChangeRequestLocked(task, reviewId, { force }));
+  return readyMutex.runExclusive(keyOf(task), () => resolveChangeRequestLocked(task, reviewId, { force, requestReview }));
 }
 
-async function resolveChangeRequestLocked(task, reviewId, { force }) {
+async function resolveChangeRequestLocked(task, reviewId, { force, requestReview }) {
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) throw new Error('Change request desconocido');
   if (cr.status === 'resolved') {
@@ -11011,44 +11041,108 @@ async function resolveChangeRequestLocked(task, reviewId, { force }) {
     return cr;
   }
   if (cr.status !== 'fixed') throw new Error('The fix is not pushed yet');
+  if (cr.draftReplies?.some((r) => r.rewriting)) {
+    throw Object.assign(new Error('A reply is being rewritten: publish when it is done'), { status: 409 });
+  }
+  crPublishing.add(cr);
+  try {
+    return await publishReplies(task, cr, { force, requestReview });
+  } finally {
+    crPublishing.delete(cr);
+  }
+}
 
+async function publishReplies(task, cr, { force, requestReview }) {
   // Before anything is said: the answers claim work landed, so it had better be
   // up there, and on a branch that still merges. Anything committed by hand in
   // the chat after the fix goes now.
   await mergeBeforeReview(task, { force });
   await pushBeforeReview(task, { force });
 
+  // Dismissed, approved or superseded while it was going out: nothing else goes.
+  const open = () => cr.status === 'fixed';
+  const stopped = () => {
+    store.addLog(task, 'cr', `publishing stopped: the request is now «${cr.status}»`);
+    store.touch(task);
+    return cr;
+  };
+
   // Answers first: a resolved thread with no reply tells the reviewer nothing.
-  const drafts = cr.draftReplies ?? [];
-  const posted = [];
+  // Only what was approved goes out.
+  const drafts = (cr.draftReplies ?? []).map((r) => completeReply(r));
+  let sent = 0;
+  let failed = 0;
   for (const reply of drafts) {
+    if (reply.status === 'posted' || reply.decision !== 'publish') continue;
+    if (!open()) return stopped();
     try {
-      await replyToReviewThread(reply.threadId, reply.body, task.project);
-      posted.push(reply.threadId);
+      const problems = replyProblems(reply.body);
+      if (problems.length) throw new Error(`not publishable: ${problems.join('; ')}`);
+      // Tried before, failed or cut: it may be on the thread already.
+      const landed = reply.attempted || reply.status === 'failed'
+        ? await findThreadReply(reply.threadId, reply.body, task.project) : null;
+      if (!open()) return stopped();
+      let url = landed?.url;
+      if (!landed) {
+        reply.attempted = true;
+        store.touch(task);
+        store.flush();
+        url = await replyToReviewThread(reply.threadId, reply.body, task.project);
+      }
+      Object.assign(reply, { status: 'posted', url: url ?? null, error: null });
+      delete reply.attempted;
+      sent += 1;
     } catch (e) {
+      Object.assign(reply, { status: 'failed', error: e.message });
+      failed += 1;
       store.addLog(task, 'cr', `⚠️ could not reply on ${reply.path}: ${e.message}`);
     }
+    // On disk one by one: a retry must never post the same reply again.
+    store.touch(task);
+    store.flush();
   }
-  // The summary only goes out on its own when there were no threads to carry
-  // it; otherwise it would be a ninth notification saying what the eight said.
-  if (cr.draftSummary && !drafts.length) {
+  // The summary only goes out on its own when there were no threads to carry it.
+  const hasThreads = Boolean(cr.threadIds?.length || (cr.comments ?? []).some((c) => c.threadId));
+  if (cr.draftSummary && !drafts.length && !hasThreads && cr.summaryPosted !== cr.draftSummary) {
+    if (!open()) return stopped();
     try {
       await commentOnPr(task.prNumber, cr.draftSummary, task.project);
-      posted.push('summary');
+      cr.summaryPosted = cr.draftSummary;
+      sent += 1;
+      store.touch(task);
+      store.flush();
     } catch (e) {
       store.addLog(task, 'cr', `⚠️ could not publish the summary: ${e.message}`);
+      store.touch(task);
+      throw new Error(`The summary could not be published: ${e.message}`);
     }
   }
-  if (posted.length) store.addLog(task, 'cr', `${posted.length} reply(ies) posted on PR #${task.prNumber}`);
+  if (sent) store.addLog(task, 'cr', `${sent} reply(ies) posted on PR #${task.prNumber}`);
+  if (!open()) return stopped();
+  // Open, with what failed marked: publishing again sends only what is missing.
+  if (failed) {
+    store.addLog(task, 'cr', `${failed} reply(ies) failed: the request stays open until they are published or skipped`);
+    store.touch(task);
+    return cr;
+  }
+
+  // A thread is resolved only if its reply reached it.
+  const posted = new Set(drafts.filter((r) => r.status === 'posted').map((r) => r.threadId));
+  const threadIds = (doneThreads(cr) ?? []).filter((id) => posted.has(id));
 
   // Comments are not a review: there is no thread to resolve and nobody to ask
   // again. Nor can GitHub be asked for a review from an outsider.
   const result = cr.source === 'comments' || cr.outsider ? null
-    : await requestReviewForChangeRequest(task.prNumber, { ...cr, threadIds: doneThreads(cr) }, task.project);
+    : await requestReviewForChangeRequest(task.prNumber, { ...cr, threadIds, requestReview, stillOpen: open }, task.project);
+  if (!open()) return stopped();
   cr.status = 'resolved';
   cr.resolvedAt = new Date().toISOString();
-  if (task.activeChangeRequest === reviewId) task.activeChangeRequest = null;
-  if (result) store.addLog(task, 'cr', `${result.resolved} thread(s) resolved and review requested again from @${result.reviewer}`);
+  if (task.activeChangeRequest === cr.reviewId) task.activeChangeRequest = null;
+  if (result) {
+    store.addLog(task, 'cr', requestReview
+      ? `${result.resolved} thread(s) resolved and review requested again from @${result.reviewer}`
+      : `${result.resolved} thread(s) resolved; review not requested again`);
+  }
   if (result?.failures.length) {
     store.addLog(task, 'cr', `⚠️ could not resolve ${result.failures.length} thread(s): ${result.failures[0]}`);
   }

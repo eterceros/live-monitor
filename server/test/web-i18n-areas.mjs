@@ -39,7 +39,8 @@ export const AREAS = {
   dialogs: ['components/CloseIssueDialog.jsx', 'components/CreateTaskDialog.jsx',
     'components/ModelsDialog.jsx', 'components/ReviewerDialog.jsx', 'components/PrTitleDialog.jsx',
     'components/InstallDepsDialog.jsx', 'components/MachinesTable.jsx',
-    'components/LeftoversDialog.jsx'],
+    'components/LeftoversDialog.jsx', 'components/RepliesDialog.jsx', 'components/ViewSwitch.jsx',
+    'components/GithubText.jsx', 'components/DecideDialog.jsx', 'replies.js'],
   viewer: ['viewer/'],
 };
 

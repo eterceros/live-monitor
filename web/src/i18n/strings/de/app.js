@@ -148,8 +148,6 @@ export default {
     answerText: 'Sie wird in deinem Namen als PR-Kommentar veröffentlicht, als Antwort an @{author}.',
     title: 'Im PR #{n} veröffentlichen',
     titleNoPr: 'Im PR veröffentlichen',
-    text: 'Was noch aussteht, wird gepusht, {replies} werden veröffentlicht, die Threads werden als gelöst markiert und bei @{author} wird erneut ein Review angefragt. Das ist für das ganze Team sichtbar.',
-    replies: { one: '{n} Antwort', other: '{n} Antworten' },
     confirm: 'Veröffentlichen',
   },
   noProject: {

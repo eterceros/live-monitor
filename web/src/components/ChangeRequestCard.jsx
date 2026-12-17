@@ -4,6 +4,7 @@ import { DangerBadge } from './RiskAlert.jsx';
 import { isDanger } from '../awaiting.js';
 import { askedPoints, autoPoints } from '../decide.js';
 import StateButton from './ui/StateButton.jsx';
+import { hasReplies, repliesClosed, replyCount } from '../replies.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
 
@@ -27,7 +28,7 @@ const BUSY = ['triaging', 'fixing', 'testing', 'drafting'];
  * review text itself opens in the side panel, because no real review fits
  * legibly in a 304px card.
  */
-export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, onDraft, onStart, onIgnore }) {
+export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, onDraft, onReview, onStart, onIgnore }) {
   const t = useStrings();
   const active = task.activeChangeRequest === cr.reviewId;
   const info = { label: t.card.cr.status[cr.status] ?? cr.status, tone: TONE[cr.status] ?? 'idle' };
@@ -124,7 +125,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
             title={t.card.cr.startTitle}>
             <Icon name="play" /> {t.card.cr.fix}
           </button>
-        ) : drafts === 0 && !cr.draftSummary ? (
+        ) : !hasReplies(cr) ? !['resolved', 'superseded'].includes(cr.status) && (
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -138,9 +139,9 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            title={t.card.cr.readTitle}
-            onClick={() => onOpen(cr.reviewId)}
-          ><Icon name="check-circle" /> {t.card.cr.ready}</button>
+            title={repliesClosed(cr) ? undefined : t.card.cr.readTitle}
+            onClick={() => onReview(cr.reviewId)}
+          ><Icon name="check-circle" /> {fill(repliesClosed(cr) ? t.card.cr.view : t.card.cr.review, { n: replyCount(cr) })}</button>
         )}
       </div>
     </div>

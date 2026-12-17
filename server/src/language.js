@@ -84,6 +84,9 @@ function prose(text, { keepQuotes = false } = {}) {
     .replace(/[@#][\w-]+/g, ' ');             // @handles, #942
 }
 
+/** The languages the board's UI speaks, by the name a prompt calls them. */
+export const LANGUAGE_NAMES = Object.freeze({ es: 'Spanish', en: 'English', de: 'German', fr: 'French' });
+
 /** `en`, `en-US`, `EN`; an unset language means English, the historical rule. */
 const isEnglish = (language) => {
   const code = String(language ?? '').trim().toLowerCase();
@@ -124,6 +127,45 @@ export function publishProblems(text, { maxChars = MAX_CHARS, language = 'en', k
 
   return problems;
 }
+
+/**
+ * Images, HTML comments and raw HTML in markdown, outside code. A reply has no
+ * use for them, and they can hide text or make the reader's browser fetch a URL.
+ * Links stay. It reads left to right, as markdown does: what a code span or a
+ * fence holds is literal, and so is an escaped character.
+ */
+export function markupProblems(text) {
+  const prose = [];
+  let fence = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+    } else if (mark && !(mark[1][0] === '`' && mark[2].includes('`'))) {
+      [, fence] = mark;
+      prose.push('');
+    } else prose.push(line);
+  }
+  const found = new Set();
+  // A code span never crosses a blank line.
+  for (const block of prose.join('\n').split(/\n\s*\n/)) {
+    for (let i = 0; i < block.length; i += 1) {
+      const rest = block.slice(i);
+      if (block[i] === '\\') i += 1;
+      else if (block[i] === '`') {
+        const open = /^`+/.exec(rest)[0];
+        const close = new RegExp(`(?<!\`)${open}(?!\`)`).exec(rest.slice(open.length));
+        i += (close ? close.index + open.length * 2 : open.length) - 1;
+      } else if (rest.startsWith('<!--')) found.add('an HTML comment');
+      else if (/^<(?:\/?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)|![A-Za-z[]|\?)/.test(rest)) found.add('raw HTML (put code between backticks)');
+      else if (/^!\[[\s\S]*\]/.test(rest)) found.add('an image');
+    }
+  }
+  return [...found].map((what) => `it contains ${what}`);
+}
+
+/** What keeps one review reply from being published: the language gate and its markup. */
+export const replyProblems = (text) => [...publishProblems(text), ...markupProblems(text)];
 
 export const isPublishable = (text, opts) => publishProblems(text, opts).length === 0;
 

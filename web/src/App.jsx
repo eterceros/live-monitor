@@ -14,6 +14,7 @@ import MetricsDialog from './components/MetricsDialog.jsx';
 import ChangeRequestPanel from './components/ChangeRequestPanel.jsx';
 import { awaitingTarget } from './awaiting.js';
 import DecideDialog from './components/DecideDialog.jsx';
+import RepliesDialog from './components/RepliesDialog.jsx';
 import { needsDecision } from './decide.js';
 import TaskTabs from './components/TaskTabs.jsx';
 import Topbar from './components/topbar/Topbar.jsx';
@@ -160,6 +161,7 @@ export default function App() {
   const [installFor, setInstallFor] = useState(null);
   const [crView, setCrView] = useState(null);   // { issue, reviewId }
   const [decideView, setDecideView] = useState(null);   // { project, issue, reviewId }
+  const [repliesView, setRepliesView] = useState(null); // { project, issue, reviewId }
   const [pollStarting, setPollStarting] = useState(false); // between the click and the first answer
   const [refreshingGit, setRefreshingGit] = useState(false);
   // When `pollInfo.running` was first seen true (for servers that send no startedAt).
@@ -716,8 +718,9 @@ export default function App() {
    * when the worktree still holds uncommitted work. That refusal is a question,
    * not a failure: it names the files and lets you decide.
    */
-  const conPendientes = (hacer) => hacer(false).catch(async (e) => {
-    if (e.status !== 409 || !e.data?.dirty) return say(e);
+  // `onError` takes every other refusal; a caller that shows its own errors passes one that rethrows.
+  const conPendientes = (hacer, onError = say) => hacer(false).catch(async (e) => {
+    if (e.status !== 409 || !e.data?.dirty) return onError(e);
     const files = e.data.dirty;
     const lista = files.slice(0, 6).join('\n') + (files.length > 6 ? `\n${fill(t.app.dirty.moreFiles, { n: files.length - 6 })}` : '');
     const ok = await ask({
@@ -728,7 +731,7 @@ export default function App() {
       ],
       cancel: t.app.dirty.commitFirst,
     });
-    return ok ? hacer(true).catch(say) : undefined;
+    return ok ? hacer(true).catch(onError) : undefined;
   });
 
   /**
@@ -1379,11 +1382,12 @@ export default function App() {
             if (active && task && needsDecision(task, cr)) setDecideView({ project: activeProject, issue, reviewId });
             else api.setActiveCr(activeProject, issue, reviewId, active).catch(say);
           }}
+          onReviewReplies={(issue, reviewId) => setRepliesView({ project: activeProject, issue, reviewId })}
           onIgnoreCr={(issue, reviewId) => api.dismissChangeRequest(activeProject, issue, reviewId).catch(say)}
           onDraftCr={(issue, reviewId) => {
             setCrView({ issue, reviewId });
             side.expand();
-            api.draftCrReplies(activeProject, issue, reviewId).catch(say);
+            api.draftCrReplies(activeProject, issue, reviewId, lang).catch(say);
           }}
           onCreateWorktree={(issue) => createWorktree(activeProject, issue)}
           onAuthorise={authoriseTask}
@@ -1647,7 +1651,6 @@ export default function App() {
               onStart={() => api.startCr(crTask.project, crTask.issue).catch(say)}
               onWaiting={(reviewId, waiting) => api.setRequestWaiting(crTask.project, crTask.issue, reviewId, waiting).catch(say)}
               onIgnore={(reviewId) => api.dismissChangeRequest(crTask.project, crTask.issue, reviewId).then(() => setCrView(null)).catch(say)}
-              onDraft={(reviewId) => api.draftCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
               onDiscard={(reviewId) => api.discardCrReplies(crTask.project, crTask.issue, reviewId).catch(say)}
               onDraftAnswer={(reviewId) => api.draftCrAnswer(crTask.project, crTask.issue, reviewId).catch(say)}
               onPublishAnswer={(reviewId) => {
@@ -1660,38 +1663,40 @@ export default function App() {
                   if (go) api.publishCrAnswer(crTask.project, crTask.issue, reviewId).catch(say);
                 });
               }}
-              pending={pending.has(actionKey('publish', crTask.project, `${crTask.issue}:${crView.reviewId}`))}
-              onPublish={(reviewId) => {
-                const publishKey = actionKey('publish', crTask.project, `${crTask.issue}:${reviewId}`);
-                if (inflight.current.has(publishKey)) return;
-                const cr = (crTask.changeRequests ?? []).find((c) => c.reviewId === reviewId);
-                const n = (cr?.draftReplies ?? []).length;
-                ask({
-                  title: crTask.prNumber ? fill(t.app.publishCr.title, { n: crTask.prNumber }) : t.app.publishCr.titleNoPr, icon: 'note',
-                  text: fill(t.app.publishCr.text, { replies: plural(n, t.app.publishCr.replies), author: cr?.author }),
-                  options: [{ value: true, label: t.app.publishCr.confirm, tone: 'warn' }],
-                }).then((go) => {
-                  if (!go) return;
-                  // The re-request goes to the change request's author, so a
-                  // `needsReviewer` reply is not expected; if one comes, say so.
-                  inflight.current.run(publishKey, () => conPendientes((force) => api.resolveCr(crTask.project, crTask.issue, reviewId, force))
-                    .then((r) => { if (r?.needsReviewer) notice({ title: t.app.reviewer.missingTitle, text: t.app.reviewer.missingText }); }));
-                });
-              }}
-            />
-          )}
-          {decideView && visible.some((x) => x.issue === decideView.issue && x.project === decideView.project) && (
-            <DecideDialog
-              key={`${decideView.project}#${decideView.issue}#${decideView.reviewId}`}
-              task={visible.find((x) => x.issue === decideView.issue && x.project === decideView.project)}
-              reviewId={decideView.reviewId}
-              onClose={() => setDecideView(null)}
+              onReviewReplies={(reviewId) => setRepliesView({ project: crTask.project, issue: crTask.issue, reviewId })}
             />
           )}
           {logTask && <LogPanel task={logTask} runId={logRunId ?? undefined} onShowAll={() => setLogRunId(null)} onClose={() => { setLogIssue(null); setLogRunId(null); }} />}
           {timelineTask && <TimelinePanel task={timelineTask} onClose={() => setTimelineIssue(null)} />}
         </aside>
       )}
+      {decideView && visible.some((x) => x.issue === decideView.issue && x.project === decideView.project) && (
+        <DecideDialog
+          key={`${decideView.project}#${decideView.issue}#${decideView.reviewId}`}
+          task={visible.find((x) => x.issue === decideView.issue && x.project === decideView.project)}
+          reviewId={decideView.reviewId}
+          onClose={() => setDecideView(null)}
+        />
+      )}
+      {repliesView && visible.some((x) => x.issue === repliesView.issue && x.project === repliesView.project) && (() => {
+        const { project, issue, reviewId } = repliesView;
+        const publishKey = actionKey('publish', project, `${issue}:${reviewId}`);
+        return (
+          <RepliesDialog
+            key={`${project}#${issue}#${reviewId}`}
+            task={visible.find((x) => x.issue === issue && x.project === project)}
+            reviewId={reviewId}
+            pending={pending.has(publishKey)}
+            onClose={() => setRepliesView(null)}
+            onRedraft={() => api.draftCrReplies(project, issue, reviewId, lang).catch(say)}
+            onDiscard={() => api.discardCrReplies(project, issue, reviewId).catch(say)}
+            // Publishes only from the window's summary. The re-request goes to the change
+            // request's author, so a `needsReviewer` reply is not expected; if one comes, say so.
+            onPublish={(requestReview) => inflight.current.run(publishKey, () => conPendientes((force) => api.resolveCr(project, issue, reviewId, force, requestReview), (e) => { throw e; })
+              .then((r) => { if (r?.needsReviewer) notice({ title: t.app.reviewer.missingTitle, text: t.app.reviewer.missingText }); }))}
+          />
+        );
+      })()}
     </div>
   );
 }
