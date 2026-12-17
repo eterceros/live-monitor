@@ -154,3 +154,9 @@ test('localBlockers: an unreachable origin is listed before the button is presse
   // A runner-only job never fetches the board's own origin.
   assert.deepEqual(localBlockers({ ...up, git: { ...up.git, codeBehind: false } }, false), []);
 });
+
+test('localBlockers: on Windows an SDK update is not blocked by an unreachable origin', () => {
+  const up = { ...state(), selfUpdate: { mode: 'windows' }, git: { branch: 'main', codeBehind: true, fetchError: 'fatal: Could not resolve host: github.com' } };
+  assert.deepEqual(localBlockers(up, true).map((b) => b.code), []);
+  assert.deepEqual(localBlockers(up, false).map((b) => b.code), ['fetch_failed']);
+});
