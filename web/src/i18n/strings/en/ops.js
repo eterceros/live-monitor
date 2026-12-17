@@ -94,7 +94,7 @@ export default {
       divergedNote: 'its code has diverged from origin/main: left untouched',
       nothing: 'nothing: everything is up to date',
       laptopOnlyIfOlder: '{step}, only if older than {cli}',
-      codeDependencies: 'dependencies of the new code, if they changed',
+      codeDependencies: 'install the dependencies if they changed',
       laptopHead: 'the laptop:',
       restartBoard: 'the board will restart (~2 min)',
       restartActive: 'A board restart is under way or waiting: cancel it or let it finish.',

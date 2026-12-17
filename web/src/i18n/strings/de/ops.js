@@ -94,7 +94,7 @@ export default {
       divergedNote: 'sein Code weicht von origin/main ab: wird nicht angefasst',
       nothing: 'nichts: alles ist aktuell',
       laptopOnlyIfOlder: '{step}, nur wenn älter als {cli}',
-      codeDependencies: 'Abhängigkeiten des neuen Codes, falls geändert',
+      codeDependencies: 'die Abhängigkeiten installieren, falls sie sich geändert haben',
       laptopHead: 'der Laptop:',
       restartBoard: 'das Board startet neu (~2 Min.)',
       restartActive: 'Ein Neustart des Boards läuft oder wartet: brich ihn ab oder lass ihn fertig werden.',

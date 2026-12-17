@@ -94,7 +94,7 @@ export default {
       divergedNote: 'son code a divergé de origin/main : on n’y touche pas',
       nothing: 'rien : tout est à jour',
       laptopOnlyIfOlder: '{step}, seulement s’il est antérieur au {cli}',
-      codeDependencies: 'dépendances du nouveau code, si elles ont changé',
+      codeDependencies: 'installer les dépendances si elles ont changé',
       laptopHead: 'le portable :',
       restartBoard: 'le tableau va redémarrer (~2 min)',
       restartActive: 'Un redémarrage du tableau est en cours ou en attente : annule-le ou laisse-le finir.',

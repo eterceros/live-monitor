@@ -639,7 +639,9 @@ function Step-Verify {
   $sdk = [string]$script:job.target.sdk
   $cli = [string]$script:job.target.cli
   if (Test-JobFlag 'codeOnly') { $cli = '' }
-  Set-Step 'laptop_verify' 'running' "claude.exe $cli"
+  $what = 'claude.exe'
+  if ($cli) { $what = "claude.exe $cli" }
+  Set-Step 'laptop_verify' 'running' $what
   $problem = Test-SdkBinary $cli
   $attempt = 1
   if ($problem) {
@@ -660,7 +662,7 @@ function Step-Verify {
     Fail-Step 'laptop_verify' "attempt 3: $problem"
     return
   }
-  Set-Step 'laptop_verify' 'ok' "claude.exe $cli (attempt $attempt)"
+  Set-Step 'laptop_verify' 'ok' "$what (attempt $attempt)"
 }
 
 function Step-Bootstrap {

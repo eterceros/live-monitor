@@ -273,9 +273,17 @@ async function makeSandbox(name, { binary = [true], versions = null, pushHang = 
   env[pathKey] = [tools, ...parts].join(';');
   env.USERPROFILE = home;
   env.HOME = home;
+  // Per-user data folders of the child processes stay inside the sandbox, never in the repo.
+  env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
+  env.APPDATA = path.join(home, 'AppData', 'Roaming');
+  fs.mkdirSync(env.LOCALAPPDATA, { recursive: true });
+  fs.mkdirSync(env.APPDATA, { recursive: true });
   ctx.env = env;
 
   git(repo, env, 'init', '-q', '-b', 'main');
+  // The machine's setting (Git for Windows defaults to true) must not decide what these tests
+  // compare byte for byte; the one test about CRLF turns it on itself.
+  git(repo, env, 'config', 'core.autocrlf', 'false');
   git(repo, env, 'config', 'user.name', 'Sandbox');
   git(repo, env, 'config', 'user.email', 'sandbox@example.invalid');
   git(repo, env, 'config', 'commit.gpgsign', 'false');
@@ -698,7 +706,9 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       assert.equal(job.failedStep, 'laptop_start');
       assert.equal(job.laptop.rolledBack, true, res.output);
       assert.equal(headOf(ctx), before, res.output);
-      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain'), '');
+      // Tracked files only: the rollback must leave none of them looking edited (CRLF). An untracked
+      // folder some tool leaves in the repo root says nothing about the rollback.
+      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--untracked-files=no'), '');
       assert.equal(fs.existsSync(marker(ctx)), false, 'a rollback that worked clears the marker');
     } finally {
       await cleanup(ctx);

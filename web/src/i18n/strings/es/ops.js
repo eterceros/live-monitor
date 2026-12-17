@@ -96,7 +96,7 @@ export default {
       divergedNote: 'su código está divergido de origin/main: no se toca',
       nothing: 'nada: todo está al día',
       laptopOnlyIfOlder: '{step}, solo si es anterior a {cli}',
-      codeDependencies: 'dependencias del código nuevo, si cambiaron',
+      codeDependencies: 'instalar las dependencias si cambiaron',
       laptopHead: 'la portátil:',
       restartBoard: 'el tablero se reiniciará (~2 min)',
       restartActive: 'Hay un reinicio del tablero en curso o en espera: cancélalo o deja que termine.',
