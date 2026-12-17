@@ -25,6 +25,8 @@ param(
   [int]$StartTimeoutSeconds = 60,
   # How long the front follows the worker: stop + start + install/build time.
   [int]$FollowSeconds = 900,
+  # The commit of origin/main to fast-forward to before starting; empty = none.
+  [string]$PullTarget = '',
   # Internal: this process is the detached worker.
   [switch]$Worker,
   [int]$ParentPid = 0
@@ -74,6 +76,7 @@ if (-not $Worker) {
   $workerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
     '-Worker', '-Port', $Port, '-TimeoutSeconds', $TimeoutSeconds, '-PortFrom', $PortFrom, '-PortTo', $PortTo,
     '-StartTimeoutSeconds', $StartTimeoutSeconds, '-FollowSeconds', $FollowSeconds)
+  if ($PullTarget) { $workerArgs += @('-PullTarget', $PullTarget) }
   $argList = ($workerArgs | ForEach-Object { & $q $_ }) -join ','
   # $PID inside the intermediate is evaluated there: the worker waits for it to be gone.
   $inner = "Start-Process " + (& $q $psExe) + " -WindowStyle Hidden -ArgumentList $argList,'-ParentPid',`$PID"
@@ -182,6 +185,32 @@ function Show-ErrTail {
   }
 }
 
+# git and npm print progress on stderr: it must not end the worker.
+function Invoke-Tool([string]$file, [string[]]$argv) {
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 1
+  try { & $file @argv 2>&1 | ForEach-Object { Say ([string]$_) } } catch { Say $_.Exception.Message }
+  return $global:LASTEXITCODE
+}
+
+# npm ci only where the lockfile differs between the two commits.
+function Install-Changed([string]$before, [string]$after) {
+  foreach ($dir in @('server', 'web')) {
+    $changed = Invoke-Tool 'git' @('-C', $root, 'diff', '--quiet', $before, $after, '--', "$dir/package-lock.json")
+    if ($changed -eq 0) { continue }
+    Say "npm ci en $dir..."
+    if ((Invoke-Tool 'npm' @('ci', '--prefix', (Join-Path $root $dir))) -ne 0) { return $false }
+  }
+  return $true
+}
+
+function Undo-Pull([string]$before) {
+  Say "Se vuelve al codigo anterior ($before)."
+  $after = [string](& git -C $root rev-parse HEAD)
+  if ((Invoke-Tool 'git' @('-C', $root, 'reset', '--keep', $before)) -ne 0) { Say 'git reset --keep fallo.'; return }
+  if (-not (Install-Changed $after $before)) { Say 'npm ci fallo tambien al volver.' }
+}
+
 try {
   $mutex = New-Object Threading.Mutex($false, $mutexName)
   $held = $false
@@ -213,7 +242,27 @@ try {
     Finish 1
   }
 
+  # A fast-forward the board already checked; a failure starts the old code.
+  $before = ''
+  if ($PullTarget -match '^[0-9a-f]{40}$') {
+    $before = [string](& git -C $root rev-parse HEAD)
+    if ((Invoke-Tool 'git' @('-C', $root, 'merge', '--ff-only', $PullTarget)) -ne 0) {
+      Say 'No se pudo traer el codigo; el tablero arranca con el que habia.'
+      $before = ''
+    } elseif (-not (Install-Changed $before $PullTarget)) {
+      Undo-Pull $before
+      $before = ''
+    }
+  }
+
   $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+  if ($before -and $startCode -ne 0) {
+    # Exit 2 is a failed web build: new server code over an old web is not kept.
+    if ($startCode -eq 2) { $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60) }
+    Undo-Pull $before
+    $before = ''
+    $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+  }
   if ($startCode -ne 0 -and $startCode -ne 2) { Say "start.ps1 fallo (codigo $startCode)."; Show-ErrTail; Finish 1 }
 
   # Back only when the board answers; give up at once if its process is gone.
@@ -229,6 +278,14 @@ try {
       if ($r.StatusCode -eq 200) { $ok = $true; break }
     } catch { }
     Start-Sleep -Milliseconds 400
+  }
+  if (-not $ok -and $before) {
+    Say 'El codigo nuevo no responde.'
+    $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60)
+    Undo-Pull $before
+    $null = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+    # The new board reports the rollback itself; this run still failed.
+    Finish 1
   }
   if (-not $ok) {
     if (-not $why) { $why = "no respondio en $StartTimeoutSeconds s" }

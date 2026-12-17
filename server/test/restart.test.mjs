@@ -363,3 +363,28 @@ test('linux: a cgroup unit whose MainPID is another process is not this board\'s
   assert.equal((await post('/api/restart', { force: true })).status, 501);
   assert.deepEqual(calls, []);
 });
+
+test('bringing code: a checkout that cannot move closes nothing and says why', async () => {
+  await fresh();
+  const saved = restartHooks.checkCode;
+  restartHooks.checkCode = async () => ({ ok: false, code: 'dirty', detail: 'x.js' });
+  const r = await post('/api/restart', { force: true, pull: true });
+  restartHooks.checkCode = saved;
+  assert.equal(r.status, 409);
+  assert.deepEqual(r.body.pull, { code: 'dirty', detail: 'x.js' });
+  assert.ok(!calls.includes('close') && !calls.includes('spawn'), calls.join());
+});
+
+test('bringing code: checked before the sessions close, the runner armed before the hand-over', async () => {
+  await fresh();
+  const saved = { ...restartHooks };
+  Object.assign(restartHooks, {
+    checkCode: async () => { calls.push('check'); return { ok: true, head: 'a', target: 'b' }; },
+    armRunner: (v) => { calls.push(`arm ${v.target}`); },
+    spawnRestart: (_root, opts) => { calls.push(`spawn ${opts.pull}`); },
+  });
+  const r = await post('/api/restart', { force: true, pull: true });
+  Object.assign(restartHooks, saved);
+  assert.equal(r.status, 202);
+  assert.deepEqual(calls, ['check', 'close', 'arm b', 'flush', 'spawn b']);
+});

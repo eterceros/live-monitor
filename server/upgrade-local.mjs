@@ -26,6 +26,10 @@
 // to demand of it. Two other ways in:
 //   --headless        the board unit is stopped: no stop/start, no handover, and
 //                     the job is this script's own, `upgrade-headless.json`
+//   --restart         «Reiniciar tablero» bringing the latest code: the board
+//                     asks for it without a job; this script makes its own
+//                     (`upgrade-restart.json`), stops and starts the board and
+//                     leaves the runner to the board that comes up
 //   --restart-runner  only the runner step (a pending or forced one): no job
 //                     file, one JSON line on stdout
 //
@@ -63,6 +67,7 @@ const { values: opts } = parseArgs({
     // The safety net systemd runs when this script's unit stops (ExecStopPost).
     'ensure-started': { type: 'boolean', default: false },
     headless: { type: 'boolean', default: false },
+    restart: { type: 'boolean', default: false },
     // Headless only, where no board wrote a job: its kind and, for 'sdk', the target.
     kind: { type: 'string', default: 'code' },
     sdk: { type: 'string' },
@@ -149,6 +154,8 @@ if (opts['restart-runner']) {
 }
 
 const HEADLESS = opts.headless;
+const RESTART = opts.restart;
+if (HEADLESS && RESTART) fatal('--headless and --restart exclude each other');
 const JOB_ID = opts.job;
 const UNIT = opts.unit;
 const PORT = Number(opts.port);
@@ -171,7 +178,7 @@ const GUARD_WAIT_MS = ms('guard-wait-ms');
 const START_WAIT_MS = ms('start-wait-ms');
 const NPM_TIMEOUT_MS = ms('npm-timeout-ms');
 
-const jobFile = path.join(DATA_DIR, HEADLESS ? 'upgrade-headless.json' : 'upgrade.json');
+const jobFile = path.join(DATA_DIR, HEADLESS ? 'upgrade-headless.json' : RESTART ? 'upgrade-restart.json' : 'upgrade.json');
 const logDir = path.join(DATA_DIR, 'upgrade');
 const logFile = path.join(logDir, `${JOB_ID}.log`);
 const pidFile = path.join(logDir, `${JOB_ID}.pid`);
@@ -727,7 +734,11 @@ try {
   }
   writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: nowIso() }));
   lockWritten = true;
-  if (HEADLESS) {
+  if (RESTART) {
+    // The board closed its sessions and asked for this; the job is made here.
+    state.job = { id: JOB_ID, state: 'laptop', mode: 'follow', kind: 'code', target: {}, startedAt: nowIso(), steps: [] };
+    writeJob(state.job);
+  } else if (HEADLESS) {
     if (!(await headlessJob())) {
       exitCode = 1;
       throw new StepFailed('board active');
@@ -766,7 +777,7 @@ if (state.job && stopTried) {
   try {
     // Headless: the board was stopped before and stays so.
     if (!HEADLESS) await stepStart();
-    if (!state.failedStep) await stepRunner();
+    if (!state.failedStep && !RESTART) await stepRunner();
   } catch (e) {
     if (!(e instanceof StepFailed)) {
       log(`start failed: ${e.stack ?? e.message}`);
