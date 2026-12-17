@@ -772,6 +772,23 @@ test('dos POST a la vez crean un solo job; el segundo recibe 409 con él', async
   }
 });
 
+test('un reinicio aceptado mientras se prepara el job lo rechaza: nunca quedan los dos', async () => {
+  await noJob();
+  holdBoard();
+  const saved = { versions: upgrade.upgradeHooks.laptopVersions, restart: upgrade.upgradeHooks.restartActive };
+  try {
+    let restart = false;
+    upgrade.upgradeHooks.restartActive = () => restart;
+    // The restart arrives during the last await before the job is written.
+    upgrade.upgradeHooks.laptopVersions = async () => { restart = true; return saved.versions(); };
+    await assert.rejects(() => upgrade.requestUpgrade({ target: LATEST }), (e) => e.status === 409 && /restart/.test(e.message));
+    assert.equal(upgrade.getUpgradeJob(), null);
+  } finally {
+    Object.assign(upgrade.upgradeHooks, { laptopVersions: saved.versions, restartActive: saved.restart });
+    dropTasks();
+  }
+});
+
 test('mientras espera, tick y startChangeRequest no empiezan nada nuevo', async () => {
   await noJob();
   holdBoard();

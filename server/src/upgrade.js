@@ -125,6 +125,8 @@ export const upgradeHooks = {
    * file, never the other way round.
    */
   loginRunning: () => false,
+  // True while a restart is asked for, waiting or under way. Wired by restart.js.
+  restartActive: () => false,
   exit: (code) => process.exit(code),
   isAlive: (pid) => pidAlive(pid),
   timing: {
@@ -895,6 +897,10 @@ export function requestUpgrade(body = {}, { loopback = false } = {}) {
   return next;
 }
 
+function assertNoRestart() {
+  if (upgradeHooks.restartActive()) throw httpError(409, 'A board restart is under way or waiting: cancel it or let it finish');
+}
+
 async function createJob({
   target, onlyLaptop = false, force = false,
 }, { loopback }) {
@@ -910,6 +916,7 @@ async function createJob({
     throw httpError(409, 'There is already an unfinished update', { job: existing });
   }
   if (upgradeHooks.loginRunning()) throw httpError(409, LOGIN_RUNNING_MESSAGE);
+  assertNoRestart();
 
   const state = await checkUpgrade({ fresh: true });
   let cli;
@@ -968,6 +975,9 @@ async function createJob({
       runners[name] = { commitBefore: m.runner?.diskCommit ?? m.runner?.commit ?? null, commitAfter: null, cliBefore: m.claude ?? null, cliAfter: null };
     }
   }
+  // Looked at again: a restart may have been accepted during the awaits above.
+  // Nothing yields from here to `save()`, so one of the two is always refused.
+  assertNoRestart();
   job = {
     id: `u-${upgradeHooks.now().getTime().toString(36)}`,
     state: 'waiting',
