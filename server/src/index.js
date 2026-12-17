@@ -5,7 +5,8 @@ import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'node:path';
-import { config, configEvents, ROOT } from './config.js';
+import { config, configEvents, DATA_DIR, ROOT } from './config.js';
+import { removeBoardFile, writeBoardFile } from './boardfile.js';
 import { store } from './store.js';
 import { settings } from './settings.js';
 import { startPolling, startPoll, cancelPoll, pollStatus, pollEvents } from './poller.js';
@@ -2268,7 +2269,14 @@ server.listen(config.port, bootHost, () => {
   // and every 6 h.
   // Which systemd user unit is this board's own (checked against its MainPID):
   // the restart and the Linux self-update both depend on it.
-  resolveOwnUnit().then((unit) => { if (unit) console.log(`  unidad systemd del tablero: ${unit}`); });
+  resolveOwnUnit().then((unit) => {
+    if (unit) console.log(`  unidad systemd del tablero: ${unit}`);
+    // `board.json`: how whoever shares this machine finds the running board.
+    try {
+      writeBoardFile(DATA_DIR, { port: config.port, unit, root: ROOT });
+      process.once('exit', () => { try { removeBoardFile(DATA_DIR); } catch { /* a stale file is ignored by its reader */ } });
+    } catch (e) { console.warn(`board.json: ${e.message}`); }
+  });
   resumeOnBoot()
     .catch((e) => console.error(`[upgrade] no se pudo retomar la actualización: ${e.message}`))
     .finally(() => {

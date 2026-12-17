@@ -17,13 +17,24 @@
 //   laptop_build      npm run build in web/ when web/ changed
 //   laptop_rollback   on a failure after the pull: git reset --keep, npm ci, build
 //   laptop_start      systemctl --user start <unit>, /api/upgrade answers
+//   runner_restart_sibling
+//                     when HEAD moved: restart the runner unit that shares the
+//                     checkout, if it hosts nothing (or --force-runner); busy,
+//                     it is left pending in the job's `runnerRestart`
+//
+// A job with `kind: 'code'` takes whatever origin/main holds, with no target SDK
+// to demand of it. Two other ways in:
+//   --headless        the board unit is stopped: no stop/start, no handover, and
+//                     the job is this script's own, `upgrade-headless.json`
+//   --restart-runner  only the runner step (a pending or forced one): no job
+//                     file, one JSON line on stdout
 //
 // The job file is shared with the board, as with upgrade.ps1: the script owns
 // it from the moment the board is stopped until it writes `done` or `failed`;
 // the lock (`<root>/.hfs-monitor.upgrading`) says the script is alive. The
 // board that starts afterwards watches both and adopts the result.
 //
-// Builtins only (and procscan.js, which is builtins only too): this file runs
+// Builtins only (and modules that are builtins only too): this file runs
 // while `server/node_modules` is being replaced.
 import { spawn, spawnSync } from 'node:child_process';
 import {
@@ -33,6 +44,7 @@ import { createConnection } from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { checkoutUse, checkoutUseProblems } from './src/procscan.js';
+import { cutSummary, DEFAULT_RUNNER_UNITS, restartSibling } from './src/siblingrunner.js';
 
 const JOB_ID_RE = /^u-[0-9a-z]+$/;
 const UNIT_RE = /^[A-Za-z0-9@_.:-]+\.service$/;
@@ -50,6 +62,14 @@ const { values: opts } = parseArgs({
     data: { type: 'string' },
     // The safety net systemd runs when this script's unit stops (ExecStopPost).
     'ensure-started': { type: 'boolean', default: false },
+    headless: { type: 'boolean', default: false },
+    // Headless only, where no board wrote a job: its kind and, for 'sdk', the target.
+    kind: { type: 'string', default: 'code' },
+    sdk: { type: 'string' },
+    cli: { type: 'string' },
+    'restart-runner': { type: 'boolean', default: false },
+    'force-runner': { type: 'boolean', default: false },
+    'runner-unit': { type: 'string' },
     // Waits, in milliseconds; the tests shorten them.
     'board-save-ms': { type: 'string', default: '15000' },
     'port-free-ms': { type: 'string', default: '30000' },
@@ -88,6 +108,46 @@ if (opts['ensure-started']) {
   process.exit(r.status ?? 1);
 }
 
+if (opts['runner-unit'] !== undefined && !UNIT_RE.test(opts['runner-unit'])) fatal(`invalid --runner-unit: ${opts['runner-unit']}`);
+const RUNNER_UNITS = opts['runner-unit'] ? [opts['runner-unit']] : DEFAULT_RUNNER_UNITS;
+// `systemd-run --user` finds the manager through this.
+process.env.XDG_RUNTIME_DIR ??= `/run/user/${process.getuid?.() ?? 0}`;
+
+/** The PID of another live process holding the checkout's lock, or 0. */
+function lockHolder(root) {
+  let pid = 0;
+  try { pid = Number(JSON.parse(readFileSync(path.join(root, '.hfs-monitor.upgrading'), 'utf8').replace(/^\uFEFF/, '')).pid); } catch { return 0; }
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return 0;
+  try { process.kill(pid, 0); return pid; } catch (e) { return e.code === 'EPERM' ? pid : 0; }
+}
+
+if (opts['restart-runner']) {
+  if (!UNIT_RE.test(String(opts.unit))) fatal(`invalid --unit: ${opts.unit}`);
+  if (!opts.root || !path.isAbsolute(opts.root)) fatal(`invalid --root: ${opts.root}`);
+  const lock = path.join(opts.root, '.hfs-monitor.upgrading');
+  let result;
+  try {
+    // `wx`: a live holder is never overwritten; a dead one's file is cleared first.
+    if (!lockHolder(opts.root)) rmSync(lock, { force: true });
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { flag: 'wx' });
+    try {
+      result = await restartSibling({
+        root: opts.root, boardUnit: opts.unit, units: RUNNER_UNITS, force: opts['force-runner'],
+        run: (file, args) => sh(file, args, { cwd: opts.root, timeoutMs: 60_000, quiet: true }),
+      });
+    } finally {
+      rmSync(lock, { force: true });
+    }
+  } catch (e) {
+    result = e.code === 'EEXIST'
+      ? { status: 'locked', unit: null, cut: null }
+      : { status: 'error', unit: null, cut: null, error: e.message };
+  }
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  process.exit({ scheduled: 0, absent: 0, locked: 3, busy: 4 }[result.status] ?? 1);
+}
+
+const HEADLESS = opts.headless;
 const JOB_ID = opts.job;
 const UNIT = opts.unit;
 const PORT = Number(opts.port);
@@ -95,7 +155,8 @@ const ROOT = opts.root;
 const DATA_DIR = opts.data;
 if (!JOB_ID_RE.test(String(JOB_ID))) fatal(`invalid --job: ${JOB_ID}`);
 if (!UNIT_RE.test(String(UNIT))) fatal(`invalid --unit: ${UNIT}`);
-if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) fatal(`invalid --port: ${opts.port}`);
+if (!(HEADLESS && opts.port === undefined) && (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535)) fatal(`invalid --port: ${opts.port}`);
+if (HEADLESS && !['code', 'sdk'].includes(opts.kind)) fatal(`invalid --kind: ${opts.kind}`);
 if (!ROOT || !path.isAbsolute(ROOT)) fatal(`invalid --root: ${ROOT}`);
 if (!DATA_DIR || !path.isAbsolute(DATA_DIR)) fatal(`invalid --data: ${DATA_DIR}`);
 const ms = (name) => {
@@ -109,7 +170,7 @@ const GUARD_WAIT_MS = ms('guard-wait-ms');
 const START_WAIT_MS = ms('start-wait-ms');
 const NPM_TIMEOUT_MS = ms('npm-timeout-ms');
 
-const jobFile = path.join(DATA_DIR, 'upgrade.json');
+const jobFile = path.join(DATA_DIR, HEADLESS ? 'upgrade-headless.json' : 'upgrade.json');
 const logDir = path.join(DATA_DIR, 'upgrade');
 const logFile = path.join(logDir, `${JOB_ID}.log`);
 const pidFile = path.join(logDir, `${JOB_ID}.pid`);
@@ -181,7 +242,12 @@ const state = {
   rolledBack: false,
   installed: [],
   built: false,
+  /** The SDK the result must have installed: the target's, or what origin/main pins (code job). */
+  wantSdk: null,
+  runnerRestart: null,
 };
+
+const isCode = () => state.job.kind === 'code';
 
 /** Re-reads the job and writes back only what this script owns; steps merge by name. */
 function saveJob() {
@@ -207,6 +273,7 @@ function saveJob() {
     logTail: logTail(),
   });
   if (state.endedAt) job.endedAt = state.endedAt;
+  if (state.runnerRestart) job.runnerRestart = state.runnerRestart;
   writeJob(job);
 }
 
@@ -397,7 +464,7 @@ async function stepStop() {
 async function stepGuard() {
   setStep('laptop_guard', 'running');
   const target = state.job.target ?? {};
-  if (!VERSION_RE.test(String(target.sdk)) || !VERSION_RE.test(String(target.cli))) {
+  if (!isCode() && (!VERSION_RE.test(String(target.sdk)) || !VERSION_RE.test(String(target.cli)))) {
     fail('laptop_guard', `invalid target in upgrade.json (sdk '${target.sdk}', cli '${target.cli}')`);
   }
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -417,7 +484,7 @@ async function stepGuard() {
     fail('laptop_guard', `HEAD ${short(head)} is not an ancestor of origin/main ${short(origin)}: no fast-forward`);
   }
   const pinned = pinnedSdk((await git(['show', `${origin}:server/package-lock.json`])).stdout);
-  if (pinned !== target.sdk) {
+  if (isCode() ? !pinned : pinned !== target.sdk) {
     fail('laptop_guard', `origin/main pins SDK ${pinned ?? '(unreadable)'}, not ${target.sdk}: update the Windows board first`);
   }
   let problems = [];
@@ -428,6 +495,7 @@ async function stepGuard() {
   if (!free) fail('laptop_guard', `still in use after ${Math.round(GUARD_WAIT_MS / 1000)} s: ${problems.join('; ')}`);
   state.headBefore = head;
   state.origin = origin;
+  state.wantSdk = pinned;
   setStep('laptop_guard', 'ok', `${short(head)} → ${short(origin)}, SDK ${pinned}, nobody else in the checkout`);
 }
 
@@ -466,12 +534,12 @@ function checkoutBusy() {
 }
 
 async function stepInstall() {
-  setStep('laptop_install', 'running', `@anthropic-ai/claude-agent-sdk@${state.job.target.sdk}`);
+  setStep('laptop_install', 'running', `@anthropic-ai/claude-agent-sdk@${state.wantSdk}`);
   const dirs = [];
   // Also when the SDK on disk is not the target, whatever the lockfile did:
   // an install left behind by an earlier, cut attempt.
   if (await changed(['server/package-lock.json']) || !existsSync(path.join(serverDir, 'node_modules'))
-    || installedSdk() !== state.job.target.sdk) dirs.push('server');
+    || installedSdk() !== state.wantSdk) dirs.push('server');
   if (await changed(['web/package-lock.json'])) dirs.push('web');
   if (!dirs.length) {
     setStep('laptop_install', 'skipped', 'no lockfile changed');
@@ -499,13 +567,16 @@ async function stepInstall() {
 }
 
 async function stepVerify() {
-  const { sdk, cli } = state.job.target;
-  setStep('laptop_verify', 'running', `SDK ${sdk}, claude ${cli}`);
+  const sdk = state.wantSdk;
+  // A code job asks for no particular CLI: the one that comes with the pinned SDK.
+  const cli = isCode() ? '' : state.job.target.cli;
+  const label = cli ? `SDK ${sdk}, claude ${cli}` : `SDK ${sdk}`;
+  setStep('laptop_verify', 'running', label);
   const have = installedSdk();
   if (have !== sdk) fail('laptop_verify', `the installed SDK is ${have ?? '(none)'}, expected ${sdk}`);
   const problem = await sdkBinaryProblem(cli);
   if (problem) fail('laptop_verify', problem);
-  setStep('laptop_verify', 'ok', `SDK ${sdk}, claude ${cli}`);
+  setStep('laptop_verify', 'ok', label);
 }
 
 async function stepBuild() {
@@ -588,6 +659,46 @@ async function stepStart() {
   fail('laptop_start', msg);
 }
 
+/**
+ * Last, with the board already back: the runner sharing the checkout still runs
+ * the old code. Only when HEAD moved (or the job says the runner is stale).
+ * Never fails the job: the board is updated either way.
+ */
+async function stepRunner() {
+  const moved = state.headBefore && state.origin && state.headBefore !== state.origin;
+  if (!moved && state.job.runnerStale !== true) return;
+  if (lockHolder(ROOT)) return;
+  let r;
+  try {
+    r = await restartSibling({
+      root: ROOT, boardUnit: UNIT, units: RUNNER_UNITS, force: opts['force-runner'],
+      run: (file, args) => sh(file, args, { timeoutMs: 60_000, quiet: true }),
+    });
+  } catch (e) {
+    r = { status: 'error', unit: null, cut: null, error: e.message };
+  }
+  if (r.status === 'absent') return;
+  state.runnerRestart = { status: r.status === 'busy' ? 'pending' : r.status, unit: r.unit, cut: r.cut, at: nowIso() };
+  if (r.status === 'scheduled') setStep('runner_restart_sibling', 'ok', `${r.unit} restarts in a few seconds`);
+  else if (r.status === 'busy') setStep('runner_restart_sibling', 'warn', `${r.unit} left running the previous code; a restart would cut ${cutSummary(r.cut)}`);
+  else setStep('runner_restart_sibling', 'warn', `could not restart ${r.unit ?? 'the runner'}: ${r.error}`);
+}
+
+/** `--headless`: nothing to take over from a board; the job is made here. */
+async function headlessJob() {
+  if (await unitActive()) {
+    log(`${UNIT} is active: --headless is for a stopped board`);
+    return false;
+  }
+  state.job = {
+    id: JOB_ID, state: 'laptop', mode: 'follow', kind: opts.kind, headless: true,
+    target: { sdk: opts.sdk ?? null, cli: opts.cli ?? null }, startedAt: nowIso(), steps: [],
+  };
+  writeJob(state.job);
+  state.writable = true;
+  return true;
+}
+
 // ---- main -------------------------------------------------------------------
 
 function pidAlive(pid) {
@@ -614,17 +725,24 @@ try {
   }
   writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: nowIso() }));
   lockWritten = true;
-  if (!openJob()) {
-    // Not ours to report on: the board was never stopped, so nothing to bring back.
-    exitCode = 1;
-    throw new StepFailed('not ours');
-  }
-  if (!(await boardHandedOver())) {
-    exitCode = 1;
-    throw new StepFailed('not handed over');
+  if (HEADLESS) {
+    if (!(await headlessJob())) {
+      exitCode = 1;
+      throw new StepFailed('board active');
+    }
+  } else {
+    if (!openJob()) {
+      // Not ours to report on: the board was never stopped, so nothing to bring back.
+      exitCode = 1;
+      throw new StepFailed('not ours');
+    }
+    if (!(await boardHandedOver())) {
+      exitCode = 1;
+      throw new StepFailed('not handed over');
+    }
   }
   stopTried = true;
-  await stepStop();
+  if (!HEADLESS) await stepStop();
   await stepGuard();
   await stepPull();
   await stepInstall();
@@ -644,7 +762,9 @@ if (state.job && stopTried) {
     if (state.failedStep) await rollback();
   } catch (e) { log(`rollback failed: ${e.stack ?? e.message}`); }
   try {
-    await stepStart();
+    // Headless: the board was stopped before and stays so.
+    if (!HEADLESS) await stepStart();
+    if (!state.failedStep) await stepRunner();
   } catch (e) {
     if (!(e instanceof StepFailed)) {
       log(`start failed: ${e.stack ?? e.message}`);
