@@ -89,5 +89,3 @@ test('hostedReport believes the runner\'s own file only for its own pid', () => 
   assert.deepEqual(hostedReport({ pid: 77, unit: 'r.service' }, { dataDir: dir }), { items: [{ kind: 'claude', what: '/w' }] });
   assert.equal(hostedReport({ pid: 78, unit: 'r.service' }, { dataDir: dir, procRoot: dir }), null, 'no such process: unknown');
 });
-  }
-});
