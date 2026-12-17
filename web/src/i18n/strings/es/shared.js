@@ -53,6 +53,8 @@ export default {
     runner_cli: 'instalar el CLI en el runner',
     runner_code: 'poner al día el código del runner',
     runner_restart: 'reiniciar el runner',
+    runner_restart_sibling: 'reiniciar el runner que comparte la carpeta',
+    runner_board: 'actualizar el tablero que comparte su carpeta',
     runner_rollback: 'volver atrás en el runner',
     laptop_launch: 'pasar el relevo a la portátil',
     laptop_stop: 'parar el tablero',

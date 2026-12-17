@@ -29,6 +29,9 @@ import {
   SYSTEMD_ENV, TRANSIENT_NAME_RE, ownUnit, startTransient, systemdRun, systemdUsable,
 } from './systemd.js';
 import { checkoutUse, checkoutUseProblems } from './procscan.js';
+import {
+  LOCAL_BOARD_UNIT, boardBusy, driveBoard, validBoard,
+} from './siblingboard.js';
 
 /**
  * Upgrading the Claude Agent SDK, the CLI and the runner from the board.
@@ -133,6 +136,11 @@ export const upgradeHooks = {
     // code is what gets read.
     doneTimeoutMs: 16 * 60_000,
     restartPollMs: 2000,
+    // A runner checkout shared with a local board: how often its job is read,
+    // how long a busy one is waited for, and how long the whole job may take.
+    boardPollMs: 3000,
+    boardWaitMs: 30 * 60_000,
+    boardJobMs: 60 * 60_000,
     restartTimeoutMs: 60_000,
     exitDelayMs: 300,
     laptopWatchMs: 2000,
@@ -566,6 +574,9 @@ async function checkMachines(originMain) {
       const claude = info?.claude ?? null;
       const entry = { kind: m.kind, online: true, claude, wanted, ok: !wanted || versionAtLeast(claude, wanted) };
       if (m.kind === 'runner') entry.runner = await runnerCodeStatus(info, originMain);
+      // A local board on the runner's checkout is updated along with it, so its busy work counts too.
+      const board = m.kind === 'runner' ? validBoard(info?.board) : null;
+      if (board) entry.board = { ...board, busy: await boardBusy(m, board.port) ?? [] };
       out[m.name] = entry;
     } catch (e) {
       out[m.name] = {
@@ -602,10 +613,32 @@ export function checkUpgrade({ fresh = false } = {}) {
   return checking;
 }
 
+/** What the local boards on runner checkouts are waiting on, as idle reasons. */
+function siblingReasons(names = null) {
+  return Object.entries(lastCheck?.value?.machines ?? {})
+    .filter(([name]) => !names || names.includes(name))
+    .flatMap(([name, m]) => (m.board?.busy ?? []).map((text) => ({
+      project: null, issue: null, text: `${name} board: ${text}`, machine: name,
+    })));
+}
+
+/** The ones a waiting job has to wait for: those of the runners it will touch. */
+const jobSiblingReasons = (j) => (j.onlyLaptop ? [] : siblingReasons(Object.keys(j.runners ?? {})));
+
+/** Asks the local boards again, while a job waits on them. */
+async function refreshSiblings() {
+  await Promise.all(Object.entries(lastCheck?.value?.machines ?? {}).map(async ([name, m]) => {
+    const machine = machines()[name];
+    if (m.board && machine) m.board.busy = await boardBusy(machine, m.board.port) ?? [];
+  }));
+}
+
 /**
  * What the board knows now, without waiting on anything: the last detection
  * (nulls before the first one) and the job as it is this instant.
  */
+const withSiblings = ({ reasons, warnings }) => ({ reasons: [...reasons, ...siblingReasons()], warnings });
+
 export function currentUpgradeState() {
   const check = lastCheck?.value;
   return {
@@ -614,7 +647,7 @@ export function currentUpgradeState() {
     },
     machines: check?.machines ?? {},
     git: check?.git ?? null,
-    idle: idleReasons(),
+    idle: withSiblings(idleReasons()),
     job: currentJob(),
     settings: settings.upgrade,
     checkedAt: check?.checkedAt ?? null,
@@ -892,6 +925,9 @@ async function createJob({
     // registry requests not worth making twice. Unless it described a newer
     // one — `behind` means `state.sdk` speaks of `latest`, not of this target.
     ({ cli, installable } = state.sdk.behind ? await describeVersion(target) : state.sdk);
+  } else if (selfUpdate().mode === 'follow' && target === state.git?.originSdk) {
+    // A Linux board takes what origin/main pins, even with a newer one on npm.
+    ({ cli, installable } = await describeVersion(target));
   } else {
     throw httpError(400, `${target} is not the latest published version (${state.sdk.latest ?? 'unknown'})`);
   }
@@ -934,6 +970,8 @@ async function createJob({
     mode: runnerOnly ? null : selfUpdate().mode,
     /** The board's code alone: `upgrade.ps1` installs and commits no SDK. */
     codeOnly,
+    /** What `upgrade-local.mjs` reads: a code job demands no SDK of origin/main. */
+    ...(codeOnly ? { kind: 'code' } : {}),
     /** The runners and the PATH claude, done by the board that comes back (`finishing`). */
     postLaptop: runnerOnly ? null : 'pending',
     force: forced,
@@ -988,7 +1026,10 @@ function detached(what, fn) {
 
 function armWaiting() {
   if (waitTimer) return;
-  waitTimer = setInterval(() => detached('la espera', evaluateWaiting), WAIT_RECHECK_MS);
+  waitTimer = setInterval(() => detached('la espera', async () => {
+    await refreshSiblings();
+    return evaluateWaiting();
+  }), WAIT_RECHECK_MS);
   waitTimer.unref?.();
   // A task event per tool call: coalesced to at most one look a second.
   taskListener = () => {
@@ -1015,7 +1056,7 @@ export function evaluateWaiting() {
     disarmWaiting();
     return Promise.resolve(null);
   }
-  const { reasons } = idleReasons();
+  const reasons = [...idleReasons().reasons, ...jobSiblingReasons(currentJob())];
   if (reasons.length) {
     const key = JSON.stringify(reasons);
     if (key !== lastReasonsKey) {
@@ -1040,7 +1081,10 @@ export function startRunning({ now = false } = {}) {
   if (j?.state !== 'waiting') return Promise.resolve(null);
   // Outside the `!now` test: «Actualizar ya» skips the wait for busy work, not this.
   if (upgradeHooks.loginRunning()) return Promise.resolve(null);
-  if (!now && idleReasons().reasons.length) return Promise.resolve(null);
+  const siblings = jobSiblingReasons(j);
+  if (!now && (idleReasons().reasons.length || siblings.length)) return Promise.resolve(null);
+  // «Update now» cuts what the dialog listed, the local boards' work included.
+  j.forceSibling = now && siblings.length > 0;
   j.state = 'running';
   j.startedAt = iso();
   jobSpanId = beginBoardSpan({ name: 'upgrade', job: j.id, onlyLaptop: !!j.onlyLaptop, runnerOnly: !!j.runnerOnly });
@@ -1553,6 +1597,8 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
     stepEnd(j, step, 'ok', `${m.name}: claude ${ctx.info.claude ?? '?'} → ${cli}`);
   });
 
+  // A local board's own updater moved the checkout: not this job's to roll back.
+  let delegated = false;
   let lockChanged = false;
   let restarted = false;
   try {
@@ -1571,10 +1617,13 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
       if (held.code === 3) {
         throw new Error(`a local board update holds .hfs-monitor.upgrading in ${ctx.dir} (pid ${held.stdout.trim()}): retry when it ends`);
       }
-      // A local board may be running from this very checkout (dev-worker1):
-      // the pull moves its files under it, and nothing here restarts it.
-      const boards = await sh(RUNNER_BOARD_CHECK, { cwd: ctx.dir, timeoutMs: 15_000 });
-      const localBoard = boards.ok ? boards.stdout.trim().split(/\s+/).filter(Boolean) : [];
+      // A local board on this very checkout (dev-worker1) updates it itself.
+      const sibling = await findLocalBoard(m, sh, ctx);
+      if (sibling) {
+        delegated = true;
+        await updateThroughBoard(j, m, sh, ctx, step, sibling);
+        return;
+      }
       ctx.touched = true;
       const pulled = await sh('timeout 120 git pull --ff-only --quiet origin main', { cwd: ctx.dir, timeoutMs: 150_000 });
       if (!pulled.ok) throw new Error(`git pull --ff-only failed: ${lastLines(pulled.stderr) || `code ${pulled.code}`}`);
@@ -1587,12 +1636,7 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
         const ci = await sh('npm ci --omit=dev', { cwd: m.path.join(ctx.dir, 'server'), timeoutMs: 900_000 });
         if (!ci.ok) throw new Error(`npm ci failed: ${lastLines(ci.stderr) || `code ${ci.code}`}`);
       }
-      const moved = `${m.name}: ${short(ctx.head)} → ${short(head)}${lockChanged ? ' · npm ci' : ''}`;
-      if (localBoard.length) {
-        stepEnd(j, step, 'warn', `${moved} · a local board also runs from ${ctx.dir} (pid ${localBoard.join(', ')}): restart it (and rebuild its web) by hand`);
-      } else {
-        stepEnd(j, step, 'ok', moved);
-      }
+      stepEnd(j, step, 'ok', `${m.name}: ${short(ctx.head)} → ${short(head)}${lockChanged ? ' · npm ci' : ''}`);
     });
 
     await withStep(j, 'runner_restart', m.name, async (step) => {
@@ -1602,11 +1646,15 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
         stepEnd(j, step, 'skipped', `${m.name}: no hace falta reiniciar`);
         return;
       }
-      ctx.touched = true;
+      ctx.touched = !delegated;
       restarted = true;
-      const pidBefore = (await runnerInfo(m).catch(() => ctx.info))?.pid;
-      const r = await sh(systemdRun(`hfsmon-upgrade-${j.id}-restart`, `--on-active=2s systemctl --user restart ${ctx.unit}`), { timeoutMs: 30_000 });
-      if (!r.ok) throw new Error(`could not schedule the restart: ${lastLines(r.stderr) || `code ${r.code}`}`);
+      // The local board's updater may have scheduled it already: the pid to
+      // beat is then the one seen before any of this.
+      const pidBefore = ctx.restartScheduled ? ctx.info.pid : (await runnerInfo(m).catch(() => ctx.info))?.pid;
+      if (!ctx.restartScheduled) {
+        const r = await sh(systemdRun(`hfsmon-upgrade-${j.id}-restart`, `--on-active=2s systemctl --user restart ${ctx.unit}`), { timeoutMs: 30_000 });
+        if (!r.ok) throw new Error(`could not schedule the restart: ${lastLines(r.stderr) || `code ${r.code}`}`);
+      }
       const { restartTimeoutMs } = upgradeHooks.timing;
       const seen = {};
       const back = await waitForRunner(m, restartedOn(expected, pidBefore), restartTimeoutMs, seen);
@@ -1631,6 +1679,83 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
     }
     throw e;
   }
+}
+
+/**
+ * The local board sharing the runner's checkout, or null: `live` (answers the
+ * upgrade protocol), `stopped` (its unit is installed there and not running)
+ * or `old` (running, but it wrote no `board.json`: it cannot be asked).
+ */
+async function findLocalBoard(m, sh, ctx) {
+  const board = validBoard(ctx.info.board, ctx.dir);
+  if (board) return board.unit ? { kind: 'live', ...board } : { kind: 'old', what: `port ${board.port}, not under systemd` };
+  const running = await sh(RUNNER_BOARD_CHECK, { cwd: ctx.dir, timeoutMs: 15_000 });
+  const pids = running.ok ? running.stdout.trim().split(/\s+/).filter(Boolean) : [];
+  if (pids.length) return { kind: 'old', what: `pid ${pids.join(', ')}` };
+  const unit = await sh(`${SYSTEMD_ENV}; systemctl --user show -p LoadState -p WorkingDirectory ${LOCAL_BOARD_UNIT}`, { timeoutMs: 15_000 });
+  const lines = unit.ok ? unit.stdout.split(/\r?\n/) : [];
+  if (!lines.includes('LoadState=loaded') || !lines.includes(`WorkingDirectory=${ctx.dir}/server`)) return null;
+  // A checkout from before the headless updater: with the board stopped, pulling it is safe.
+  const able = await sh('test -f server/src/siblingrunner.js', { cwd: ctx.dir, timeoutMs: 15_000 });
+  return able.ok ? { kind: 'stopped', unit: LOCAL_BOARD_UNIT } : null;
+}
+
+/** `runner_code` for a shared checkout: the local board (or its script) does the work. */
+async function updateThroughBoard(j, m, sh, ctx, step, sibling) {
+  // Nothing to restart unless the checkout really moved.
+  const leave = (state, detail) => {
+    ctx.codeBehind = false;
+    ctx.staleProcess = false;
+    stepEnd(j, step, state, detail);
+  };
+  if (sibling.kind === 'old') {
+    leave('warn', `${m.name}: a local board runs from ${ctx.dir} (${sibling.what}) and cannot be asked to update: the folder is left alone, update that board by hand`);
+    return;
+  }
+  const { boardPollMs: pollMs, boardWaitMs: waitMs, boardJobMs: jobMs } = upgradeHooks.timing;
+  const log = (text) => logLine(j, `${m.name}: ${text}`);
+  const result = sibling.kind === 'live'
+    ? await driveBoard(m, sibling.port, {
+      target: j.target.sdk, force: j.forceSibling === true, pollMs, waitMs, jobMs, log,
+    })
+    : await runHeadless(j, m, sh, ctx, sibling.unit, { pollMs, jobMs });
+  if (result.outcome === 'failed') throw new Error(`the local board's update failed: ${result.detail}`);
+  if (result.outcome === 'refused') {
+    leave('warn', `${m.name}: the local board did not take the update (${result.detail}): update it by hand`);
+    return;
+  }
+  if (result.outcome === 'queued') {
+    leave('warn', `${m.name}: the local board is busy; its update stays queued and runs by itself once it is free`);
+    return;
+  }
+  const head = (await sh('git rev-parse HEAD', { cwd: ctx.dir })).stdout.trim();
+  if (!SHA_RE.test(head)) throw new Error('could not read HEAD after the local board updated');
+  if (head === ctx.head) {
+    leave('warn', `${m.name}: the local board finished but the folder is still at ${short(head)}`);
+    return;
+  }
+  ctx.newHead = head;
+  ctx.restartScheduled = result.job?.runnerRestart?.status === 'scheduled';
+  stepEnd(j, step, 'ok', `${m.name}: ${short(ctx.head)} → ${short(head)}, done by the local board`);
+}
+
+/** With the board's unit stopped: its script, in a transient unit, keeping it stopped. */
+async function runHeadless(j, m, sh, ctx, unit, { pollMs, jobMs }) {
+  const data = m.path.join(ctx.dir, 'server', 'data');
+  const args = [m.path.join(ctx.dir, 'server', 'upgrade-local.mjs'), '--headless', '--job', j.id, '--unit', unit, '--root', ctx.dir, '--data', data, '--kind', 'code'];
+  const started = await sh(systemdRun(`hfsmon-upgrade-${j.id}-headless`, `"$(command -v node)" ${args.map(shq).join(' ')}`), { timeoutMs: 30_000 });
+  if (!started.ok) return { outcome: 'refused', detail: lastLines(started.stderr) || `systemd-run exited ${started.code}` };
+  const file = m.path.join(data, 'upgrade-headless.json');
+  const deadline = Date.now() + jobMs;
+  while (Date.now() < deadline) {
+    await sleep(pollMs);
+    let job = null;
+    try { job = JSON.parse(await m.fs.readFile(file)); } catch { /* not written yet, or the runner is restarting */ }
+    if (job?.id !== j.id) continue;
+    if (job.state === 'done') return { outcome: 'done', job };
+    if (job.state === 'failed') return { outcome: 'failed', detail: job.error ?? `failed at ${job.failedStep}` };
+  }
+  return { outcome: 'failed', detail: 'the headless update did not end' };
 }
 
 /**

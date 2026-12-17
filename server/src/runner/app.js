@@ -1,7 +1,7 @@
 import express from 'express';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { LocalMachine } from '../machine.js';
 import { captureTree, endCaptured } from '../holders.js';
 import { PROJECT_WORKTREE_DIR } from '../keys.js';
 import { readOwnUnit, unitFromCgroup } from '../systemd.js';
+import { readBoardFile } from '../boardfile.js';
 import { hostingRegistry } from './hosting.js';
 
 // Re-exported: the runner's tests and older callers import it from here.
@@ -37,10 +38,20 @@ export function createRunner({
   monitorDir = defaultMonitorDir(),
   heartbeatMs = 30_000,
   infoBoundMs = 2_000,
+  // The data dir shared with a local board in the same checkout (runner.js).
+  dataDir = null,
 }) {
   if (!token) throw new Error('runner: falta el token');
   const machine = new LocalMachine('runner', { repoPath, worktreeRoot });
-  const hosting = hostingRegistry();
+  // Also on disk, for `upgrade-local.mjs`: it has no token to ask `/info` with.
+  const hosting = hostingRegistry((hosted) => {
+    if (!dataDir) return;
+    try {
+      const file = path.join(dataDir, 'runner-hosting.json');
+      writeFileSync(`${file}.tmp`, JSON.stringify({ pid: process.pid, hosting: hosted }));
+      renameSync(`${file}.tmp`, file);
+    } catch { /* no data dir: the updater counts processes instead */ }
+  });
 
   // The hfs-monitor checkout this runner runs from, and its HEAD twice over:
   // `commit` is read once, now, so it names the code actually loaded;
@@ -57,6 +68,11 @@ export function createRunner({
     const t = setTimeout(() => resolve(BOUND), ms);
     p.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(BOUND); });
   });
+
+  const boardOf = () => {
+    const board = dataDir ? readBoardFile(dataDir) : null;
+    return board && checkoutDir && path.resolve(board.root) === checkoutDir ? board : null;
+  };
 
   const app = express();
 
@@ -91,6 +107,8 @@ export function createRunner({
       unit,
       // What a restart would cut; see hosting.js.
       hosting: hosting.snapshot(),
+      // A local board running from this same checkout, or null.
+      board: boardOf(),
       degraded,
     });
   });

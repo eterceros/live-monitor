@@ -6,15 +6,18 @@
  */
 
 /** The runner's side: entries are added as work starts and dropped as it ends. */
-export function hostingRegistry() {
+export function hostingRegistry(onChange = () => {}) {
   const live = { claude: new Set(), daemons: new Set(), exec: new Set() };
+  const snapshot = () => Object.fromEntries(Object.entries(live).map(([kind, set]) => [kind, [...set]]));
+  const changed = () => onChange(snapshot());
   return {
     /** Registers `entry` under `kind`; returns the function that drops it. */
     add(kind, entry) {
       live[kind].add(entry);
-      return () => { live[kind].delete(entry); };
+      changed();
+      return () => { live[kind].delete(entry); changed(); };
     },
-    snapshot: () => Object.fromEntries(Object.entries(live).map(([kind, set]) => [kind, [...set]])),
+    snapshot,
   };
 }
 

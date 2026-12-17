@@ -93,6 +93,12 @@ export default {
       rolledBack: 'rolled back to the previous version',
       failed: 'failed at «{step}»',
       failedError: 'failed at «{step}»: {error}',
+      runnerRestart: {
+        scheduled: '{unit}: restarts in a few seconds',
+        pending: '{unit}: still runs the previous code until it is free; a restart would cut {cut}',
+        error: '{unit}: the restart could not be scheduled',
+      },
+      runnerCutUnknown: 'unknown work',
     },
     cut: {
       title: 'Upgrade now?',

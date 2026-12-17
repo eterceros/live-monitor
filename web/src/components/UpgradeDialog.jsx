@@ -4,7 +4,7 @@ import Icon from './Icon.jsx';
 import { api } from '../api.js';
 import { useDialog } from '../useDialog.jsx';
 import { upgradeStepLabel } from '../status.js';
-import { localBlockers, selfUpdateMode } from '../upgradeOffer.js';
+import { installsNewSdk, localBlockers, selfUpdateMode } from '../upgradeOffer.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, strings } from '../i18n/index.js';
 
@@ -198,11 +198,12 @@ function IssueList({ items, className }) {
 function planItems(upgrade, onlyLaptop) {
   const t = strings().ops.upgrade.plan;
   const sdk = upgrade.sdk ?? {};
-  const target = sdk.latest ?? sdk.current;
+  const installs = installsNewSdk(upgrade);
+  const target = installs ? sdk.latest : sdk.current;
   // With the SDK current and no new code the server makes a runner-only job:
   // the board is not touched, does not restart and nothing is committed.
-  const codeOnly = !sdk.behind && Boolean(upgrade.git?.codeBehind);
-  const runnerOnly = !sdk.behind && !codeOnly;
+  const codeOnly = !installs && Boolean(upgrade.git?.codeBehind);
+  const runnerOnly = !installs && !codeOnly;
   const follow = selfUpdateMode(upgrade) === 'follow';
   const items = [];
   const runnerItems = [];
@@ -225,7 +226,9 @@ function planItems(upgrade, onlyLaptop) {
     if (needsCli) steps.push(`${upgradeStepLabel('runner_cli')}: claude ${want}`);
     if (needsCode) {
       const range = r.runner?.status === 'behind' ? ` (${short(r.runner?.commit)} → ${short(r.runner?.target)})` : '';
-      steps.push(`${upgradeStepLabel('runner_code')}${range}`, upgradeStepLabel('runner_restart'));
+      steps.push(`${upgradeStepLabel('runner_code')}${range}`);
+      if (r.board) steps.push(upgradeStepLabel('runner_board'));
+      steps.push(upgradeStepLabel('runner_restart'));
     }
     runnerItems.push({
       key: `runner-${r.name}`, head: `${r.name}:`, steps,
@@ -249,9 +252,12 @@ function planItems(upgrade, onlyLaptop) {
       steps: [
         upgradeStepLabel('laptop_stop'),
         upgradeStepLabel('laptop_pull'),
-        `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
-        `${upgradeStepLabel('laptop_verify', 'follow')}${sdk.cli ? ` (${sdk.cli})` : ''}`,
+        ...(codeOnly ? [t.codeDependencies] : [
+          `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
+          `${upgradeStepLabel('laptop_verify', 'follow')}${sdk.cli ? ` (${sdk.cli})` : ''}`,
+        ]),
         upgradeStepLabel('laptop_build'),
+        upgradeStepLabel('runner_restart_sibling'),
       ],
     });
     items.push({ key: 'restart', head: t.restartBoard });
@@ -332,6 +338,15 @@ function ResultSummary({ job }) {
   if (laptop.pushed === true) lines.push({ key: 'push', text: t.pushDone });
   else if (laptop.pushed === false) lines.push({ key: 'push', text: laptop.pushError ? fill(t.pushFailedError, { error: laptop.pushError }) : t.pushFailed, tone: 'warn' });
   if (laptop.rolledBack) lines.push({ key: 'rollback', text: t.rolledBack, tone: 'warn' });
+  const restart = job.runnerRestart;
+  if (restart) {
+    const cut = (restart.cut ?? []).map((c) => `${c.kind}: ${c.what}`).join('; ');
+    lines.push({
+      key: 'runner-restart',
+      text: fill(t.runnerRestart[restart.status] ?? restart.status, { unit: restart.unit ?? 'runner', cut: cut || t.runnerCutUnknown }),
+      tone: restart.status === 'scheduled' ? undefined : 'warn',
+    });
+  }
   if (job.state === 'failed') {
     lines.push({ key: 'failed', text: fill(job.error ? t.failedError : t.failed, { step: upgradeStepLabel(job.failedStep, job.mode), error: job.error }), tone: 'error' });
   }
@@ -363,7 +378,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   const active = job && UNFINISHED.has(job.state) ? job : null;
   const result = job && FINISHED.has(job.state) && !job.acknowledged ? job : null;
   const sdk = upgrade?.sdk ?? {};
-  const target = sdk.latest ?? sdk.current ?? null;
+  const target = (installsNewSdk(upgrade) ? sdk.latest : sdk.current) ?? null;
   const reasons = upgrade?.idle?.reasons ?? [];
   const warnings = upgrade?.idle?.warnings ?? [];
   const runners = runnersOf(upgrade);
@@ -371,7 +386,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   // — `git pull`, a restart, and at most a `claude install` the box runs by
   // itself — which changes what npm has to serve and what «Solo la portátil»
   // would even mean.
-  const installsSdk = Boolean(sdk.behind);
+  const installsSdk = installsNewSdk(upgrade);
 
   // The runners «Solo la portátil» would leave behind, and why.
   const refusedRunners = (refused ?? []).filter(onlyLaptopBlocker);

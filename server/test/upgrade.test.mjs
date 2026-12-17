@@ -258,6 +258,9 @@ before(async () => {
       // Never the unit this test process itself runs under (a suite run from a runner).
       delete out.unit;
       if (box.unit !== undefined) out.unit = box.unit;
+      // A local board sharing the box's checkout, when a test says so.
+      delete out.board;
+      if (box.board) out.board = box.board;
       if (box.legacy) {
         delete out.commit;
         delete out.diskCommit;
@@ -1960,5 +1963,106 @@ test('un .done a medias no es un código: se vuelve a mirar en la siguiente vuel
     assert.equal(truncated, false, 'el .done vacío se leyó de verdad');
   } finally {
     restore();
+  }
+});
+
+// --- a local board sharing the box's checkout --------------------------------
+
+/** A fake local board on loopback, reached by the real `curl` through the runner. */
+async function localBoard(answer) {
+  const { createServer } = await import('node:http');
+  const posts = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (req.method === 'POST') posts.push({ url: req.url, body: body ? JSON.parse(body) : null });
+      const [status, value] = answer(req);
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(value));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  box.board = { pid: 1, port: server.address().port, unit: 'live-monitor-board.service', root: repos.box };
+  return { posts, close: () => { box.board = null; return new Promise((r) => server.close(r)); } };
+}
+
+/** origin/main one commit ahead of the box, and a `done` job waiting for its runners. */
+async function aheadOfBox() {
+  await noJob();
+  await settleBox();
+  git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.board);
+  git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+  const before = head(repos.box);
+  box.runningCommit = before;
+  const after = commitIn(repos.board, { 'README.md': `# shared ${n}\n` }, 'new code');
+  git(['push', 'origin', 'main'], repos.board);
+  fakeClaude(CLI_LATEST);
+  const job = {
+    postLaptop: 'pending', mode: 'windows',
+    runners: { box: { commitBefore: before, commitAfter: null, cliBefore: CLI_LATEST, cliAfter: null } },
+  };
+  return { before, after, job };
+}
+
+test('a local board on the runner\'s checkout does the update itself', { skip: SHELL_SKIP }, async () => {
+  const { before, after, job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => {
+    if (req.method === 'POST') {
+      // What the board's script does: move the checkout, schedule the runner.
+      git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+      writeFileSync(RESTART_MARKER(), '');
+      return [202, { job: { id: 'u-local', state: 'done', runnerRestart: { status: 'scheduled' } } }];
+    }
+    return [200, { idle: { reasons: [] } }];
+  });
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    assert.deepEqual(fake.posts, [{ url: '/api/upgrade', body: { target: LATEST } }]);
+    assert.match(job.steps.find((x) => x.name === 'runner_code').detail, /done by the local board/);
+    assert.equal(job.steps.find((x) => x.name === 'runner_restart').state, 'ok');
+    assert.equal(job.runners.box.commitAfter, after);
+    assert.notEqual(before, after);
+    assert.doesNotMatch(readFileSync(upgrade.logFile(job.id), 'utf8'), /git pull --ff-only|--unit=\S+-restart/, 'neither pulled nor restarted by msi');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a local board that refuses, or runs without board.json, keeps its folder untouched', { skip: SHELL_SKIP }, async () => {
+  const { before, job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => (req.method === 'POST' ? [409, { error: 'tracked files are modified' }] : [200, { idle: { reasons: [] } }]));
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    const step = job.steps.find((x) => x.name === 'runner_code');
+    assert.equal(step.state, 'warn');
+    assert.match(step.detail, /tracked files are modified/);
+    assert.equal(head(repos.box), before);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a busy local board holds a waiting job, and «now» is passed on to it', { skip: SHELL_SKIP }, async () => {
+  await noJob();
+  await settleBox();
+  const fake = await localBoard(() => [200, { idle: { reasons: [{ text: 'a chat is running' }] } }]);
+  try {
+    box.runningCommit = head(repos.box);
+    const state = await upgrade.upgradeState({ fresh: true });
+    assert.deepEqual(state.idle.reasons.map((r) => r.text), ['box board: a chat is running']);
+    await jobWith('waiting', { runners: { box: {} } });
+    await upgrade.evaluateWaiting();
+    assert.equal(upgrade.getUpgradeJob().state, 'waiting');
+    upgrade.cancelUpgrade();
+  } finally {
+    await fake.close();
+    await upgrade.checkUpgrade({ fresh: true });
   }
 });

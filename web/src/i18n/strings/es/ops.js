@@ -95,6 +95,12 @@ export default {
       rolledBack: 'se volvió a la versión anterior',
       failed: 'falló en «{step}»',
       failedError: 'falló en «{step}»: {error}',
+      runnerRestart: {
+        scheduled: '{unit}: se reinicia en unos segundos',
+        pending: '{unit}: sigue con el código anterior hasta que esté libre; reiniciarlo cortaría {cut}',
+        error: '{unit}: no se pudo programar el reinicio',
+      },
+      runnerCutUnknown: 'trabajo desconocido',
     },
     cut: {
       title: '¿Actualizar ya?',

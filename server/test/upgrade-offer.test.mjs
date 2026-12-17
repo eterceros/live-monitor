@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  autoOfferBlocked, manualCheckOutcome, localBlockers, selfUpdateMode,
+  autoOfferBlocked, installsNewSdk, manualCheckOutcome, localBlockers, selfUpdateMode,
 } from '../../web/src/upgradeOffer.js';
 
 const T0 = '2026-10-08T10:00:00.000Z';
@@ -114,4 +114,14 @@ test('finishing es un trabajo en marcha, y código nuevo con el mismo SDK se ofr
   assert.equal(manualCheckOutcome(null, { ...next, git: { codeBehind: false } }).kind, 'uptodate');
   assert.equal(manualCheckOutcome(null, { ...next, job: { state: 'finishing' } }).kind, 'job');
   assert.deepEqual(localBlockers({ ...next, git: { codeBehind: true, unpushed: 2 } }, false).map((b) => b.code), ['unpushed']);
+});
+
+test('a Linux board installs a newer SDK only once origin/main pins it; before that new code is code-only', () => {
+  const follow = (git) => state({ selfUpdate: { mode: 'follow' }, git });
+  const unpinned = follow({ codeBehind: true, originSdk: '0.3.294', originMain: 'x' });
+  assert.equal(installsNewSdk(unpinned), false);
+  assert.deepEqual(localBlockers(unpinned, false), []);
+  assert.equal(installsNewSdk(follow({ codeBehind: false, originSdk: '0.3.300' })), true);
+  assert.equal(installsNewSdk(follow({ codeBehind: false, originSdk: '0.3.294' })), true, 'no new code: the bump blocker speaks');
+  assert.equal(installsNewSdk(state({ git: { codeBehind: true } })), true, 'a Windows board installs it itself');
 });
