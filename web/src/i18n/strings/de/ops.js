@@ -93,6 +93,12 @@ export default {
       rolledBack: 'auf die vorherige Version zurückgesetzt',
       failed: 'fehlgeschlagen bei «{step}»',
       failedError: 'fehlgeschlagen bei «{step}»: {error}',
+      runnerRestart: {
+        scheduled: '{unit}: startet in wenigen Sekunden neu',
+        pending: '{unit}: läuft mit dem bisherigen Code weiter, bis er frei ist; ein Neustart würde {cut} abbrechen',
+        error: '{unit}: der Neustart konnte nicht geplant werden',
+      },
+      runnerCutUnknown: 'unbekannte Arbeit',
     },
     cut: {
       title: 'Jetzt aktualisieren?',

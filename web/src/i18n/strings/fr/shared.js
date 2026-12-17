@@ -51,6 +51,8 @@ export default {
     runner_cli: 'installer le CLI sur le runner',
     runner_code: 'mettre à jour le code du runner',
     runner_restart: 'redémarrer le runner',
+    runner_restart_sibling: 'redémarrer le runner qui partage le dossier',
+    runner_board: 'mettre à jour le tableau qui partage son dossier',
     runner_rollback: 'revenir en arrière sur le runner',
     laptop_launch: "passer le relais à l'ordinateur portable",
     laptop_stop: 'arrêter le tableau',

@@ -78,6 +78,16 @@ export const selfUpdateMode = (upgrade) => upgrade?.selfUpdate?.mode ?? 'windows
  * on top of it, and so does a code-only update on any board; a runner-only
  * job (`installsSdk` false, no new code) needs neither.
  */
+/**
+ * Whether this board's update installs a newer SDK. A Linux board only can once
+ * origin/main pins it: until then, new code there is a code-only update.
+ */
+export function installsNewSdk(upgrade) {
+  const { sdk, git } = upgrade ?? {};
+  if (!sdk?.behind) return false;
+  return !(selfUpdateMode(upgrade) === 'follow' && git?.codeBehind && git.originSdk !== sdk.latest);
+}
+
 export function localBlockers(upgrade, installsSdk = true) {
   const git = upgrade?.git ?? {};
   const t = strings().ops.upgrade.blockers;
@@ -89,7 +99,7 @@ export function localBlockers(upgrade, installsSdk = true) {
   }
   if ((installsSdk || git.codeBehind) && selfUpdateMode(upgrade) === 'follow') {
     if (git.unpushed > 0) list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
-    const target = upgrade?.sdk?.latest;
+    const target = installsSdk ? upgrade?.sdk?.latest : upgrade?.sdk?.current;
     if (target && git.originMain && git.originSdk !== target) {
       list.push({ code: 'bump', text: fill(t.bumpFirst, { pinned: git.originSdk ?? '?', target }) });
     }

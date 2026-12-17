@@ -9,6 +9,7 @@
 import { readFileSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import { checkoutUse, descendants, listProcesses } from './procscan.js';
+import { readHosting } from './runner/hosting.js';
 import { unitFromCgroup } from './systemd.js';
 
 export const DEFAULT_RUNNER_UNITS = ['livemon-runner.service', 'hfsmon-runner.service'];
@@ -63,17 +64,43 @@ export function processReport({ unit, pid }, { procRoot = '/proc', selfPid = pro
 }
 
 /**
+ * What the runner itself says it hosts (`<data dir>/runner-hosting.json`,
+ * written by it), or, without that file for this very process, `processReport`.
+ */
+export function hostedReport(runner, { dataDir = null, ...opts } = {}) {
+  let v = null;
+  try { v = JSON.parse(readFileSync(path.join(dataDir, 'runner-hosting.json'), 'utf8')); } catch { /* none */ }
+  const h = v?.pid === runner.pid ? readHosting(v) : null;
+  if (!h) return processReport(runner, opts);
+  return {
+    items: [
+      ...h.claude.map((c) => ({ kind: 'claude', what: c.cwd ?? `pid ${c.pid}` })),
+      ...h.daemons.map((d) => ({ kind: 'daemon', what: `${d.bin} in ${d.cwd ?? '?'}` })),
+      ...h.exec.map((e) => ({ kind: 'exec', what: e.cwd ?? '?' })),
+    ],
+  };
+}
+
+/**
  * Restarts the sibling runner if it is idle, or `force`. `hosted({ unit, pid })`
  * answers `{ items: [{ kind, what }] }`, or null/throws when unknown = busy.
  * Returns `{ status, unit, cut, error? }`: `absent`, `scheduled` (the restart
  * fires `RESTART_DELAY` later, after the caller got its answer), `busy` (left
  * pending; `cut` says what it would end, null when unknown) or `error`.
  */
-export async function restartSibling({ root, boardUnit, units, run, force = false, hosted = processReport, procRoot = '/proc', stamp = Date.now().toString(36) }) {
+export async function restartSibling({ root, boardUnit, units, run, force = false, hosted = processReport, procRoot = '/proc', stamp = Date.now().toString(36), settleMs = 15_000 }) {
   const runner = await findRunner({ root, boardUnit, units, run, procRoot });
   if (!runner) return { status: 'absent', unit: null, cut: [] };
   let report = null;
-  try { report = await hosted(runner, { procRoot }); } catch { /* unknown */ }
+  // Plain commands (the msi board polling, a git read) come and go: give them
+  // a moment to end before calling the runner busy.
+  const until = Date.now() + settleMs;
+  for (;;) {
+    try { report = await hosted(runner, { procRoot }); } catch { report = null; }
+    const items = Array.isArray(report?.items) ? report.items : [];
+    if (force || !items.length || items.some((c) => c.kind !== 'exec') || Date.now() >= until) break;
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
+  }
   const cut = Array.isArray(report?.items) ? report.items : null;
   if (!force && (!cut || cut.length)) return { status: 'busy', unit: runner.unit, cut };
   const r = await run('systemd-run', [

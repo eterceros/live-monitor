@@ -44,7 +44,7 @@ import { createConnection } from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { checkoutUse, checkoutUseProblems } from './src/procscan.js';
-import { cutSummary, DEFAULT_RUNNER_UNITS, restartSibling } from './src/siblingrunner.js';
+import { cutSummary, DEFAULT_RUNNER_UNITS, hostedReport, restartSibling } from './src/siblingrunner.js';
 
 const JOB_ID_RE = /^u-[0-9a-z]+$/;
 const UNIT_RE = /^[A-Za-z0-9@_.:-]+\.service$/;
@@ -133,6 +133,7 @@ if (opts['restart-runner']) {
     try {
       result = await restartSibling({
         root: opts.root, boardUnit: opts.unit, units: RUNNER_UNITS, force: opts['force-runner'],
+        hosted: (r, o) => hostedReport(r, { ...o, dataDir: opts.data ?? path.join(opts.root, 'server', 'data') }),
         run: (file, args) => sh(file, args, { cwd: opts.root, timeoutMs: 60_000, quiet: true }),
       });
     } finally {
@@ -672,6 +673,7 @@ async function stepRunner() {
   try {
     r = await restartSibling({
       root: ROOT, boardUnit: UNIT, units: RUNNER_UNITS, force: opts['force-runner'],
+      hosted: (hostedBy, o) => hostedReport(hostedBy, { ...o, dataDir: DATA_DIR }),
       run: (file, args) => sh(file, args, { timeoutMs: 60_000, quiet: true }),
     });
   } catch (e) {

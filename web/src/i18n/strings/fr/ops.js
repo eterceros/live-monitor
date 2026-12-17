@@ -93,6 +93,12 @@ export default {
       rolledBack: 'retour à la version précédente',
       failed: 'échec à l’étape «{step}»',
       failedError: 'échec à l’étape «{step}» : {error}',
+      runnerRestart: {
+        scheduled: '{unit} : redémarre dans quelques secondes',
+        pending: '{unit} : garde l’ancien code jusqu’à ce qu’il soit libre ; un redémarrage interromprait {cut}',
+        error: '{unit} : le redémarrage n’a pas pu être programmé',
+      },
+      runnerCutUnknown: 'travail inconnu',
     },
     cut: {
       title: 'Mettre à jour maintenant ?',

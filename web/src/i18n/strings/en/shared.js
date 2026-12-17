@@ -50,6 +50,8 @@ export default {
     runner_cli: 'install the CLI on the runner',
     runner_code: 'bring the runner code up to date',
     runner_restart: 'restart the runner',
+    runner_restart_sibling: 'restart the runner that shares the folder',
+    runner_board: 'update the board that shares its folder',
     runner_rollback: 'roll back on the runner',
     laptop_launch: 'hand over to the laptop',
     laptop_stop: 'stop the board',
