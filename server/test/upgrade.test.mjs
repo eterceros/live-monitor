@@ -1020,6 +1020,24 @@ test('solo código: con el mismo SDK y origin/main por delante se ofrece, releva
   }
 });
 
+test('Windows: una actualización cortada (la marca) vuelve a ofrecer el código', async () => {
+  holdBoard();
+  const file = path.join(repos.board, '.hfs-monitor.update-incomplete');
+  const lock = JSON.stringify({ packages: { 'node_modules/@anthropic-ai/claude-agent-sdk': { version: CURRENT } }, marker: true });
+  commitIn(repos.board, { 'server/package-lock.json': lock }, 'pin the installed SDK');
+  git(['push', 'origin', 'main'], repos.board);
+  registryState.latest = CURRENT;
+  try {
+    assert.equal((await upgrade.upgradeState({ fresh: true })).git.codeBehind, false);
+    writeFileSync(file, '{}');
+    assert.equal((await upgrade.upgradeState({ fresh: true })).git.codeBehind, true);
+  } finally {
+    rmSync(file, { force: true });
+    registryState.latest = LATEST;
+    dropTasks();
+  }
+});
+
 test('resumeOnBoot: waiting sigue, running falla en su paso, laptop espera al script, done/failed se quedan', { skip: SHELL_SKIP }, async () => {
   await settleBox();
   // waiting
