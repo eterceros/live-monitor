@@ -128,6 +128,8 @@ const registryState = { latest: null, notInstallable: false, gate: null };
 const tools = { missing: new Set() };
 const spawnCalls = [];
 const exits = [];
+const pathCliCalls = [];
+let pathCliResult = { ok: true, timedOut: false, detail: '' };
 
 const TOKEN = 'secreto-de-prueba';
 const repos = {};
@@ -256,6 +258,9 @@ before(async () => {
       // Never the unit this test process itself runs under (a suite run from a runner).
       delete out.unit;
       if (box.unit !== undefined) out.unit = box.unit;
+      // A local board sharing the box's checkout, when a test says so.
+      delete out.board;
+      if (box.board) out.board = box.board;
       if (box.legacy) {
         delete out.commit;
         delete out.diskCommit;
@@ -303,6 +308,8 @@ before(async () => {
     // The Windows handover, whatever machine runs the tests: the Linux one has its own file.
     platform: () => 'win32',
     exit: (code) => { exits.push(code); },
+    // The real one runs `claude install` over the person's own CLI.
+    installPathCli: async (cli, have) => { pathCliCalls.push({ cli, have }); return pathCliResult; },
     fetchRegistry: async (url) => {
       if (registryState.gate) await registryState.gate;
       const p = url.replace('https://registry.npmjs.org/', '');
@@ -487,7 +494,7 @@ test('runner atrasado, al día, divergido y desconocido, contra origin/main tras
 
   assert.equal(await upgrade.compareRunnerCommit(repos.c0, c1), 'behind');
   assert.equal(await upgrade.compareRunnerCommit(c1, c1), 'current');
-  assert.equal(await upgrade.compareRunnerCommit(c1, readmeOnly), 'current', 'nada del runner cambió entre los dos');
+  assert.equal(await upgrade.compareRunnerCommit(c1, readmeOnly), 'behind', 'cualquier commit cuenta');
   assert.equal(await upgrade.compareRunnerCommit(sibling, c1), 'diverged', 'no es ancestro: nunca se hace pull');
   assert.equal(await upgrade.compareRunnerCommit('f'.repeat(40), c1), 'unknown', 'un sha que aquí no existe');
   assert.equal((await upgrade.runnerCodeStatus({}, c1)).status, 'unknown', 'un runner viejo sin campos');
@@ -508,21 +515,6 @@ test('runner atrasado, al día, divergido y desconocido, contra origin/main tras
   assert.equal(state.sdk.cli, CLI_LATEST, 'el CLI sale del claudeCodeVersion del registry');
   assert.equal(state.sdk.installable, true);
   assert.equal(state.machines.local.ok, true);
-});
-
-test('a commit that only touches plugins/ leaves the runner behind', async () => {
-  // Dangling commits built with plumbing: the shared repo HEAD never moves.
-  const gitIn = (args, input) => execFileSync('git', args, { cwd: repos.board, input, stdio: 'pipe', encoding: 'utf8' }).trim();
-  const base = repos.c1 ?? head(repos.board);
-  const blob = gitIn(['hash-object', '-w', '--stdin'], '{"name":"hfs-ux"}\n');
-  const sub = gitIn(['mktree'], `100644 blob ${blob}\tplugin.json\n`);
-  const plugins = gitIn(['mktree'], `040000 tree ${sub}\thfs-ux\n`);
-  const rootEntries = gitIn(['ls-tree', `${base}^{tree}`]);
-  const tree = gitIn(['mktree'], `${rootEntries}\n040000 tree ${plugins}\tplugins\n`);
-  const pluginsOnly = gitIn(['commit-tree', tree, '-p', base, '-m', 'plugins only']);
-
-  assert.equal(await upgrade.compareRunnerCommit(base, pluginsOnly), 'behind');
-  assert.ok(upgrade.RUNNER_PATHS.includes('plugins/'));
 });
 
 test('target: solo 0.3.N y solo la última; nada de inyecciones, betas ni versiones viejas', async () => {
@@ -780,6 +772,23 @@ test('dos POST a la vez crean un solo job; el segundo recibe 409 con él', async
   }
 });
 
+test('un reinicio aceptado mientras se prepara el job lo rechaza: nunca quedan los dos', async () => {
+  await noJob();
+  holdBoard();
+  const saved = { versions: upgrade.upgradeHooks.laptopVersions, restart: upgrade.upgradeHooks.restartActive };
+  try {
+    let restart = false;
+    upgrade.upgradeHooks.restartActive = () => restart;
+    // The restart arrives during the last await before the job is written.
+    upgrade.upgradeHooks.laptopVersions = async () => { restart = true; return saved.versions(); };
+    await assert.rejects(() => upgrade.requestUpgrade({ target: LATEST }), (e) => e.status === 409 && /restart/.test(e.message));
+    assert.equal(upgrade.getUpgradeJob(), null);
+  } finally {
+    Object.assign(upgrade.upgradeHooks, { laptopVersions: saved.versions, restartActive: saved.restart });
+    dropTasks();
+  }
+});
+
 test('mientras espera, tick y startChangeRequest no empiezan nada nuevo', async () => {
   await noJob();
   holdBoard();
@@ -850,6 +859,20 @@ test('mientras corre: sendChat contesta sin enviar, las acciones dan 409 y las r
   assert.equal((await call('POST', '/api/projects/hfs/tasks/1/retry')).status, 200, 'sin job, la ruta vuelve a pasar');
 });
 
+/**
+ * What upgrade.ps1 leaves behind, and the board that comes back picking it up:
+ * the runners are that board's work (`finishing`).
+ */
+async function scriptDone(over = {}) {
+  await upgrade.upgradeRun();
+  const job = JSON.parse(readFileSync(upgrade.jobFile(), 'utf8'));
+  assert.equal(job.state, 'laptop', job.error);
+  writeFileSync(upgrade.jobFile(), JSON.stringify({ ...job, state: 'done', step: null, endedAt: new Date().toISOString(), ...over }));
+  await upgrade.resumeOnBoot();
+  await upgrade.upgradeRun();
+  return upgrade.getUpgradeJob();
+}
+
 test('pasos del runner con un runner en proceso: CLI por systemd-run y .done, pull, npm ci, reinicio y relevo', { skip: SHELL_SKIP }, async () => {
   await noJob();
   await settleBox();
@@ -859,17 +882,26 @@ test('pasos del runner con un runner en proceso: CLI por systemd-run y .done, pu
   assert.equal(r.status, 202, JSON.stringify(r.body));
   const id = r.body.job.id;
   await upgrade.upgradeRun();
-  const job = upgrade.getUpgradeJob();
+  let job = upgrade.getUpgradeJob();
   assert.equal(job.error, null, job.error);
   assert.equal(job.state, 'laptop');
-  assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), [
-    'runner_check:ok', 'runner_cli:ok', 'runner_code:ok', 'runner_restart:ok', 'laptop_launch:ok',
-  ]);
+  assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), ['laptop_launch:ok'], 'el runner aún no se toca');
+  assert.equal(head(repos.box), repos.c0);
   assert.equal(job.scriptPid, 4242);
   assert.equal(job.boardPid, process.pid);
   assert.deepEqual(spawnCalls, [{ root: repos.board, boardPid: process.pid, jobId: id }]);
   await waitFor(() => exits.length > 0, 'el tablero sale');
   assert.deepEqual(exits, [0], 'y el tablero sale');
+  assert.equal(JSON.parse(readFileSync(upgrade.jobFile(), 'utf8')).state, 'laptop', 'la última escritura es el relevo');
+
+  pathCliCalls.length = 0;
+  job = await scriptDone();
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.postLaptop, 'done');
+  assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), [
+    'laptop_launch:ok', 'runner_check:ok', 'runner_cli:ok', 'runner_code:ok', 'runner_restart:ok', 'laptop_cli:ok',
+  ]);
+  assert.deepEqual(pathCliCalls, [{ cli: CLI_LATEST, have: WANTED }], 'el claude del PATH, al final');
 
   assert.equal(head(repos.box), repos.c1, 'el runner quedó en origin/main');
   const info = await machines().box.info();
@@ -885,15 +917,142 @@ test('pasos del runner con un runner en proceso: CLI por systemd-run y .done, pu
   const done = path.join(FAKE_HOME, '.hfs-monitor', 'upgrade', `${id}-cli.done`);
   assert.equal(readFileSync(done, 'utf8').trim(), '0');
 
-  const onDisk = JSON.parse(readFileSync(upgrade.jobFile(), 'utf8'));
-  assert.equal(onDisk.state, 'laptop');
-  assert.equal(onDisk.scriptPid, 4242, 'la última escritura lleva el PID del script');
-  assert.equal(onDisk.steps.at(-1).state, 'ok');
   const laptopLog = readFileSync(upgrade.logFile(id), 'utf8');
   assert.match(laptopLog, /box\$ .*git pull --ff-only/);
+  const onDisk = JSON.parse(readFileSync(upgrade.jobFile(), 'utf8'));
   assert.ok(onDisk.logTail.length > 0 && onDisk.logTail.length <= 40);
   assert.equal(onDisk.logTail.at(-1), laptopLog.trim().split(/\r?\n/).at(-1));
-  assert.equal(upgrade.upgradeHoldsNewWork(), true);
+  assert.equal(upgrade.upgradeHoldsNewWork(), false);
+});
+
+test('finishing: cierra las puertas, y un reinicio a medias lo vuelve a hacer', async () => {
+  await noJob();
+  await settleBox();
+  holdBoard();
+  pathCliCalls.length = 0;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const real = upgrade.upgradeHooks.installPathCli;
+  upgrade.upgradeHooks.installPathCli = async (cli, have) => { await gate; return real(cli, have); };
+  try {
+    await jobWith('done', { postLaptop: 'pending', mode: 'windows', onlyLaptop: true, steps: [] });
+    assert.equal(upgrade.getUpgradeJob().state, 'finishing');
+    assert.equal(upgrade.upgradeRunning(), true);
+    assert.equal(upgrade.upgradeHoldsNewWork(), true);
+    assert.equal((await call('POST', '/api/projects/hfs/tasks/1/retry')).status, 409);
+    release();
+    await upgrade.upgradeRun();
+    assert.equal(upgrade.getUpgradeJob().state, 'done');
+    assert.equal(upgrade.upgradeHoldsNewWork(), false);
+
+    // Cut in the middle: the step left running is noted and the work redone.
+    await jobWith('finishing', {
+      postLaptop: 'pending', mode: 'windows', onlyLaptop: true,
+      steps: [{ name: 'laptop_cli', state: 'running', detail: 'claude', at: 'x' }],
+    });
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    assert.equal(job.steps[0].state, 'warn');
+  } finally {
+    upgrade.upgradeHooks.installPathCli = real;
+    dropTasks();
+  }
+});
+
+test('el claude del PATH que falla es un aviso, y el que ya está al día no se toca', async () => {
+  await noJob();
+  await settleBox();
+  pathCliResult = { ok: false, timedOut: true, detail: 'claude install timed out' };
+  try {
+    await jobWith('done', { postLaptop: 'pending', mode: 'windows', onlyLaptop: true });
+    await upgrade.upgradeRun();
+    let job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done');
+    const step = job.steps.find((x) => x.name === 'laptop_cli');
+    assert.equal(step.state, 'warn');
+    assert.match(step.detail, /timed out/);
+
+    pathCliCalls.length = 0;
+    await jobWith('done', { postLaptop: 'pending', mode: 'windows', onlyLaptop: true, target: { sdk: CURRENT, cli: WANTED } });
+    await upgrade.upgradeRun();
+    job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done');
+    assert.equal(pathCliCalls.length, 0);
+    assert.equal(job.steps.some((x) => x.name === 'laptop_cli'), false);
+  } finally {
+    pathCliResult = { ok: true, timedOut: false, detail: '' };
+  }
+});
+
+test('un push fallido no mueve el código del runner: aviso y done', { skip: SHELL_SKIP }, async () => {
+  await noJob();
+  await settleBox();
+  const before = head(repos.box);
+  commitIn(repos.board, { 'README.md': `# unpushed ${n}\n` }, 'on origin');
+  git(['push', 'origin', 'main'], repos.board);
+  fakeClaude(CLI_LATEST);
+  await jobWith('done', {
+    postLaptop: 'pending', mode: 'windows', runners: { box: { commitBefore: before, commitAfter: null, cliBefore: CLI_LATEST, cliAfter: null } },
+    laptop: { commit: 'a'.repeat(40), pushed: false, pushError: 'rejected', rolledBack: false },
+  });
+  await upgrade.upgradeRun();
+  const job = upgrade.getUpgradeJob();
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.steps.find((x) => x.name === 'runner_code').state, 'warn');
+  assert.equal(head(repos.box), before, 'el runner se queda donde estaba');
+  // Leave the box level with origin/main for the tests that follow.
+  git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+  box.runningCommit = head(repos.box);
+});
+
+test('solo código: con el mismo SDK y origin/main por delante se ofrece, releva a upgrade.ps1 y no pide npm', async () => {
+  await noJob();
+  await settleBox();
+  holdBoard();
+  const base = head(repos.board);
+  const lock = JSON.stringify({ packages: { 'node_modules/@anthropic-ai/claude-agent-sdk': { version: CURRENT } } });
+  commitIn(repos.board, { 'server/package-lock.json': lock }, 'same SDK, new code');
+  git(['push', 'origin', 'main'], repos.board);
+  git(['reset', '--hard', '--quiet', base], repos.board);
+  registryState.latest = CURRENT;
+  registryState.notInstallable = true;
+  try {
+    const state = await upgrade.upgradeState({ fresh: true });
+    assert.equal(state.git.codeBehind, true);
+    const r = await call('POST', '/api/upgrade', { target: CURRENT });
+    assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.equal(r.body.job.codeOnly, true);
+    assert.equal(r.body.job.runnerOnly, false);
+    assert.equal(r.body.job.postLaptop, 'pending');
+    await call('POST', '/api/upgrade/cancel');
+  } finally {
+    registryState.latest = LATEST;
+    registryState.notInstallable = false;
+    git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.board);
+    git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+    box.runningCommit = head(repos.box);
+    dropTasks();
+    await noJob();
+  }
+});
+
+test('Windows: una actualización cortada (la marca) vuelve a ofrecer el código', async () => {
+  holdBoard();
+  const file = path.join(repos.board, '.hfs-monitor.update-incomplete');
+  const lock = JSON.stringify({ packages: { 'node_modules/@anthropic-ai/claude-agent-sdk': { version: CURRENT } }, marker: true });
+  commitIn(repos.board, { 'server/package-lock.json': lock }, 'pin the installed SDK');
+  git(['push', 'origin', 'main'], repos.board);
+  registryState.latest = CURRENT;
+  try {
+    assert.equal((await upgrade.upgradeState({ fresh: true })).git.codeBehind, false);
+    writeFileSync(file, '{}');
+    assert.equal((await upgrade.upgradeState({ fresh: true })).git.codeBehind, true);
+  } finally {
+    rmSync(file, { force: true });
+    registryState.latest = LATEST;
+    dropTasks();
+  }
 });
 
 test('resumeOnBoot: waiting sigue, running falla en su paso, laptop espera al script, done/failed se quedan', { skip: SHELL_SKIP }, async () => {
@@ -951,6 +1110,16 @@ test('resumeOnBoot: waiting sigue, running falla en su paso, laptop espera al sc
   assert.equal(job.logTail.length, 40);
   assert.equal(job.logTail.at(-1).split(' ').slice(1).join(' '), 'falló en laptop_install: El script de actualización terminó sin dejar resultado');
 
+  // cut between the commit and the push: the message names the unpublished commit
+  job = await jobWith('laptop', {
+    id: `u-push${n}`, scriptPid: dead, step: 'laptop_push',
+    laptop: { commit: 'abcdef1234567', pushed: null }, steps: [{ name: 'laptop_push', state: 'running' }],
+  });
+  assert.equal(job.state, 'failed');
+  assert.match(job.error, /abcdef1 quedó sin publicar/);
+  assert.equal(job.laptop.pushed, false);
+  assert.equal(job.steps[0].state, 'warn');
+
   // done and failed stay until acknowledged
   job = await jobWith('done', { id: 'u-hecho1', endedAt: new Date().toISOString() });
   assert.equal(job.state, 'done');
@@ -970,6 +1139,7 @@ test('vuelta atrás del runner con --keep cuando no vuelve tras el reinicio; la 
   await noJob();
   await settleBox();
   const pidBefore = box.pid;
+  const before = head(repos.box);
   const c3 = commitIn(repos.board, { 'server/src/exec.js': '// exec v3\n', 'server/package-lock.json': '{"v":3}\n' }, 'runner code v3');
   git(['push', 'origin', 'main'], repos.board);
   repos.c3 = c3;
@@ -982,25 +1152,27 @@ test('vuelta atrás del runner con --keep cuando no vuelve tras el reinicio; la 
   upgrade.upgradeHooks.timing.restartTimeoutMs = 10_000;
   const spawnsBefore = spawnCalls.length;
   try {
-    const job = await upgrade.requestUpgrade({ target: LATEST });
-    await upgrade.upgradeRun();
+    await upgrade.requestUpgrade({ target: LATEST });
+    const job = await scriptDone();
     assert.equal(job.state, 'failed');
     assert.equal(job.failedStep, 'runner_restart');
     assert.match(job.error, /did not come back/);
     assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), [
-      'runner_check:ok', 'runner_cli:skipped', 'runner_code:ok', 'runner_restart:failed', 'runner_rollback:ok',
+      'laptop_launch:ok', 'runner_check:ok', 'runner_cli:skipped', 'runner_code:ok', 'runner_restart:failed', 'runner_rollback:ok',
+      // A failed runner no longer skips the PATH claude.
+      'laptop_cli:ok',
     ]);
-    assert.equal(head(repos.box), repos.c1, 'de vuelta en el commit de antes');
+    assert.equal(head(repos.box), before, 'de vuelta en el commit de antes');
     // The rollback waits for its own restart: done means the box already came
     // back, not that a restart is still on its way to the next test.
     assert.ok(box.pid > pidBefore, 'la vuelta atrás espera a que el runner se reinicie de verdad');
     assert.equal(box.down, false);
     assert.equal(existsSync(RESTART_MARKER()), false, 'sin reinicio pendiente al terminar');
     assert.equal(existsSync(path.join(repos.box, 'notas-locales.txt')), true);
-    assert.match(readFileSync(upgrade.logFile(job.id), 'utf8'), new RegExp(`git reset --keep ${repos.c1}`));
+    assert.match(readFileSync(upgrade.logFile(job.id), 'utf8'), new RegExp(`git reset --keep ${before}`));
     assert.equal(calls().match(/npm ci --omit=dev/g).length, 2, 'npm ci al subir y al volver');
     assert.match(calls(), new RegExp(`--unit=hfsmon-upgrade-${job.id}-rollback`));
-    assert.equal(spawnCalls.length, spawnsBefore, 'sin relevo a la portátil');
+    assert.equal(spawnCalls.length, spawnsBefore + 1, 'la portátil ya había relevado');
     assert.equal(upgrade.upgradeHoldsNewWork(), false);
   } finally {
     flag('norestart', false);
@@ -1012,6 +1184,7 @@ test('vuelta atrás del runner con --keep cuando no vuelve tras el reinicio; la 
 test('pre-check: la unidad hfsmon-runner con otro MainPID que el /info falla en runner_check, sin tocar nada', { skip: SHELL_SKIP }, async () => {
   await noJob();
   await settleBox();
+  const before = head(repos.box);
   const c4 = commitIn(repos.board, { 'server/src/exec.js': '// exec v4\n' }, 'runner code v4');
   git(['push', 'origin', 'main'], repos.board);
   repos.c4 = c4;
@@ -1019,15 +1192,15 @@ test('pre-check: la unidad hfsmon-runner con otro MainPID que el /info falla en 
   writeFileSync(path.join(FAKE_DIR, 'unit-mainpid'), String(other));
   rmSync(path.join(FAKE_DIR, 'calls.log'), { force: true });
   try {
-    const job = await upgrade.requestUpgrade({ target: LATEST });
-    await upgrade.upgradeRun();
+    await upgrade.requestUpgrade({ target: LATEST });
+    const job = await scriptDone();
     assert.equal(job.state, 'failed');
     assert.equal(job.failedStep, 'runner_check');
     assert.match(job.error, new RegExp(`pid ${other}`));
     assert.match(job.error, new RegExp(`pid ${box.pid}`));
     assert.match(job.error, /systemctl --user restart hfsmon-runner/);
     assert.doesNotMatch(calls(), /--on-active/, 'sin reinicio programado');
-    assert.equal(head(repos.box), repos.c1, 'el runner no se tocó');
+    assert.equal(head(repos.box), before, 'el runner no se tocó');
   } finally {
     rmSync(path.join(FAKE_DIR, 'unit-mainpid'), { force: true });
   }
@@ -1070,6 +1243,17 @@ test('solo los runners: SDK al día con un runner atrasado, termina en done sin 
 
     r = await call('POST', '/api/upgrade', { target: CURRENT });
     assert.deepEqual(r, { status: 400, body: { error: 'nothing to update' } });
+
+    // With origin out of reach nothing is known to be up to date.
+    const url = git(['remote', 'get-url', 'origin'], repos.board).trim();
+    git(['remote', 'set-url', 'origin', `${url}-gone`], repos.board);
+    try {
+      r = await call('POST', '/api/upgrade', { target: CURRENT });
+      assert.equal(r.status, 409, JSON.stringify(r.body));
+      assert.match(r.body.error, /git fetch origin main failed/);
+    } finally {
+      git(['remote', 'set-url', 'origin', url], repos.board);
+    }
   } finally {
     registryState.latest = LATEST;
     fakeClaude(CLI_LATEST);
@@ -1292,62 +1476,6 @@ test('solo los runners: un divergido se queda fuera como uno apagado y no frena 
   }
 });
 
-test('updatePathCli: apagada por defecto, se pide a propósito, y un solo-runner no la promete', async () => {
-  await noJob();
-  await settleBox();
-  // The last «pedida:» line of a job's log, whatever else the log holds.
-  const pedida = (id) => readFileSync(upgrade.logFile(id), 'utf8')
-    .split(/\r?\n/).filter((l) => l.includes('pedida:')).at(-1);
-  holdBoard();
-  try {
-    // Sin el campo, el claude del PATH de la portátil no se toca.
-    let r = await call('POST', '/api/upgrade', { target: LATEST });
-    assert.equal(r.status, 202, JSON.stringify(r.body));
-    assert.equal(r.body.job.updatePathCli, false);
-    assert.doesNotMatch(pedida(r.body.job.id), /claude del PATH/, 'ni el log lo anuncia');
-    await call('POST', '/api/upgrade/cancel');
-
-    // Solo `true` cuenta, como en onlyLaptop: un valor cualquiera no la enciende.
-    r = await call('POST', '/api/upgrade', { target: LATEST, updatePathCli: 'sí' });
-    assert.equal(r.status, 202, JSON.stringify(r.body));
-    assert.equal(r.body.job.updatePathCli, false);
-    await call('POST', '/api/upgrade/cancel');
-
-    r = await call('POST', '/api/upgrade', { target: LATEST, updatePathCli: true });
-    assert.equal(r.status, 202, JSON.stringify(r.body));
-    assert.equal(r.body.job.updatePathCli, true);
-    assert.equal(JSON.parse(readFileSync(upgrade.jobFile(), 'utf8')).updatePathCli, true, 'y va al archivo que lee upgrade.ps1');
-    assert.match(pedida(r.body.job.id), /pedida: SDK .*, con el claude del PATH;/);
-    await call('POST', '/api/upgrade/cancel');
-
-    // «Solo la portátil» sí arranca upgrade.ps1: ahí la bandera manda de verdad
-    // y tiene que sobrevivir — es el complemento del caso solo-runner de abajo.
-    r = await call('POST', '/api/upgrade', { target: LATEST, onlyLaptop: true, updatePathCli: true });
-    assert.equal(r.status, 202, JSON.stringify(r.body));
-    assert.equal(r.body.job.onlyLaptop, true);
-    assert.equal(r.body.job.runnerOnly, false);
-    assert.equal(r.body.job.updatePathCli, true);
-    assert.match(pedida(r.body.job.id), /, solo la portátil, con el claude del PATH;/);
-    await call('POST', '/api/upgrade/cancel');
-
-    // Un trabajo solo-runner no arranca upgrade.ps1: la bandera se queda en
-    // falso aunque se pida, para que no prometa un paso que no va a existir.
-    registryState.latest = CURRENT;
-    fakeClaude('2.1.1');
-    r = await call('POST', '/api/upgrade', { target: CURRENT, updatePathCli: true });
-    assert.equal(r.status, 202, JSON.stringify(r.body));
-    assert.equal(r.body.job.runnerOnly, true);
-    assert.equal(r.body.job.updatePathCli, false);
-    assert.doesNotMatch(pedida(r.body.job.id), /claude del PATH/);
-    await call('POST', '/api/upgrade/cancel');
-  } finally {
-    registryState.latest = LATEST;
-    fakeClaude(CLI_LATEST);
-    dropTasks();
-    await noJob();
-  }
-});
-
 test('GET /api/upgrade no espera a la red salvo con ?fresh=1, y el snapshot lleva el estado', async () => {
   await noJob();
   await upgrade.upgradeState({ fresh: true });
@@ -1396,6 +1524,20 @@ test('GET /api/upgrade no espera a la red salvo con ?fresh=1, y el snapshot llev
   assert.match(index, /upgrade: currentUpgradeState\(\)/, 'snapshot() lleva upgrade');
   assert.match(index, /upgradeEvents\.on\('state', \(state\) => broadcast\(\{ type: 'upgrade', state \}\)\)/);
   assert.match(index, /app\.use\(upgradeGuard\)/);
+});
+
+test('installPathCli: ejecuta claude install, informa del fallo y corta el que se cuelga', async () => {
+  const fake = (body) => ({ command: [process.execPath, '-e', body], home: ROOT });
+  assert.equal((await upgrade.installPathCli('2.1.9', '2.1.1', fake(''))).ok, true);
+  const failed = await upgrade.installPathCli('2.1.9', '2.1.1', fake('console.log("boom"); process.exit(3)'));
+  assert.equal(failed.ok, false);
+  assert.match(failed.detail, /exited 3: boom/);
+  const leftover = path.join(ROOT, '.local', 'share', 'claude', 'versions', '2.1.9');
+  write(ROOT, path.join('.local', 'share', 'claude', 'versions', '2.1.9'), '');
+  const hung = await upgrade.installPathCli('2.1.9', '2.1.1', { ...fake('setInterval(() => {}, 1000)'), timeoutMs: 500 });
+  assert.equal(hung.timedOut, true);
+  assert.match(hung.detail, /removed the 0-byte/);
+  assert.equal(existsSync(leftover), false);
 });
 
 test('el lanzamiento de upgrade.ps1 valida lo que interpola y limpia el entorno', () => {
@@ -1596,14 +1738,16 @@ test('vuelta atrás en un runner de antes de U3 (sin commit): basta con que camb
   const saved = upgrade.upgradeHooks.timing.restartTimeoutMs;
   upgrade.upgradeHooks.timing.restartTimeoutMs = 10_000;
   try {
-    const job = await upgrade.requestUpgrade({ target: LATEST });
-    await upgrade.upgradeRun();
+    await upgrade.requestUpgrade({ target: LATEST });
+    const job = await scriptDone();
     assert.equal(job.state, 'failed');
     assert.equal(job.failedStep, 'runner_restart');
     assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), [
-      'runner_check:ok', 'runner_cli:skipped', 'runner_code:ok', 'runner_restart:failed', 'runner_rollback:ok',
+      'laptop_launch:ok', 'runner_check:ok', 'runner_cli:skipped', 'runner_code:ok', 'runner_restart:failed', 'runner_rollback:ok',
+      // A failed runner no longer skips the PATH claude.
+      'laptop_cli:ok',
     ]);
-    assert.ok(job.steps[0].detail.includes(fwd(repos.box)), `la carpeta sale de systemd: ${job.steps[0].detail}`);
+    assert.ok(job.steps[1].detail.includes(fwd(repos.box)), `la carpeta sale de systemd: ${job.steps[1].detail}`);
     assert.doesNotMatch(job.error, /vuelta atrás falló/);
     assert.equal(head(repos.box), before, 'de vuelta en el commit de antes');
   } finally {
@@ -1879,5 +2023,151 @@ test('un .done a medias no es un código: se vuelve a mirar en la siguiente vuel
     assert.equal(truncated, false, 'el .done vacío se leyó de verdad');
   } finally {
     restore();
+  }
+});
+
+// --- a local board sharing the box's checkout --------------------------------
+
+/** A fake local board on loopback, reached by the real `curl` through the runner. */
+async function localBoard(answer) {
+  const { createServer } = await import('node:http');
+  const posts = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (req.method === 'POST') posts.push({ url: req.url, body: body ? JSON.parse(body) : null });
+      const [status, value] = answer(req);
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(value));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  box.board = { pid: 1, port: server.address().port, unit: 'live-monitor-board.service', root: repos.box };
+  return { posts, close: () => { box.board = null; return new Promise((r) => server.close(r)); } };
+}
+
+/** origin/main one commit ahead of the box, and a `done` job waiting for its runners. */
+async function aheadOfBox() {
+  await noJob();
+  await settleBox();
+  git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.board);
+  git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+  const before = head(repos.box);
+  box.runningCommit = before;
+  const after = commitIn(repos.board, { 'README.md': `# shared ${n}\n` }, 'new code');
+  git(['push', 'origin', 'main'], repos.board);
+  fakeClaude(CLI_LATEST);
+  const job = {
+    postLaptop: 'pending', mode: 'windows',
+    runners: { box: { commitBefore: before, commitAfter: null, cliBefore: CLI_LATEST, cliAfter: null } },
+  };
+  return { before, after, job };
+}
+
+test('a local board on the runner\'s checkout does the update itself', { skip: SHELL_SKIP }, async () => {
+  const { before, after, job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => {
+    if (req.method === 'POST') {
+      // What the board's script does: move the checkout, schedule the runner.
+      git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+      writeFileSync(RESTART_MARKER(), '');
+      return [202, { job: { id: 'u-local', state: 'done', runnerRestart: { status: 'scheduled' } } }];
+    }
+    return [200, { idle: { reasons: [] } }];
+  });
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    assert.deepEqual(fake.posts, [{ url: '/api/upgrade', body: { target: LATEST } }]);
+    assert.match(job.steps.find((x) => x.name === 'runner_code').detail, /done by the local board/);
+    assert.equal(job.steps.find((x) => x.name === 'runner_restart').state, 'ok');
+    assert.equal(job.runners.box.commitAfter, after);
+    assert.notEqual(before, after);
+    assert.doesNotMatch(readFileSync(upgrade.logFile(job.id), 'utf8'), /git pull --ff-only|--unit=\S+-restart/, 'neither pulled nor restarted by msi');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('the local board\'s restart found the runner busy: a warning, not a failed job', { skip: SHELL_SKIP }, async () => {
+  const { job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => {
+    if (req.method === 'POST') {
+      // Scheduled, but its last look keeps the runner: no restart ever happens.
+      git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+      return [202, { job: { id: 'u-local', state: 'done', runnerRestart: { status: 'scheduled' } } }];
+    }
+    return [200, { idle: { reasons: [] } }];
+  });
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    const step = job.steps.find((x) => x.name === 'runner_restart');
+    assert.equal(step.state, 'warn');
+    assert.match(step.detail, /restarts it once it is free/);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a local board that refuses, or runs without board.json, keeps its folder untouched', { skip: SHELL_SKIP }, async () => {
+  const { before, job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => (req.method === 'POST' ? [409, { error: 'tracked files are modified' }] : [200, { idle: { reasons: [] } }]));
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    const step = job.steps.find((x) => x.name === 'runner_code');
+    assert.equal(step.state, 'warn');
+    assert.match(step.detail, /tracked files are modified/);
+    assert.equal(head(repos.box), before);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a busy local board holds a waiting job, and «now» is passed on to it', { skip: SHELL_SKIP }, async () => {
+  await noJob();
+  await settleBox();
+  const fake = await localBoard(() => [200, { idle: { reasons: [{ text: 'a chat is running' }] } }]);
+  try {
+    box.runningCommit = head(repos.box);
+    const state = await upgrade.upgradeState({ fresh: true });
+    assert.deepEqual(state.idle.reasons.map((r) => r.text), ['box board: a chat is running']);
+    await jobWith('waiting', { runners: { box: {} } });
+    await upgrade.evaluateWaiting();
+    assert.equal(upgrade.getUpgradeJob().state, 'waiting');
+    upgrade.cancelUpgrade();
+  } finally {
+    await fake.close();
+    await upgrade.checkUpgrade({ fresh: true });
+  }
+});
+
+test('un runner que falla no se salta el claude del PATH; el trabajo termina en failed', { skip: SHELL_SKIP }, async () => {
+  await noJob();
+  await settleBox();
+  pathCliCalls.length = 0;
+  const readme = path.join(repos.box, 'README.md');
+  const clean = readFileSync(readme, 'utf8');
+  writeFileSync(readme, `${clean}dirty\n`);
+  try {
+    await jobWith('done', {
+      postLaptop: 'pending', mode: 'windows', runners: { box: { commitBefore: head(repos.box), commitAfter: null, cliBefore: CLI_LATEST, cliAfter: null } },
+    });
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'failed');
+    assert.equal(job.failedStep, 'runner_check');
+    assert.equal(job.steps.find((x) => x.name === 'laptop_cli')?.state, 'ok');
+    assert.equal(pathCliCalls.length, 1);
+  } finally {
+    writeFileSync(readme, clean);
   }
 });

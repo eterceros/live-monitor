@@ -244,7 +244,7 @@ async function makeSandbox(name, { binary = [true], versions = null, pushHang = 
 
   for (const f of ['upgrade.ps1', 'start.ps1', 'stop.ps1']) fs.copyFileSync(path.join(REPO, f), path.join(repo, f));
   writeJson(path.join(repo, 'config.json'), boardSilent ? { port, fakeBoardSilent: true } : { port });
-  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nserver/data/\n.hfs-monitor.pid\n.hfs-monitor.upgrading\n*.log\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nserver/data/\n.hfs-monitor.pid\n.hfs-monitor.upgrading\n.hfs-monitor.update-incomplete\n*.log\n');
   writeJson(path.join(repo, 'server', 'package.json'), { name: 'fake-server', version: '1.0.0', dependencies: { [SDK]: '^0.3.272' } });
   writeJson(path.join(repo, 'server', 'package-lock.json'), {
     name: 'fake-server', version: '1.0.0', lockfileVersion: 3, requires: true,
@@ -396,22 +396,6 @@ const claudeInstalls = (ctx) => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) : [];
 };
 const pathCliVersion = (ctx) => fs.readFileSync(path.join(ctx.tools, 'claude.version'), 'utf8').trim();
-/** Where the native installer keeps its binaries, inside the sandbox's home. */
-const cliVersionFile = (ctx, v) => path.join(ctx.home, '.local', 'share', 'claude', 'versions', v);
-/** Makes the next `install` hang, leaving `partial` (may be empty) as the version file. */
-const hangNextInstall = (ctx, partial) => fs.writeFileSync(path.join(ctx.tools, 'claude.install-hang'), partial);
-/** The same leftover, but the install exits 1 instead of hanging. */
-const failNextInstall = (ctx, partial) => fs.writeFileSync(path.join(ctx.tools, 'claude.install-half'), partial);
-/** The pid the hanging `install` ran under, so a test can see it was killed. */
-const hangPid = (ctx) => {
-  const pid = Number.parseInt(fs.readFileSync(path.join(ctx.tools, 'claude.hang-pid'), 'utf8').trim(), 10);
-  assert.ok(pid > 0, 'el install colgado dejo su pid');
-  return pid;
-};
-/** Milliseconds between two steps: laptop_verify ends where laptop_cli begins. */
-const stepGapMs = (job, from, to) =>
-  Date.parse(job.steps.find((s) => s.name === to).at) - Date.parse(job.steps.find((s) => s.name === from).at);
-
 /** The board being upgraded: listens on the port and exits on its own, or never (`exitAfterMs` 0). */
 async function startOldBoard(ctx, exitAfterMs) {
   const code = `require('http').createServer((q, s) => s.end('old')).listen(${ctx.port}, '127.0.0.1');`
@@ -448,7 +432,7 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
     fakeClaudeExe = buildFakeClaude();
   });
 
-  test('camino feliz: instala, verifica, salta el CLI del PATH, edita bootstrap.sh, hace commit y push, y arranca el tablero', async () => {
+  test('camino feliz: instala, verifica, no toca el claude del PATH, edita bootstrap.sh, hace commit y push, y arranca el tablero', async () => {
     const ctx = await makeSandbox('happy');
     try {
       const headBefore = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
@@ -463,8 +447,8 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       assert.equal(typeof job.scriptPid, 'number');
       assert.deepEqual(job.steps.map((s) => [s.name, s.state]), [
         ['runner_check', 'ok'], ['laptop_launch', 'ok'],
-        ['laptop_stop', 'ok'], ['laptop_guard', 'ok'], ['laptop_install', 'ok'], ['laptop_verify', 'ok'],
-        ['laptop_cli', 'skipped'], ['laptop_bootstrap', 'ok'], ['laptop_commit', 'ok'], ['laptop_push', 'ok'], ['laptop_start', 'ok'],
+        ['laptop_stop', 'ok'], ['laptop_guard', 'ok'], ['laptop_pull', 'skipped'], ['laptop_install', 'ok'], ['laptop_verify', 'ok'],
+        ['laptop_bootstrap', 'ok'], ['laptop_commit', 'ok'], ['laptop_push', 'ok'], ['laptop_start', 'ok'],
       ]);
 
       const head = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
@@ -479,8 +463,7 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       assert.deepEqual(readRepo(ctx, 'remote/bootstrap.sh'), Buffer.from(BOOTSTRAP.replace(':-2.1.272', ':-2.1.273'), 'utf8'));
       assert.equal(JSON.parse(readRepo(ctx, 'server/package.json')).dependencies[SDK], '^0.3.273');
       assert.equal(sdkBinVersion(ctx), '2.1.273');
-      // No updatePathCli in the job: the claude a person has open is not touched.
-      assert.match(stepDetail(job, 'laptop_cli'), /the job did not ask for the PATH claude to move to 2\.1\.273/);
+      // The claude on PATH is the restarted board's business, never the script's.
       assert.deepEqual(claudeInstalls(ctx), []);
       assert.equal(pathCliVersion(ctx), '2.1.272');
 
@@ -496,87 +479,21 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
     }
   });
 
-  test('con updatePathCli el paso corre como siempre: instala y sube el claude del PATH', async () => {
-    const ctx = await makeSandbox('cli-on');
+  test('codeOnly: avanza a origin/main sin instalar el SDK ni hacer commit', async () => {
+    const ctx = await makeSandbox('code-only');
     try {
-      const { res } = await runUpgrade(ctx, { job: { updatePathCli: true } });
+      pushToOrigin(ctx, 'other-code', (dir) => fs.writeFileSync(path.join(dir, 'NEWCODE.md'), 'new\n'));
+      const target = git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main');
+      const { res } = await runUpgrade(ctx, { job: { codeOnly: true, target: { sdk: '0.3.272', cli: '2.1.272' } } });
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
-      assert.equal(stepStates(job).laptop_cli, 'ok');
-      assert.equal(stepDetail(job, 'laptop_cli'), 'PATH claude 2.1.272 -> 2.1.273');
-      assert.deepEqual(claudeInstalls(ctx), ['install 2.1.273']);
-      assert.equal(pathCliVersion(ctx), '2.1.273');
-      assert.ok(await answers(ctx.port));
-    } finally {
-      await cleanup(ctx);
-    }
-  });
-
-  test('un claude install matado a mitad avisa y barre el archivo de 0 bytes que dejo', async () => {
-    const ctx = await makeSandbox('cli-hang');
-    try {
-      hangNextInstall(ctx, '');
-      // A finished install from before: it has bytes, so nothing may touch it.
-      fs.mkdirSync(path.dirname(cliVersionFile(ctx, '2.1.270')), { recursive: true });
-      fs.writeFileSync(cliVersionFile(ctx, '2.1.270'), 'a whole binary');
-      const { res } = await runUpgrade(ctx, { job: { updatePathCli: true }, extra: ['-ClaudeInstallTimeoutMs', '4000'] });
-      const job = readJob(ctx);
-      assert.equal(res.code, 0, res.output);
-      assert.equal(job.state, 'done', res.output);
-      assert.equal(stepStates(job).laptop_cli, 'warn');
-      assert.deepEqual(claudeInstalls(ctx), ['install 2.1.273']);
-      assert.match(stepDetail(job, 'laptop_cli'), /timed out after 4 s/);
-      assert.match(stepDetail(job, 'laptop_cli'), /removed the 0-byte .*2\.1\.273/);
-      assert.equal(fs.existsSync(cliVersionFile(ctx, '2.1.273')), false);
-      assert.equal(fs.readFileSync(cliVersionFile(ctx, '2.1.270'), 'utf8'), 'a whole binary');
-      assert.equal(pathCliVersion(ctx), '2.1.272');
-      // The install was stopped, not merely waited out: its pid is gone and the
-      // step lasted seconds, not the ten minutes the fake would have slept.
-      assert.equal(alive(hangPid(ctx)), false, 'Stop-OwnTree mato el install colgado');
-      assert.ok(stepGapMs(job, 'laptop_verify', 'laptop_cli') < 30_000, 'laptop_cli duro menos de 30 s');
-      assert.ok(await answers(ctx.port));
-    } finally {
-      await cleanup(ctx);
-    }
-  });
-
-  test('un install que sale con error y deja el archivo vacio se barre igual', async () => {
-    const ctx = await makeSandbox('cli-fail');
-    try {
-      failNextInstall(ctx, '');
-      const { res } = await runUpgrade(ctx, { job: { updatePathCli: true } });
-      const job = readJob(ctx);
-      assert.equal(res.code, 0, res.output);
-      assert.equal(job.state, 'done', res.output);
-      assert.equal(stepStates(job).laptop_cli, 'warn');
-      assert.deepEqual(claudeInstalls(ctx), ['install 2.1.273']);
-      assert.match(stepDetail(job, 'laptop_cli'), /exited 1/);
-      assert.match(stepDetail(job, 'laptop_cli'), /removed the 0-byte .*2\.1\.273/);
-      assert.equal(fs.existsSync(cliVersionFile(ctx, '2.1.273')), false);
-      assert.equal(pathCliVersion(ctx), '2.1.272');
-      assert.ok(await answers(ctx.port));
-    } finally {
-      await cleanup(ctx);
-    }
-  });
-
-  test('un install matado que si escribio bytes se deja como esta', async () => {
-    const ctx = await makeSandbox('cli-hang-bytes');
-    try {
-      hangNextInstall(ctx, 'half a binary');
-      const { res } = await runUpgrade(ctx, { job: { updatePathCli: true }, extra: ['-ClaudeInstallTimeoutMs', '4000'] });
-      const job = readJob(ctx);
-      assert.equal(res.code, 0, res.output);
-      assert.equal(job.state, 'done', res.output);
-      assert.equal(stepStates(job).laptop_cli, 'warn');
-      assert.match(stepDetail(job, 'laptop_cli'), /timed out after 4 s/);
-      assert.doesNotMatch(stepDetail(job, 'laptop_cli'), /removed/);
-      assert.match(stepDetail(job, 'laptop_cli'), /left the 13-byte .*2\.1\.273 behind/);
-      assert.equal(fs.readFileSync(cliVersionFile(ctx, '2.1.273'), 'utf8'), 'half a binary');
-      assert.equal(pathCliVersion(ctx), '2.1.272');
-      assert.equal(alive(hangPid(ctx)), false, 'Stop-OwnTree mato el install colgado');
-      assert.ok(stepGapMs(job, 'laptop_verify', 'laptop_cli') < 30_000, 'laptop_cli duro menos de 30 s');
+      const states = stepStates(job);
+      assert.equal(states.laptop_pull, 'ok');
+      assert.equal(states.laptop_commit, undefined);
+      assert.equal(states.laptop_bootstrap, undefined);
+      assert.deepEqual(npmInstalls(ctx), []);
+      assert.equal(git(ctx.repo, ctx.env, 'rev-parse', 'HEAD'), target);
       assert.ok(await answers(ctx.port));
     } finally {
       await cleanup(ctx);
@@ -586,7 +503,7 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
   test('el binario nativo que falta al primer npm install aparece al segundo', async () => {
     const ctx = await makeSandbox('second', { binary: [false, true] });
     try {
-      const { res } = await runUpgrade(ctx, { job: { updatePathCli: false } });
+      const { res } = await runUpgrade(ctx);
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
@@ -597,9 +514,6 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
         ['install', '--prefix', 'server'],
       ]);
       assert.equal(sdkBinVersion(ctx), '2.1.273');
-      // updatePathCli false reads like no field at all.
-      assert.equal(stepStates(job).laptop_cli, 'skipped');
-      assert.match(stepDetail(job, 'laptop_cli'), /the job did not ask for the PATH claude/);
       assert.deepEqual(claudeInstalls(ctx), []);
       assert.equal(pathCliVersion(ctx), '2.1.272');
       assert.equal(job.laptop.rolledBack, false);
@@ -656,44 +570,166 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
     git(other, ctx.env, 'push', '-q', 'origin', 'main');
   }
 
-  test('un push rechazado porque origin/main avanzó: se integra con un merge y se reintenta', async () => {
+  /** A commit of the board's own: with it there is no fast-forward, only the push-time merge. */
+  function commitLocally(ctx) {
+    fs.writeFileSync(path.join(ctx.repo, 'local-only.txt'), 'local');
+    git(ctx.repo, ctx.env, 'add', 'local-only.txt');
+    git(ctx.repo, ctx.env, 'commit', '-q', '-m', 'local work');
+  }
+
+  const originHead = (ctx) => git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main');
+  const headOf = (ctx) => git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
+  const marker = (ctx) => path.join(ctx.repo, '.hfs-monitor.update-incomplete');
+
+  test('con commits locales, origin/main se integra antes de instalar y el push lo lleva', async () => {
     const ctx = await makeSandbox('pushdiverged');
     try {
+      commitLocally(ctx);
       pushToOrigin(ctx, 'other-a', (dir) => fs.writeFileSync(path.join(dir, 'other.txt'), 'x'));
       const { res } = await runUpgrade(ctx);
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
-      assert.equal(stepStates(job).laptop_push, 'ok');
+      assert.equal(stepStates(job).laptop_pull, 'ok');
       assert.equal(job.laptop.pushed, true);
-      assert.equal(job.laptop.pushError, null);
-      const head = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
-      assert.equal(git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main'), head);
-      assert.ok(fs.existsSync(path.join(ctx.repo, 'other.txt')), 'the other commit is now in the checkout');
-      assert.equal(git(ctx.repo, ctx.env, 'log', '-1', '--format=%P').split(' ').length, 2, 'HEAD is a merge');
+      assert.equal(originHead(ctx), headOf(ctx));
+      assert.ok(fs.existsSync(path.join(ctx.repo, 'other.txt')), 'the other commit is in the checkout');
+      assert.equal(git(ctx.repo, ctx.env, 'log', '-1', '--format=%P', 'HEAD~1').split(' ').length, 2, 'the bump sits on a merge');
+      assert.equal(fs.existsSync(marker(ctx)), false);
     } finally {
       await cleanup(ctx);
     }
   });
 
-  test('un push rechazado cuyo merge choca: aviso claro, merge abortado y el job termina en done', async () => {
+  test('origin/main avanza durante la actualización: se integra aparte y el checkout no cambia bajo el tablero', async () => {
+    const ctx = await makeSandbox('pushmoved');
+    try {
+      const other = path.join(ctx.dir, 'other-late');
+      pushToOrigin(ctx, 'other-late', (dir) => fs.writeFileSync(path.join(dir, 'first.txt'), '1'));
+      git(ctx.repo, ctx.env, 'pull', '-q', '--ff-only', 'origin', 'main');
+      fs.writeFileSync(path.join(other, 'late.txt'), 'late');
+      git(other, ctx.env, 'add', '-A');
+      git(other, ctx.env, 'commit', '-q', '-m', 'late work');
+      const posix = other.replaceAll('\\', '/');
+      fs.writeFileSync(path.join(ctx.repo, '.git', 'hooks', 'post-commit'), `#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C '${posix}' push -q origin main\n`);
+      const { res } = await runUpgrade(ctx);
+      const job = readJob(ctx);
+      assert.equal(res.code, 0, res.output);
+      assert.equal(job.state, 'done', res.output);
+      assert.equal(job.laptop.pushed, true, res.output);
+      assert.equal(headOf(ctx), job.laptop.commit, 'the checkout stays on what was installed');
+      assert.notEqual(originHead(ctx), job.laptop.commit);
+      assert.equal(fs.existsSync(path.join(ctx.repo, 'late.txt')), false);
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('un merge que choca: aviso claro, nada a medias y el job termina en done', async () => {
     const ctx = await makeSandbox('pushconflict');
     try {
-      pushToOrigin(ctx, 'other-b', (dir) => {
-        const f = path.join(dir, 'remote', 'bootstrap.sh');
-        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('2.1.272', '9.9.9'));
-      });
-      const remoteBefore = git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main');
+      fs.writeFileSync(path.join(ctx.repo, 'clash.txt'), 'mine');
+      git(ctx.repo, ctx.env, 'add', 'clash.txt');
+      git(ctx.repo, ctx.env, 'commit', '-q', '-m', 'local work');
+      pushToOrigin(ctx, 'other-b', (dir) => fs.writeFileSync(path.join(dir, 'clash.txt'), 'theirs'));
+      const remoteBefore = originHead(ctx);
       const { res } = await runUpgrade(ctx);
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
       assert.equal(stepStates(job).laptop_push, 'warn');
       assert.equal(job.laptop.pushed, false);
-      assert.match(job.laptop.pushError, /merging it did not apply cleanly \(merge aborted/);
-      assert.equal(git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main'), remoteBefore);
-      assert.equal(job.laptop.commit, git(ctx.repo, ctx.env, 'rev-parse', 'HEAD'), 'the commit stays, no merge in progress');
+      assert.match(job.laptop.pushError, /merging it did not apply cleanly/);
+      assert.equal(originHead(ctx), remoteBefore);
+      assert.equal(job.laptop.commit, headOf(ctx));
       assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('un push rechazado por un hook lo dice así', async () => {
+    const ctx = await makeSandbox('pushhook');
+    try {
+      fs.writeFileSync(path.join(ctx.remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n');
+      const { res } = await runUpgrade(ctx);
+      const job = readJob(ctx);
+      assert.equal(res.code, 0, res.output);
+      assert.match(job.laptop.pushError, /a hook or a permission/);
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('una compilación web rota deshace la actualización y no publica nada', async () => {
+    const ctx = await makeSandbox('webbroken');
+    try {
+      const before = headOf(ctx);
+      const remoteBefore = originHead(ctx);
+      const file = path.join(ctx.tools, 'scenario.json');
+      writeJson(file, { ...JSON.parse(fs.readFileSync(file, 'utf8')), buildExit: 1 });
+      const { res } = await runUpgrade(ctx);
+      const job = readJob(ctx);
+      assert.equal(res.code, 1, res.output);
+      assert.equal(job.failedStep, 'laptop_start');
+      assert.equal(job.laptop.rolledBack, true);
+      assert.equal(headOf(ctx), before);
+      assert.equal(originHead(ctx), remoteBefore);
+      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
+      assert.ok(await answers(ctx.port));
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('start.ps1 repara una actualización cortada antes de arrancar y quita la marca', async () => {
+    const ctx = await makeSandbox('repair');
+    try {
+      const pkg = readRepo(ctx, 'server/package.json');
+      fs.writeFileSync(path.join(ctx.repo, 'server', 'package.json'), '{"half":true}\n');
+      writeJson(marker(ctx), { jobId: 'cut', dirtied: true, childPid: 0 });
+      const res = await runPs(ctx, 'start.ps1');
+      assert.equal(res.code, 0, res.output);
+      assert.deepEqual(readRepo(ctx, 'server/package.json').toString().replaceAll('\r', ''), pkg.toString());
+      const calls = fs.readFileSync(path.join(ctx.tools, 'npm-calls.log'), 'utf8');
+      assert.match(calls, /"ci","--prefix"/);
+      assert.equal(fs.existsSync(marker(ctx)), false);
+      assert.match(res.output, new RegExp(`localhost:${ctx.port}`));
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('si upgrade.ps1 muere a mitad, el vigilante arranca el tablero', async () => {
+    const ctx = await makeSandbox('watch');
+    try {
+      const doomed = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 60000)']);
+      writeJson(path.join(ctx.repo, '.hfs-monitor.upgrading'), { pid: doomed.pid, startedAt: new Date().toISOString() });
+      writeJson(marker(ctx), { jobId: 'cut', dirtied: false, childPid: 0 });
+      const launched = await runPs(ctx, 'start.ps1', ['-Watch', String(doomed.pid), '-Detach']);
+      assert.equal(launched.code, 0, launched.output);
+      doomed.kill();
+      assert.ok(await waitFor(() => answers(ctx.port), 90_000), 'the watcher started the board');
+      assert.ok(await waitFor(() => !fs.existsSync(marker(ctx)), 30_000));
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('el vigilante espera al start.ps1 que el script muerto dejó en marcha', async () => {
+    const ctx = await makeSandbox('watch-start');
+    try {
+      const doomed = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 60000)']);
+      const starter = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 120000)']);
+      const now = new Date().toISOString();
+      writeJson(path.join(ctx.repo, '.hfs-monitor.upgrading'), { pid: doomed.pid, startedAt: now, startPid: starter.pid, startStartedAt: now });
+      const launched = await runPs(ctx, 'start.ps1', ['-Watch', String(doomed.pid), '-Detach']);
+      assert.equal(launched.code, 0, launched.output);
+      doomed.kill();
+      await new Promise((r) => setTimeout(r, 15_000));
+      assert.equal(await answers(ctx.port), false, 'nothing starts while the other start.ps1 runs');
+      starter.kill();
+      assert.ok(await waitFor(() => answers(ctx.port), 90_000), 'then the watcher starts the board');
     } finally {
       await cleanup(ctx);
     }
@@ -792,7 +828,7 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
     const ctx = await makeSandbox('same');
     try {
       const headBefore = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
-      const { res } = await runUpgrade(ctx, { job: { target: { sdk: '0.3.272', cli: '2.1.272' }, force: true, updatePathCli: true } });
+      const { res } = await runUpgrade(ctx, { job: { target: { sdk: '0.3.272', cli: '2.1.272' }, force: true } });
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
@@ -800,9 +836,6 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       const states = stepStates(job);
       assert.equal(states.laptop_install, 'ok');
       assert.equal(states.laptop_verify, 'ok');
-      // The flag is on, so the step runs; it is the version that stops it.
-      assert.equal(states.laptop_cli, 'skipped');
-      assert.equal(stepDetail(job, 'laptop_cli'), 'PATH claude is already 2.1.272');
       assert.deepEqual(claudeInstalls(ctx), []);
       assert.equal(states.laptop_bootstrap, 'skipped');
       assert.equal(states.laptop_commit, 'skipped');
@@ -828,12 +861,14 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       const start = job.steps.find((s) => s.name === 'laptop_start');
       assert.equal(start.state, 'failed');
       assert.match(start.detail, /second start/);
-      const head = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
-      assert.equal(job.laptop.commit, head);
+      assert.equal(job.laptop.commit, null, 'the unpublished commit is undone');
+      assert.equal(headOf(ctx), originHead(ctx), 'nothing was published');
+      assert.equal(job.laptop.pushed, null);
       assert.equal(job.laptop.rolledBack, true);
       const rollback = job.steps.find((s) => s.name === 'laptop_rollback');
       assert.equal(rollback.state, 'ok');
-      assert.match(rollback.detail, new RegExp(`working tree left dirty against commit ${head}, pushed=true`));
+      assert.match(rollback.detail, /undone \(never pushed\)/);
+      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
       // Back at the files the upgrade started from, LF endings included.
       assert.equal(JSON.parse(readRepo(ctx, 'server/package.json')).dependencies[SDK], '^0.3.272');
       assert.deepEqual(readRepo(ctx, 'remote/bootstrap.sh'), Buffer.from(BOOTSTRAP, 'utf8'));

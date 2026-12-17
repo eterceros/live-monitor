@@ -397,7 +397,7 @@ export const api = {
     if (!res.ok) throw Object.assign(new Error(data.error ?? res.statusText), { status: res.status, data });
     return data;
   },
-  requestUpgrade: ({ target, onlyLaptop = false, updatePathCli = false }) => send('/api/upgrade', { target, onlyLaptop, updatePathCli }),
+  requestUpgrade: ({ target, onlyLaptop = false }) => send('/api/upgrade', { target, onlyLaptop }),
   upgradeNow: () => send('/api/upgrade/now'),
   cancelUpgrade: () => send('/api/upgrade/cancel'),
   ackUpgrade: (id) => send('/api/upgrade/ack', { id }),
@@ -411,7 +411,9 @@ export const api = {
     if (!res.ok) throw Object.assign(new Error(data.error ?? res.statusText), { status: res.status, data });
     return data;
   },
-  requestRestart: ({ force }) => send('/api/restart', { force }),
+  requestRestart: ({ force, pull }) => send('/api/restart', { force, pull }),
+  forceRunnerRestart: ({ machine, signature }) => send('/api/restart/runner', { machine, signature }),
+  dismissRunnerRestart: () => send('/api/restart/runner/dismiss'),
   cancelRestart: () => send('/api/restart/cancel'),
   // Renewing one machine's Claude login. The ticket answers the POST that
   // started the job and rides in a header (never a query) on every later call:

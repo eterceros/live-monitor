@@ -48,7 +48,7 @@ export function listProcesses(procRoot = '/proc') {
   return out;
 }
 
-function descendants(procs, pid) {
+export function descendants(procs, pid) {
   const children = new Map();
   for (const p of procs) {
     if (!children.has(p.ppid)) children.set(p.ppid, []);

@@ -4,7 +4,7 @@
 import { fill, plural, strings } from './i18n/index.js';
 
 // A job in these states is still going; mirrors UNFINISHED in UpgradeDialog.jsx.
-const RUNNING = new Set(['waiting', 'running', 'laptop']);
+const RUNNING = new Set(['waiting', 'running', 'laptop', 'finishing']);
 
 /**
  * The automatic offer's gates on the detection itself: nothing newer, nothing
@@ -44,7 +44,8 @@ const machinesOf = (machines) => Object.entries(machines ?? {})
  * errors here.
  *
  * Returns `{ kind: 'error', message }`, `{ kind: 'job' }` (an upgrade is already
- * running), `{ kind: 'offer', sdk }`, `{ kind: 'manual', current, latest }`
+ * running), `{ kind: 'offer', sdk }` (a newer SDK), `{ kind: 'code' }` (new code
+ * only), `{ kind: 'manual', current, latest }`
  * (newer, but not installable from the board) or `{ kind: 'uptodate', versions }`.
  */
 export function manualCheckOutcome(prev, next) {
@@ -55,7 +56,10 @@ export function manualCheckOutcome(prev, next) {
   const sdk = next.sdk;
   if (!sdk?.latest) return { kind: 'error', message: strings().app.upgradeCheck.noLatest };
   if (next.job && RUNNING.has(next.job.state)) return { kind: 'job' };
-  if (sdk.behind && sdk.installable && !sdk.manual) return { kind: 'offer', sdk };
+  // New code with no SDK this board could install is never offered as an SDK update.
+  const codeOnly = Boolean(next.git?.codeBehind) && !installsNewSdk(next);
+  if (!codeOnly && sdk.behind && sdk.installable && !sdk.manual) return { kind: 'offer', sdk };
+  if (next.git?.codeBehind && (codeOnly || !sdk.behind)) return { kind: 'code' };
   if (sdk.behind) return { kind: 'manual', current: sdk.current, latest: sdk.latest };
   return {
     kind: 'uptodate',
@@ -73,20 +77,74 @@ export const selfUpdateMode = (upgrade) => upgrade?.selfUpdate?.mode ?? 'windows
 /**
  * What the last known git state already says the precheck will refuse. A
  * Linux board also needs origin/main to carry the target and nothing local
- * on top of it; a runner-only job (`installsSdk` false) needs neither.
+ * on top of it, and so does a code-only update on any board; a runner-only
+ * job (`installsSdk` false, no new code) needs neither.
  */
+/**
+ * Whether this board's update installs a newer SDK. A Linux board only can once
+ * origin/main pins it: until then, new code there is a code-only update.
+ */
+export function installsNewSdk(upgrade) {
+  const { sdk, git } = upgrade ?? {};
+  if (!sdk?.behind) return false;
+  return !(selfUpdateMode(upgrade) === 'follow' && git?.codeBehind && git.originSdk !== sdk.latest);
+}
+
 export function localBlockers(upgrade, installsSdk = true) {
   const git = upgrade?.git ?? {};
   const t = strings().ops.upgrade.blockers;
   const list = [];
   if (git.branch && git.branch !== 'main') list.push({ code: 'branch', text: fill(t.branch, { branch: git.branch }) });
   if ((git.dirty ?? []).length) list.push({ code: 'dirty', text: fill(t.dirty, { files: git.dirty.join(', ') }) });
-  if (installsSdk && selfUpdateMode(upgrade) === 'follow') {
+  if (!installsSdk && git.codeBehind && selfUpdateMode(upgrade) !== 'follow' && git.unpushed > 0) {
+    list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
+  }
+  if ((installsSdk || git.codeBehind) && selfUpdateMode(upgrade) === 'follow') {
     if (git.unpushed > 0) list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
-    const target = upgrade?.sdk?.latest;
+    const target = installsSdk ? upgrade?.sdk?.latest : upgrade?.sdk?.current;
     if (target && git.originMain && git.originSdk !== target) {
       list.push({ code: 'bump', text: fill(t.bumpFirst, { pinned: git.originSdk ?? '?', target }) });
     }
   }
   return list;
 }
+
+/**
+ * A precheck refusal in the language in use, told by its code; the server's own
+ * text for a code this catalog does not know.
+ */
+export function blockerText(b, upgrade) {
+  if (typeof b === 'string') return b;
+  const fallback = b?.text ?? b?.error ?? JSON.stringify(b);
+  const t = strings().ops.upgrade.blockers;
+  const git = upgrade?.git ?? {};
+  // What the server's sentence says after its first colon: paths, processes, git's own words.
+  const detail = String(b?.text ?? '').replace(/^[^:]*:\s*/, '');
+  if (b?.code === 'unpushed_commits') return plural(b.count ?? git.unpushed ?? 1, t.unpushed);
+  const known = {
+    wrong_branch: [t.branch, { branch: git.branch ?? '?' }],
+    dirty_files: [t.dirty, { files: (b?.files ?? git.dirty ?? []).join(', ') }],
+    fetch_failed: [t.fetchFailed, { error: detail }],
+    bump_on_msi: [t.bumpFirst, { pinned: b?.pinned ?? '?', target: upgrade?.sdk?.latest ?? '?' }],
+    missing_tool: [t.missingTool, { tool: b?.tool }],
+    no_unit: [t.noUnit, {}],
+    unsupported_platform: [t.unsupportedPlatform, { platform: b?.platform ?? '?' }],
+    script_missing: [t.scriptMissing, {}],
+    unsafe_path: [t.unsafePath, { detail }],
+    no_systemd: [t.noSystemd, {}],
+    checkout_in_use: [t.checkoutInUse, { detail }],
+    runner_offline: [t.runnerOffline, { name: b?.machine ?? '?' }],
+    runner_diverged: [t.runnerDiverged, { name: b?.machine ?? '?' }],
+    manual: [t.manual, {}],
+    not_installable: [t.notInstallable, {}],
+  }[b?.code];
+  return known ? fill(known[0], known[1]) : fallback;
+}
+
+/** A log line as a terminal would leave it: no colour codes, only the last redraw of a `\r`. */
+export const cleanLogLine = (line) => String(line ?? '')
+  // eslint-disable-next-line no-control-regex
+  .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g, '')
+  .replace(/\r+$/, '')
+  .split('\r')
+  .pop();

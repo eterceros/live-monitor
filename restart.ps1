@@ -25,6 +25,8 @@ param(
   [int]$StartTimeoutSeconds = 60,
   # How long the front follows the worker: stop + start + install/build time.
   [int]$FollowSeconds = 900,
+  # The commit of origin/main to fast-forward to before starting; empty = none.
+  [string]$PullTarget = '',
   # Internal: this process is the detached worker.
   [switch]$Worker,
   [int]$ParentPid = 0
@@ -74,6 +76,7 @@ if (-not $Worker) {
   $workerArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'),
     '-Worker', '-Port', $Port, '-TimeoutSeconds', $TimeoutSeconds, '-PortFrom', $PortFrom, '-PortTo', $PortTo,
     '-StartTimeoutSeconds', $StartTimeoutSeconds, '-FollowSeconds', $FollowSeconds)
+  if ($PullTarget) { $workerArgs += @('-PullTarget', $PullTarget) }
   $argList = ($workerArgs | ForEach-Object { & $q $_ }) -join ','
   # $PID inside the intermediate is evaluated there: the worker waits for it to be gone.
   $inner = "Start-Process " + (& $q $psExe) + " -WindowStyle Hidden -ArgumentList $argList,'-ParentPid',`$PID"
@@ -134,7 +137,25 @@ function Say([string]$text) {
   try { [IO.File]::AppendAllText($logFile, $text + "`r`n", $utf8) } catch { }
 }
 
+# What the board that comes up reads to tell how a restart with new code went.
+# Written before the old code is started again, so it is there when it boots.
+$script:judged = $false
+function Write-Verdict([bool]$ok, [string]$reason) {
+  if (-not $PullTarget -or $script:judged) { return }
+  try {
+    $dataDir = Join-Path $root 'server\data'
+    if ($env:HFSMON_DATA_DIR) { $dataDir = [IO.Path]::GetFullPath($env:HFSMON_DATA_DIR) }
+    $file = Join-Path $dataDir 'restart-result.json'
+    $json = @{ ok = $ok; reason = $reason } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($file + '.tmp', $json, $utf8)
+    Move-Item -LiteralPath ($file + '.tmp') -Destination $file -Force
+    $script:judged = $true
+  } catch { Say ("No se pudo anotar el resultado del reinicio: " + $_.Exception.Message) }
+}
+
 function Finish([int]$code) {
+  # Any way out that judged nothing is a restart that did not work.
+  Write-Verdict $false "the restart script failed (code $code); see hfs-monitor.restart.log"
   # Atomic: the front must never read a half-written (empty) result.
   try {
     $tmp = $resultFile + '.tmp'
@@ -182,6 +203,32 @@ function Show-ErrTail {
   }
 }
 
+# git and npm print progress on stderr: it must not end the worker.
+function Invoke-Tool([string]$file, [string[]]$argv) {
+  $ErrorActionPreference = 'Continue'
+  $global:LASTEXITCODE = 1
+  try { & $file @argv 2>&1 | ForEach-Object { Say ([string]$_) } } catch { Say $_.Exception.Message }
+  return $global:LASTEXITCODE
+}
+
+# npm ci only where the lockfile differs between the two commits.
+function Install-Changed([string]$before, [string]$after) {
+  foreach ($dir in @('server', 'web')) {
+    $changed = Invoke-Tool 'git' @('-C', $root, 'diff', '--quiet', $before, $after, '--', "$dir/package-lock.json")
+    if ($changed -eq 0) { continue }
+    Say "npm ci en $dir..."
+    if ((Invoke-Tool 'npm' @('ci', '--prefix', (Join-Path $root $dir))) -ne 0) { return $false }
+  }
+  return $true
+}
+
+function Undo-Pull([string]$before) {
+  Say "Se vuelve al codigo anterior ($before)."
+  $after = [string](& git -C $root rev-parse HEAD)
+  if ((Invoke-Tool 'git' @('-C', $root, 'reset', '--keep', $before)) -ne 0) { Say 'git reset --keep fallo.'; return }
+  if (-not (Install-Changed $after $before)) { Say 'npm ci fallo tambien al volver.' }
+}
+
 try {
   $mutex = New-Object Threading.Mutex($false, $mutexName)
   $held = $false
@@ -213,7 +260,32 @@ try {
     Finish 1
   }
 
+  # A fast-forward the board already checked; a failure starts the old code.
+  $before = ''
+  if ($PullTarget -match '^[0-9a-f]{40}$') {
+    $before = [string](& git -C $root rev-parse HEAD)
+    if ((Invoke-Tool 'git' @('-C', $root, 'merge', '--ff-only', $PullTarget)) -ne 0) {
+      Say 'No se pudo traer el codigo; el tablero arranca con el que habia.'
+      Write-Verdict $false 'git merge --ff-only failed; see hfs-monitor.restart.log'
+      $before = ''
+    } elseif (-not (Install-Changed $before $PullTarget)) {
+      Write-Verdict $false 'npm ci failed with the new code'
+      Undo-Pull $before
+      $before = ''
+    }
+  }
+
   $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+  if ($before -and $startCode -ne 0) {
+    # Exit 2 is a failed web build: new server code over an old web is not kept.
+    if ($startCode -eq 2) { $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60) }
+    $what = "start.ps1 failed (code $startCode) with the new code; see hfs-monitor.restart.log"
+    if ($startCode -eq 2) { $what = 'the web build failed with the new code' }
+    Undo-Pull $before
+    Write-Verdict $false $what
+    $before = ''
+    $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+  }
   if ($startCode -ne 0 -and $startCode -ne 2) { Say "start.ps1 fallo (codigo $startCode)."; Show-ErrTail; Finish 1 }
 
   # Back only when the board answers; give up at once if its process is gone.
@@ -230,6 +302,15 @@ try {
     } catch { }
     Start-Sleep -Milliseconds 400
   }
+  if (-not $ok -and $before) {
+    Say 'El codigo nuevo no responde.'
+    $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60)
+    Undo-Pull $before
+    Write-Verdict $false "the new code did not answer: $why"
+    $null = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+    # The board on the old code reads the verdict; this run still failed.
+    Finish 1
+  }
   if (-not $ok) {
     if (-not $why) { $why = "no respondio en $StartTimeoutSeconds s" }
     Say "El tablero no responde en http://localhost:$Port ($why)."
@@ -237,9 +318,11 @@ try {
     Finish 1
   }
   Say "El tablero responde en http://localhost:$Port (PID $boardPid)."
+  Write-Verdict $true ''
   if ($startCode -eq 2) { Finish 2 }
   Finish 0
 } catch {
   Say ("Fallo inesperado en el reinicio: " + $_.Exception.Message)
+  Write-Verdict $false ("the restart script failed: " + $_.Exception.Message)
   Finish 1
 }

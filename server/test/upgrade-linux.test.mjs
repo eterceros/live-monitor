@@ -385,6 +385,6 @@ test('Windows keeps its own flow: the whole-tree and origin checks do not apply'
   write(repos.board, 'README.md', 'edited, but not a file upgrade.ps1 commits\n');
   const state = await upgrade.checkUpgrade({ fresh: true });
   assert.deepEqual(state.git.dirty, []);
-  assert.equal('originSdk' in state.git, false);
+  assert.equal(state.git.originSdk, null, 'con nada por traer no se lee el lock');
   git(['checkout', '-q', '--', '.'], repos.board);
 });

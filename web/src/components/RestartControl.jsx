@@ -36,6 +36,9 @@ const sayOf = (t, n) => {
   return fill(t[n.key], n.vars);
 };
 const said = (raw) => ({ raw });
+/** A refusal the server names by code is said in the reader's language. */
+const REFUSALS = { update_pending: 'updatePending', restart_checking: 'stillChecking' };
+const why = (e) => (REFUSALS[e.data?.code] ? { key: REFUSALS[e.data.code] } : said(e.message));
 
 /** A sentence that opens with a bold lead: `{lead}` is the hole the <strong> goes in. */
 const leadSentence = (template, lead) => splitAround(template, { lead }).map((p) => (
@@ -88,6 +91,10 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
   const [posting, setPosting] = useState(false);
   const [stuck, setStuck] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [pull, setPull] = useState(true);
+  // Runners still on the old code after a restart, and the dialog about them.
+  const [runners, setRunners] = useState([]);
+  const [runnerOpen, setRunnerOpen] = useState(null); // null | { confirm: machine | null, failure }
   const alive = useRef(true);
   // The last GET /api/restart seen from the running board: its startedAt is what
   // a restarted board must differ from.
@@ -101,6 +108,8 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
       .then((s) => {
         if (cancelled) return;
         bootRef.current = s ?? null;
+        setRunners(s?.runner ?? []);
+        if (s?.lastFailure?.reason === 'code') setNotice({ key: 'rolledBack', vars: { message: s.lastFailure.message || '' } });
         if (s?.state === 'restarting') setPhase('restarting');
         else if (s?.state === 'waiting') {
           setBusy(s.busy ?? []);
@@ -178,6 +187,44 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
     };
   }, [phase]);
 
+  // A runner left pending is retried by the board; the list follows it.
+  const runnerPending = runners.length > 0 || runnerOpen !== null;
+  useEffect(() => {
+    if (phase !== 'idle') return undefined;
+    let cancelled = false;
+    const tick = () => api.restartState()
+      .then((s) => { if (!cancelled) setRunners(s?.runner ?? []); })
+      .catch(() => {});
+    // Right after a restart the new board may not have looked at its runners yet.
+    const first = setTimeout(tick, WAIT_POLL_MS);
+    const id = runnerPending ? setInterval(tick, WAIT_POLL_MS) : null;
+    return () => { cancelled = true; clearTimeout(first); if (id) clearInterval(id); };
+  }, [phase, runnerPending]);
+
+  const forceRunner = async (r) => {
+    setPosting(true);
+    try {
+      const answer = await api.forceRunnerRestart({ machine: r.machine, signature: r.signature });
+      if (!alive.current) return;
+      setRunners((list) => list.map((x) => (x.machine === r.machine ? answer.runner : x)));
+      setRunnerOpen({ confirm: null, failure: null });
+    } catch (e) {
+      if (!alive.current) return;
+      if (e.data?.runner) setRunners((list) => list.map((x) => (x.machine === r.machine ? e.data.runner : x)));
+      // What it is doing changed: the confirmation is asked again over the new list.
+      setRunnerOpen(e.data?.changed
+        ? { confirm: r.machine, failure: { key: 'runnerChanged' } }
+        : { confirm: null, failure: why(e) });
+    } finally {
+      if (alive.current) setPosting(false);
+    }
+  };
+
+  const dismissRunner = async () => {
+    try { await api.dismissRunnerRestart(); } catch (e) { if (alive.current) setNotice(why(e)); return; }
+    if (alive.current) { setRunners([]); setRunnerOpen(null); }
+  };
+
   const openDialog = async () => {
     setNotice(null);
     let s;
@@ -187,7 +234,7 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
       if (!alive.current) return;
       // No answer at all: the board is already going down, so follow it back.
       if (e.status === undefined) setPhase('restarting');
-      else setNotice(said(e.message));
+      else setNotice(why(e));
       return;
     }
     if (!alive.current) return;
@@ -196,14 +243,15 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
       setNotice({ key: 'notSupported' });
       return;
     }
+    setPull(true);
     setDialog({ busy: s.busy ?? [], failure: null });
   };
 
-  const request = async (force) => {
+  const request = async (force, withPull = pull) => {
     setPosting(true);
     setDialog((d) => d && { ...d, failure: null });
     try {
-      const r = await api.requestRestart({ force });
+      const r = await api.requestRestart({ force, pull: withPull });
       if (!alive.current) return;
       setDialog(null);
       if (r?.state === 'waiting') {
@@ -214,7 +262,10 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
       }
     } catch (e) {
       if (!alive.current) return;
-      if (e.status === 409 && Array.isArray(e.data?.busy)) {
+      if (e.status === 409 && e.data?.pull) {
+        // The code cannot be brought: restart as it is, or not at all.
+        setDialog((d) => ({ busy: d?.busy ?? [], failure: null, blocked: { ...e.data.pull, force } }));
+      } else if (e.status === 409 && Array.isArray(e.data?.busy)) {
         // The work changed under the dialog: show what is busy now.
         setDialog({ busy: e.data.busy, failure: { key: 'workChanged' } });
       } else if (e.status === undefined) {
@@ -222,7 +273,7 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
         setDialog(null);
         setPhase('restarting');
       } else {
-        const failure = e.status === 501 ? { key: 'notSupported' } : said(e.message);
+        const failure = e.status === 501 ? { key: 'notSupported' } : why(e);
         setDialog((d) => ({ busy: d?.busy ?? [], failure }));
       }
     } finally {
@@ -246,7 +297,76 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
     }
   };
 
+  const renderBlocked = () => {
+    const close = () => setDialog(null);
+    const { code, detail, force } = dialog.blocked;
+    return (
+      <Dialog
+        title={t.blockedTitle} icon="alert-triangle" wide
+        onDismiss={posting ? null : close}
+        footer={(
+          <>
+            <button type="button" className="btn btn-ghost btn-md" data-primary disabled={posting} onClick={close}>{all.common.cancel}</button>
+            <span className="modal-spacer" />
+            <button type="button" className="btn btn-warn btn-md" disabled={posting} onClick={() => request(force, false)}>{t.restartAsIs}</button>
+          </>
+        )}
+      >
+        <p className="modal-text">{t.blockedIntro}</p>
+        <p className="restart-error">{fill(t.blocked[code] ?? t.blocked.git, { detail })}</p>
+      </Dialog>
+    );
+  };
+
+  const cutText = (r) => (r.cut === null
+    ? <p className="restart-muted">{t.cutUnknown}</p>
+    : (
+      <ul className="restart-busy">
+        {r.cut.map((c, i) => <li key={i}>{c.what}<span className="restart-busy-kind"> · {t.kinds[c.kind] ?? c.kind}</span></li>)}
+      </ul>
+    ));
+
+  const renderRunnerDialog = () => {
+    const close = () => setRunnerOpen(null);
+    const asked = runners.find((r) => r.machine === runnerOpen.confirm);
+    return (
+      <Dialog
+        title={asked ? fill(t.confirmForceTitle, { machine: asked.machine }) : t.runnerTitle}
+        icon="alert-triangle" wide
+        onDismiss={posting ? null : close}
+        footer={(
+          <>
+            <button type="button" className="btn btn-ghost btn-md" data-primary disabled={posting} onClick={close}>{all.common.close}</button>
+            <span className="modal-spacer" />
+            {asked
+              ? <button type="button" className="btn btn-danger btn-md" disabled={posting} onClick={() => forceRunner(asked)}>{t.confirmForce}</button>
+              : <button type="button" className="btn btn-ghost btn-md" disabled={posting} onClick={dismissRunner}>{t.dismissRunner}</button>}
+          </>
+        )}
+      >
+        {asked ? (
+          <>
+            <p className="restart-error">{t.cutWarning}</p>
+            {cutText(asked)}
+          </>
+        ) : runners.map((r) => (
+          <section key={r.machine}>
+            <p className="modal-text"><strong>{r.machine}</strong>: {fill(t.runnerState[r.status] ?? r.status, { error: r.error ?? '' })}</p>
+            {r.status === 'busy' && cutText(r)}
+            {(r.status === 'busy' || r.status === 'error') && (
+              <button type="button" className="btn btn-danger btn-md" disabled={posting}
+                onClick={() => setRunnerOpen({ confirm: r.machine, failure: null })}>{t.forceRunner}</button>
+            )}
+          </section>
+        ))}
+        {!asked && runners.length === 0 && <p className="modal-text">{t.runnerDone}</p>}
+        {runnerOpen.failure && <p className="restart-error">{sayOf(t, runnerOpen.failure)}</p>}
+      </Dialog>
+    );
+  };
+
   const renderDialog = () => {
+    if (dialog.blocked) return renderBlocked();
     const idle = dialog.busy.length === 0;
     const close = () => setDialog(null);
     return (
@@ -271,6 +391,10 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
         )}
       >
         <p className="modal-text">{t.intro}</p>
+        <label className="restart-pull">
+          <input type="checkbox" checked={pull} disabled={posting} onChange={(e) => setPull(e.target.checked)} />
+          {' '}{t.pull}
+        </label>
         {idle ? (
           <p className="modal-text restart-muted">{t.noWork}</p>
         ) : (
@@ -287,7 +411,7 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
   };
 
   const cancelButtonShown = phase === 'waiting';
-  const engaged = phase !== 'idle' || dialog !== null || Boolean(notice);
+  const engaged = phase !== 'idle' || dialog !== null || Boolean(notice) || runnerPending;
   useEffect(() => { onEngagedChange?.(engaged); }, [engaged, onEngagedChange]);
 
   if (variant === 'menu') {
@@ -314,7 +438,14 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
     return (
       <>
         {slot ? createPortal(row, slot) : null}
+        {slot && runners.length > 0 ? createPortal((
+          <button type="button" className="mm-item" onClick={() => { onPicked?.(); setRunnerOpen({ confirm: null, failure: null }); }}>
+            <span className="mm-icon" aria-hidden="true"><Icon name="alert-triangle" /></span>
+            <span className="mm-text">{t.runnerRow}</span>
+          </button>
+        ), slot) : null}
         {dialog && renderDialog()}
+        {runnerOpen && renderRunnerDialog()}
         {phase === 'restarting' && <RestartingDialog stuck={stuck} />}
       </>
     );
@@ -332,9 +463,13 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
         <button type="button" className="machine restart-chip" title={t.chipTitle} aria-label={t.chipTitle} onClick={openDialog}>
           <Icon name="refresh" />
         </button>
+        {runners.length > 0 && (
+          <button type="button" className="restart-cancel btn btn-ghost btn-md" onClick={() => setRunnerOpen({ confirm: null, failure: null })}>{t.runnerRow}</button>
+        )}
         {notice && <span className="restart-error restart-notice">{sayOf(t, notice)}</span>}
       </span>
       {dialog && renderDialog()}
+      {runnerOpen && renderRunnerDialog()}
       {phase === 'restarting' && <RestartingDialog stuck={stuck} />}
     </>
   );

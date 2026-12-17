@@ -75,8 +75,15 @@ switch (args[0]) {
   case 'stop': if (existsSync(FAKE + '/stop-fails')) { console.error('Failed to stop'); process.exit(1); } stopBoard(); break;
   case 'start': if (!alive()) startBoard(); break;
   case 'restart': stopBoard(); startBoard(); break;
+  // The runner's MainPID, as the test declared it; unknown units have none.
+  case 'show': { const f = FAKE + '/main-' + args[args.length - 1]; console.log(existsSync(f) ? readFileSync(f, 'utf8') : '0'); break; }
   default: process.exit(1);
 }
+`);
+  // Only records: nothing is ever scheduled for real.
+  node('systemd-run', `
+const { appendFileSync } = require('node:fs');
+appendFileSync(process.env.FAKE_DIR + '/calls.log', 'systemd-run ' + process.argv.slice(2).join(' ') + '\\n');
 `);
   // npm ci: installs the SDK the lockfile in the cwd pins, with a bundled claude
   // that reports the paired CLI. npm run build: writes web/dist.
@@ -191,7 +198,7 @@ function runScript(s, extraArgs = [], { handOver = true } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [
       SCRIPT, '--job', s.id, '--unit', UNIT, '--port', String(port), '--root', s.board, '--data', s.data,
-      '--board-save-ms', handOver ? '10000' : '300', '--port-free-ms', '5000', '--guard-wait-ms', '0', '--start-wait-ms', '8000', ...extraArgs,
+      '--board-save-ms', handOver ? '10000' : '300', '--port-free-ms', '5000', '--guard-wait-ms', '0', '--start-wait-ms', '15000', ...extraArgs,
     ], { env: s.env, stdio: ['ignore', 'pipe', 'pipe'] });
     if (handOver && s.data) {
       const file = path.join(s.data, 'upgrade.json');
@@ -405,7 +412,7 @@ test('install: another process started from server/ is warned about, not restart
     assert.equal(r.code, 0, r.out);
     const install = jobOf(s).steps.find((x) => x.name === 'laptop_install');
     assert.equal(install.state, 'warn');
-    assert.match(install.detail, new RegExp(`pid ${runner.pid} .*livemon-runner\\.service, restart it from the msi board \\(this script does not\\)`));
+    assert.match(install.detail, new RegExp(`pid ${runner.pid} .*the runner of this checkout, its restart is handled once the board is back`));
     assert.equal(jobOf(s).state, 'done');
   } finally {
     runner.kill();
@@ -429,4 +436,220 @@ test('--ensure-started starts a stopped board, and leaves it to a live lock hold
   rmSync(path.join(FAKE, 'calls.log'), { force: true });
   assert.equal(await ensure(), 0, 'again, with the board up: a no-op start');
   assert.deepEqual(calls(), [`systemctl start ${UNIT}`]);
+});
+
+// ---- code jobs, the sibling runner, headless ---------------------------------
+
+const RUNNER_UNIT = 'hfsmon-test-runner-nope.service';
+const scheduled = () => calls().filter((l) => l.startsWith('systemd-run '));
+
+/**
+ * Plays the runner: started from the checkout's server/, its MainPID declared to
+ * the fake systemctl, with one child process when `busy`.
+ */
+async function withRunner(s, { busy = false }, fn) {
+  const code = busy
+    ? "require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: require('node:os').tmpdir(), stdio: 'ignore' }); setInterval(() => {}, 1000)"
+    : 'setInterval(() => {}, 1000)';
+  const runner = spawn(process.execPath, ['-e', code], { cwd: path.join(s.board, 'server'), stdio: 'ignore', detached: true });
+  writeFileSync(path.join(FAKE, `main-${RUNNER_UNIT}`), String(runner.pid));
+  try {
+    await new Promise((r) => setTimeout(r, 400));
+    await fn(runner);
+  } finally {
+    try { process.kill(-runner.pid, 'SIGKILL'); } catch { /* gone */ }
+    rmSync(path.join(FAKE, `main-${RUNNER_UNIT}`), { force: true });
+  }
+}
+const RUNNER_ARGS = ['--runner-unit', RUNNER_UNIT];
+
+test('code job: origin/main is taken with no target SDK, and an unchanged lockfile installs nothing', linuxOnly, async () => {
+  const s = await scenario({ job: { kind: 'code', target: {} } });
+  // The same SDK on both sides: undo the scenario's bump on the board's side.
+  git(['fetch', '-q', 'origin'], s.board);
+  git(['merge', '-q', '--ff-only', 'origin/main'], s.board);
+  execFileSync(path.join(BIN, 'npm'), ['ci'], { cwd: path.join(s.board, 'server'), env: s.env });
+  write(path.join(s.dir, 'seed'), 'web/src/main.js', 'v3\n');
+  git(['commit', '-am', 'code only'], path.join(s.dir, 'seed'));
+  git(['push', '-q', 'origin', 'main'], path.join(s.dir, 'seed'));
+  rmSync(path.join(FAKE, 'calls.log'), { force: true });
+  const r = await runScript(s);
+  assert.equal(r.code, 0, r.out);
+  const job = jobOf(s);
+  assert.equal(job.state, 'done');
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), git(['rev-parse', 'origin/main'], s.board));
+  assert.ok(!calls().some((l) => l.startsWith('npm ci')), calls().join('\n'));
+  assert.ok(calls().includes('npm run build @web'));
+  assert.ok(!stepStates(job).some((x) => x.startsWith('runner_')), 'no runner here');
+});
+
+test('code job: a bumped lockfile is installed, and a failed build rolls back to the previous HEAD', linuxOnly, async () => {
+  const s = await scenario({ job: { kind: 'code', target: {} } });
+  writeFileSync(path.join(FAKE, 'build-fail'), '');
+  const r = await runScript(s, RUNNER_ARGS);
+  assert.equal(r.code, 1);
+  const job = jobOf(s);
+  assert.equal(job.failedStep, 'laptop_build');
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), s.before);
+  assert.equal(calls().filter((l) => l === 'npm ci @server').length, 2);
+  assert.deepEqual(scheduled(), [], 'a rolled back job restarts no runner');
+});
+
+test('runner: idle and HEAD moved, its restart is scheduled after the board is back', linuxOnly, async () => {
+  const s = await scenario();
+  await withRunner(s, {}, async () => {
+    const r = await runScript(s, RUNNER_ARGS);
+    assert.equal(r.code, 0, r.out);
+    const job = jobOf(s);
+    assert.equal(stepStates(job).at(-1), 'runner_restart_sibling:ok');
+    assert.equal(job.runnerRestart.status, 'scheduled');
+    assert.equal(scheduled().length, 1);
+    assert.match(scheduled()[0], new RegExp(`--timer-property=AccuracySec=1s --on-active=3s .*restart-if-idle\\.mjs --unit ${RUNNER_UNIT} --data ${s.data}$`));
+    // Scheduled is not restarted: the record stays for the board to check.
+    const pending = JSON.parse(readFileSync(path.join(s.data, 'restart-runner.json'), 'utf8'));
+    assert.equal(pending.target, git(['rev-parse', 'HEAD'], s.board));
+    assert.ok(pending.holdUntil > Date.now());
+    assert.ok(calls().indexOf(`systemctl start ${UNIT}`) < calls().indexOf(scheduled()[0]));
+  });
+});
+
+test('runner: busy, it is left pending with what would be cut; --force-runner restarts it', linuxOnly, async () => {
+  const s = await scenario();
+  await withRunner(s, { busy: true }, async () => {
+    const r = await runScript(s, RUNNER_ARGS);
+    assert.equal(r.code, 0, r.out);
+    const job = jobOf(s);
+    assert.equal(job.state, 'done');
+    assert.equal(job.runnerRestart.status, 'pending');
+    // Left for the board's own list and «Force now».
+    assert.equal(JSON.parse(readFileSync(path.join(s.data, 'restart-runner.json'), 'utf8')).target, git(['rev-parse', 'HEAD'], s.board));
+    assert.equal(job.runnerRestart.cut.length, 1);
+    assert.equal(stepStates(job).at(-1), 'runner_restart_sibling:warn');
+    assert.deepEqual(scheduled(), []);
+
+    const only = async (extra) => {
+      const child = spawn(process.execPath, [SCRIPT, '--restart-runner', '--unit', UNIT, '--root', s.board, ...RUNNER_ARGS, ...extra], { env: s.env, stdio: ['ignore', 'pipe', 'inherit'] });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      const code = await new Promise((res) => child.on('close', res));
+      return { code, ...JSON.parse(out) };
+    };
+    const busy = await only([]);
+    assert.equal(busy.code, 4);
+    assert.equal(busy.status, 'busy');
+    assert.deepEqual(scheduled(), []);
+    writeFileSync(path.join(s.board, '.hfs-monitor.upgrading'), JSON.stringify({ pid: process.pid }));
+    assert.equal((await only(['--force-runner'])).status, 'locked');
+    assert.deepEqual(scheduled(), [], 'never under a held lock');
+    rmSync(path.join(s.board, '.hfs-monitor.upgrading'));
+    const forced = await only(['--force-runner']);
+    assert.equal(forced.code, 0);
+    assert.equal(forced.status, 'scheduled');
+    assert.equal(forced.cut.length, 1);
+    assert.equal(scheduled().length, 1);
+    assert.equal(existsSync(path.join(s.board, '.hfs-monitor.upgrading')), false);
+  });
+});
+
+test('headless: a stopped board is updated without stop or start, in its own job file', linuxOnly, async () => {
+  const s = await scenario();
+  const before = readFileSync(path.join(s.data, 'upgrade.json'), 'utf8');
+  const args = ['--headless', '--kind', 'code', ...RUNNER_ARGS];
+  const refused = await runScript(s, args, { handOver: false });
+  assert.equal(refused.code, 1, 'refused while the board is active');
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), s.before);
+  execFileSync(path.join(BIN, 'systemctl'), ['--user', 'stop', UNIT], { env: s.env });
+  rmSync(path.join(FAKE, 'calls.log'), { force: true });
+  const r = await runScript(s, args, { handOver: false });
+  assert.equal(r.code, 0, r.out);
+  const job = JSON.parse(readFileSync(path.join(s.data, 'upgrade-headless.json'), 'utf8'));
+  assert.equal(job.state, 'done');
+  assert.ok(!calls().some((l) => /^systemctl (start|stop|restart) /.test(l)), calls().join('\n'));
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), git(['rev-parse', 'origin/main'], s.board));
+  assert.equal(readFileSync(path.join(s.data, 'upgrade.json'), 'utf8'), before);
+});
+
+test('headless: a refusal is written to its job file, so whoever polls it stops', linuxOnly, async () => {
+  const s = await scenario();
+  writeFileSync(path.join(s.board, '.hfs-monitor.upgrading'), JSON.stringify({ pid: process.pid }));
+  const child = spawn(process.execPath, [SCRIPT, '--headless', '--kind', 'code', '--job', 'u-held', '--unit', UNIT, '--root', s.board, '--data', s.data], { env: s.env, stdio: 'ignore' });
+  assert.equal(await new Promise((res) => child.on('close', res)), 3);
+  const job = JSON.parse(readFileSync(path.join(s.data, 'upgrade-headless.json'), 'utf8'));
+  assert.equal(job.state, 'failed');
+  assert.match(job.error, /lock/);
+  rmSync(path.join(s.board, '.hfs-monitor.upgrading'));
+});
+
+const marker = (s) => path.join(s.board, '.hfs-monitor.update-incomplete');
+const ensure = (s, extra = []) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [SCRIPT, '--ensure-started', '--unit', UNIT, '--root', s.board, ...extra], { env: s.env, stdio: 'ignore' });
+  child.on('close', resolve);
+});
+
+/** The checkout as a script killed in the middle of `step` leaves it. */
+function cutAt(s, step, extra = {}) {
+  git(['fetch', '-q', 'origin'], s.board);
+  git(['merge', '-q', '--ff-only', 'origin/main'], s.board);
+  rmSync(path.join(s.board, 'server', 'node_modules'), { recursive: true, force: true });
+  writeFileSync(path.join(s.board, 'web', 'dist', 'index.html'), 'stale');
+  writeFileSync(marker(s), JSON.stringify({
+    jobId: s.id, dataDir: s.data, port, headless: false, restart: false, step,
+    headBefore: s.before, origin: git(['rev-parse', 'HEAD'], s.board), dirs: ['server'], ...extra,
+  }));
+  execFileSync(path.join(BIN, 'systemctl'), ['--user', 'stop', UNIT], { env: s.env });
+  rmSync(path.join(FAKE, 'calls.log'), { force: true });
+}
+
+test('killed during npm ci: ExecStopPost goes back, reinstalls and rebuilds before the board starts', linuxOnly, async () => {
+  const s = await scenario();
+  cutAt(s, 'laptop_install');
+  assert.equal(await ensure(s), 1);
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), s.before);
+  assert.equal(readFileSync(path.join(s.board, 'web', 'dist', 'index.html'), 'utf8'), 'built');
+  const log = calls();
+  assert.ok(log.indexOf('npm run build @web') < log.indexOf(`systemctl start ${UNIT}`), log.join('\n'));
+  assert.ok(log.includes('npm ci @server'));
+  const job = jobOf(s);
+  assert.equal(job.state, 'failed');
+  assert.equal(job.failedStep, 'laptop_install');
+  assert.match(job.error, /killed/);
+  assert.equal(existsSync(marker(s)), false);
+  assert.equal(existsSync(path.join(s.board, '.hfs-monitor.upgrading')), false);
+});
+
+test('killed and the reinstall fails too: the mark stays, and the next update reinstalls and rebuilds', linuxOnly, async () => {
+  const s = await scenario();
+  cutAt(s, 'laptop_install');
+  writeFileSync(path.join(FAKE, 'npm-ci-fail'), '');
+  assert.equal(await ensure(s), 1);
+  assert.ok(existsSync(marker(s)));
+  assert.match(jobOf(s).error, /rollback: /);
+  rmSync(path.join(FAKE, 'npm-ci-fail'));
+  writeFileSync(path.join(s.data, 'upgrade.json'), JSON.stringify({
+    id: s.id, state: 'laptop', mode: 'follow', kind: 'code', target: {}, steps: [], scriptPid: null,
+  }));
+  rmSync(path.join(FAKE, 'calls.log'), { force: true });
+  const r = await runScript(s);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(calls().includes('npm ci @server') && calls().includes('npm run build @web'), calls().join('\n'));
+  assert.equal(existsSync(marker(s)), false);
+});
+
+test('a HEAD moved by hand after a cut update is not reset', linuxOnly, async () => {
+  const s = await scenario();
+  cutAt(s, 'laptop_build', { origin: s.before, headBefore: s.before });
+  const head = git(['rev-parse', 'HEAD'], s.board);
+  assert.equal(await ensure(s), 1);
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), head);
+});
+
+test('restart mode that fails keeps restart-runner.json, so the board can say so', linuxOnly, async () => {
+  const s = await scenario();
+  writeFileSync(path.join(s.data, 'restart-runner.json'), JSON.stringify({ target: 'a'.repeat(40) }));
+  writeFileSync(path.join(FAKE, 'build-fail'), '');
+  const child = spawn(process.execPath, [SCRIPT, '--restart', '--job', s.id, '--unit', UNIT, '--port', String(port), '--root', s.board, '--data', s.data,
+    '--guard-wait-ms', '0', '--start-wait-ms', '8000'], { env: s.env, stdio: 'ignore' });
+  assert.equal(await new Promise((r) => child.on('close', r)), 1);
+  assert.ok(existsSync(path.join(s.data, 'restart-runner.json')));
+  assert.ok(JSON.parse(readFileSync(path.join(s.data, 'upgrade-restart.json'), 'utf8')).error);
 });

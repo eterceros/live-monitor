@@ -4,6 +4,7 @@ server/data/
 .hfs-monitor.pid
 *.log
 .hfs-monitor.upgrading
+.hfs-monitor.update-incomplete*
 .hfs-monitor.restart.*
 
 # Machine-local Claude Code context: paths, permissions and hooks of THIS

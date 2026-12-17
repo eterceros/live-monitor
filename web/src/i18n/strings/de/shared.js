@@ -51,6 +51,8 @@ export default {
     runner_cli: 'CLI auf dem Runner installieren',
     runner_code: 'Runner-Code aktualisieren',
     runner_restart: 'Runner neu starten',
+    runner_restart_sibling: 'den Runner neu starten, der den Ordner teilt',
+    runner_board: 'das Board aktualisieren, das seinen Ordner teilt',
     runner_rollback: 'auf dem Runner zurückrollen',
     laptop_launch: 'an den Laptop übergeben',
     laptop_stop: 'das Board stoppen',
