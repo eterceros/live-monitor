@@ -412,7 +412,7 @@ test('install: another process started from server/ is warned about, not restart
     assert.equal(r.code, 0, r.out);
     const install = jobOf(s).steps.find((x) => x.name === 'laptop_install');
     assert.equal(install.state, 'warn');
-    assert.match(install.detail, new RegExp(`pid ${runner.pid} .*livemon-runner\\.service, restart it from the msi board \\(this script does not\\)`));
+    assert.match(install.detail, new RegExp(`pid ${runner.pid} .*the runner of this checkout, its restart is handled once the board is back`));
     assert.equal(jobOf(s).state, 'done');
   } finally {
     runner.kill();
@@ -504,7 +504,7 @@ test('runner: idle and HEAD moved, its restart is scheduled after the board is b
     assert.equal(stepStates(job).at(-1), 'runner_restart_sibling:ok');
     assert.equal(job.runnerRestart.status, 'scheduled');
     assert.equal(scheduled().length, 1);
-    assert.match(scheduled()[0], new RegExp(`--on-active=3s systemctl --user restart ${RUNNER_UNIT}$`));
+    assert.match(scheduled()[0], new RegExp(`--on-active=3s .*restart-if-idle\\.mjs --unit ${RUNNER_UNIT} --data ${s.data}$`));
     assert.ok(calls().indexOf(`systemctl start ${UNIT}`) < calls().indexOf(scheduled()[0]));
   });
 });
@@ -517,6 +517,8 @@ test('runner: busy, it is left pending with what would be cut; --force-runner re
     const job = jobOf(s);
     assert.equal(job.state, 'done');
     assert.equal(job.runnerRestart.status, 'pending');
+    // Left for the board's own list and «Force now».
+    assert.equal(JSON.parse(readFileSync(path.join(s.data, 'restart-runner.json'), 'utf8')).target, git(['rev-parse', 'HEAD'], s.board));
     assert.equal(job.runnerRestart.cut.length, 1);
     assert.equal(stepStates(job).at(-1), 'runner_restart_sibling:warn');
     assert.deepEqual(scheduled(), []);
@@ -561,4 +563,15 @@ test('headless: a stopped board is updated without stop or start, in its own job
   assert.ok(!calls().some((l) => /^systemctl (start|stop|restart) /.test(l)), calls().join('\n'));
   assert.equal(git(['rev-parse', 'HEAD'], s.board), git(['rev-parse', 'origin/main'], s.board));
   assert.equal(readFileSync(path.join(s.data, 'upgrade.json'), 'utf8'), before);
+});
+
+test('headless: a refusal is written to its job file, so whoever polls it stops', linuxOnly, async () => {
+  const s = await scenario();
+  writeFileSync(path.join(s.board, '.hfs-monitor.upgrading'), JSON.stringify({ pid: process.pid }));
+  const child = spawn(process.execPath, [SCRIPT, '--headless', '--kind', 'code', '--job', 'u-held', '--unit', UNIT, '--root', s.board, '--data', s.data], { env: s.env, stdio: 'ignore' });
+  assert.equal(await new Promise((res) => child.on('close', res)), 3);
+  const job = JSON.parse(readFileSync(path.join(s.data, 'upgrade-headless.json'), 'utf8'));
+  assert.equal(job.state, 'failed');
+  assert.match(job.error, /lock/);
+  rmSync(path.join(s.board, '.hfs-monitor.upgrading'));
 });

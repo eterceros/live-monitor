@@ -139,7 +139,7 @@ export const upgradeHooks = {
     // A runner checkout shared with a local board: how often its job is read,
     // how long a busy one is waited for, and how long the whole job may take.
     boardPollMs: 3000,
-    boardWaitMs: 30 * 60_000,
+    boardWaitMs: 2 * 60_000,
     boardJobMs: 60 * 60_000,
     restartTimeoutMs: 60_000,
     exitDelayMs: 300,
@@ -625,6 +625,11 @@ function siblingReasons(names = null) {
 /** The ones a waiting job has to wait for: those of the runners it will touch. */
 const jobSiblingReasons = (j) => (j.onlyLaptop ? [] : siblingReasons(Object.keys(j.runners ?? {})));
 
+/** What «Update now» listed for one machine's local board, in that board's own words. */
+const seenReasons = (j, name) => (j.forceReasons ?? [])
+  .filter((t) => t.startsWith(`${name} board: `))
+  .map((t) => t.slice(`${name} board: `.length));
+
 /** Asks the local boards again, while a job waits on them. */
 async function refreshSiblings() {
   await Promise.all(Object.entries(lastCheck?.value?.machines ?? {}).map(async ([name, m]) => {
@@ -1084,7 +1089,7 @@ export function startRunning({ now = false } = {}) {
   const siblings = jobSiblingReasons(j);
   if (!now && (idleReasons().reasons.length || siblings.length)) return Promise.resolve(null);
   // «Update now» cuts what the dialog listed, the local boards' work included.
-  j.forceSibling = now && siblings.length > 0;
+  j.forceReasons = now && siblings.length ? siblings.map((r) => r.text) : null;
   j.state = 'running';
   j.startedAt = iso();
   jobSpanId = beginBoardSpan({ name: 'upgrade', job: j.id, onlyLaptop: !!j.onlyLaptop, runnerOnly: !!j.runnerOnly });
@@ -1148,12 +1153,23 @@ async function afterLaptop(j) {
   // A commit that never left this machine cannot reach a box: its code would
   // be pulled without the SDK bump it belongs to.
   const noCode = j.laptop?.pushed === false;
+  // A runner that fails stops neither the others nor the PATH claude: the job
+  // fails once everything else was tried.
+  let failure = null;
   for (const name of names) {
     const m = machines()[name];
     if (!m || m.kind !== 'runner') continue;
-    await upgradeRunner(j, m, { noCode });
+    try {
+      await upgradeRunner(j, m, { noCode });
+    } catch (e) {
+      if (frozen) return;
+      e.step ??= j.step;
+      logLine(j, `${name}: ${e.message}`);
+      failure ??= e;
+    }
   }
   await stepPathCli(j);
+  if (failure) throw failure;
   j.state = 'done';
   j.step = null;
   j.endedAt = iso();
@@ -1259,7 +1275,7 @@ const RUNNER_LOCK_CHECK = 'f=.hfs-monitor.upgrading; [ -f "$f" ] || exit 0; '
   + '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && { echo "$p"; exit 3; }; exit 0';
 
 /** Prints the PIDs of a board (`node src/index.js`) running from this checkout. */
-const RUNNER_BOARD_CHECK = 'for p in /proc/[0-9]*; do [ "$(readlink "$p/cwd" 2>/dev/null)" = "$(pwd -P)/server" ] '
+export const RUNNER_BOARD_CHECK = 'for p in /proc/[0-9]*; do [ "$(readlink "$p/cwd" 2>/dev/null)" = "$(pwd -P)/server" ] '
   + '&& tr "\\0" " " < "$p/cmdline" 2>/dev/null | grep -q "src/index\\.js" && echo "${p#/proc/}"; done; exit 0';
 
 const FALLBACK_RUNNER_UNIT = 'hfsmon-runner.service';
@@ -1692,9 +1708,12 @@ async function findLocalBoard(m, sh, ctx) {
   const running = await sh(RUNNER_BOARD_CHECK, { cwd: ctx.dir, timeoutMs: 15_000 });
   const pids = running.ok ? running.stdout.trim().split(/\s+/).filter(Boolean) : [];
   if (pids.length) return { kind: 'old', what: `pid ${pids.join(', ')}` };
-  const unit = await sh(`${SYSTEMD_ENV}; systemctl --user show -p LoadState -p WorkingDirectory ${LOCAL_BOARD_UNIT}`, { timeoutMs: 15_000 });
+  const unit = await sh(`${SYSTEMD_ENV}; systemctl --user show -p LoadState -p ActiveState -p WorkingDirectory ${LOCAL_BOARD_UNIT}`, { timeoutMs: 15_000 });
   const lines = unit.ok ? unit.stdout.split(/\r?\n/) : [];
   if (!lines.includes('LoadState=loaded') || !lines.includes(`WorkingDirectory=${ctx.dir}/server`)) return null;
+  // Starting, stopping or crash-looping: not a stopped board.
+  const busy = lines.find((l) => /^ActiveState=(active|activating|reloading|deactivating)$/.test(l));
+  if (busy) return { kind: 'old', what: `${LOCAL_BOARD_UNIT} is ${busy.slice('ActiveState='.length)}` };
   // A checkout from before the headless updater: with the board stopped, pulling it is safe.
   const able = await sh('test -f server/src/siblingrunner.js', { cwd: ctx.dir, timeoutMs: 15_000 });
   return able.ok ? { kind: 'stopped', unit: LOCAL_BOARD_UNIT } : null;
@@ -1702,10 +1721,11 @@ async function findLocalBoard(m, sh, ctx) {
 
 /** `runner_code` for a shared checkout: the local board (or its script) does the work. */
 async function updateThroughBoard(j, m, sh, ctx, step, sibling) {
-  // Nothing to restart unless the checkout really moved.
-  const leave = (state, detail) => {
+  // Nothing to restart unless the checkout really moved — or the runner already
+  // ran older code than its disk (`keepStale`).
+  const leave = (state, detail, { keepStale = false } = {}) => {
     ctx.codeBehind = false;
-    ctx.staleProcess = false;
+    if (!keepStale) ctx.staleProcess = false;
     stepEnd(j, step, state, detail);
   };
   if (sibling.kind === 'old') {
@@ -1716,7 +1736,7 @@ async function updateThroughBoard(j, m, sh, ctx, step, sibling) {
   const log = (text) => logLine(j, `${m.name}: ${text}`);
   const result = sibling.kind === 'live'
     ? await driveBoard(m, sibling.port, {
-      target: j.target.sdk, force: j.forceSibling === true, pollMs, waitMs, jobMs, log,
+      target: j.target.sdk, seen: seenReasons(j, m.name), pollMs, waitMs, jobMs, log,
     })
     : await runHeadless(j, m, sh, ctx, sibling.unit, { pollMs, jobMs });
   if (result.outcome === 'failed') throw new Error(`the local board's update failed: ${result.detail}`);
@@ -1725,13 +1745,14 @@ async function updateThroughBoard(j, m, sh, ctx, step, sibling) {
     return;
   }
   if (result.outcome === 'queued') {
-    leave('warn', `${m.name}: the local board is busy; its update stays queued and runs by itself once it is free`);
+    leave('warn', `${m.name}: the local board (dev-worker1) is busy and was NOT updated yet: its update stays queued there and runs by itself once it is free`);
     return;
   }
   const head = (await sh('git rev-parse HEAD', { cwd: ctx.dir })).stdout.trim();
   if (!SHA_RE.test(head)) throw new Error('could not read HEAD after the local board updated');
   if (head === ctx.head) {
-    leave('warn', `${m.name}: the local board finished but the folder is still at ${short(head)}`);
+    const what = result.outcome === 'current' ? 'the local board says it is up to date' : 'the local board finished';
+    leave(head === ctx.target ? 'ok' : 'warn', `${m.name}: ${what}; the folder is at ${short(head)}`, { keepStale: true });
     return;
   }
   ctx.newHead = head;
@@ -1747,13 +1768,19 @@ async function runHeadless(j, m, sh, ctx, unit, { pollMs, jobMs }) {
   if (!started.ok) return { outcome: 'refused', detail: lastLines(started.stderr) || `systemd-run exited ${started.code}` };
   const file = m.path.join(data, 'upgrade-headless.json');
   const deadline = Date.now() + jobMs;
+  let gone = 0;
   while (Date.now() < deadline) {
     await sleep(pollMs);
     let job = null;
     try { job = JSON.parse(await m.fs.readFile(file)); } catch { /* not written yet, or the runner is restarting */ }
-    if (job?.id !== j.id) continue;
-    if (job.state === 'done') return { outcome: 'done', job };
-    if (job.state === 'failed') return { outcome: 'failed', detail: job.error ?? `failed at ${job.failedStep}` };
+    if (job?.id === j.id && job.state === 'done') return { outcome: 'done', job };
+    if (job?.id === j.id && job.state === 'failed') return { outcome: 'failed', detail: job.error ?? `failed at ${job.failedStep}` };
+    // A script that died writes nothing: its unit tells. Twice, so that the
+    // file written as it ended is still read.
+    let state = null;
+    try { state = (await sh(`${SYSTEMD_ENV}; systemctl --user is-active hfsmon-upgrade-${j.id}-headless.service`, { timeoutMs: 15_000 })).stdout.trim(); } catch { /* the runner is restarting */ }
+    gone = state === 'inactive' || state === 'failed' ? gone + 1 : 0;
+    if (gone >= 2) return { outcome: 'failed', detail: 'the headless update ended without a result; see its unit in the runner\'s journal' };
   }
   return { outcome: 'failed', detail: 'the headless update did not end' };
 }

@@ -8,12 +8,14 @@
 // because `upgrade-local.mjs` loads it while node_modules is replaced.
 import { readFileSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkoutUse, descendants, listProcesses } from './procscan.js';
 import { readHosting } from './runner/hosting.js';
 import { unitFromCgroup } from './systemd.js';
 
 export const DEFAULT_RUNNER_UNITS = ['livemon-runner.service', 'hfsmon-runner.service'];
 export const RESTART_DELAY = '3s';
+export const GUARD_SCRIPT = fileURLToPath(new URL('../restart-if-idle.mjs', import.meta.url));
 
 const unitOf = (pid, procRoot) => {
   try { return unitFromCgroup(readFileSync(path.join(procRoot, String(pid), 'cgroup'), 'utf8')); } catch { return null; }
@@ -88,7 +90,7 @@ export function hostedReport(runner, { dataDir = null, ...opts } = {}) {
  * fires `RESTART_DELAY` later, after the caller got its answer), `busy` (left
  * pending; `cut` says what it would end, null when unknown) or `error`.
  */
-export async function restartSibling({ root, boardUnit, units, run, force = false, hosted = processReport, procRoot = '/proc', stamp = Date.now().toString(36), settleMs = 15_000 }) {
+export async function restartSibling({ root, boardUnit, units, run, force = false, hosted = processReport, procRoot = '/proc', stamp = Date.now().toString(36), settleMs = 15_000, dataDir = path.join(root, 'server', 'data') }) {
   const runner = await findRunner({ root, boardUnit, units, run, procRoot });
   if (!runner) return { status: 'absent', unit: null, cut: [] };
   let report = null;
@@ -105,12 +107,29 @@ export async function restartSibling({ root, boardUnit, units, run, force = fals
   if (!force && (!cut || cut.length)) return { status: 'busy', unit: runner.unit, cut };
   const r = await run('systemd-run', [
     '--user', '--collect', '--quiet', `--unit=hfsmon-restart-runner-${stamp}`, `--on-active=${RESTART_DELAY}`,
-    'systemctl', '--user', 'restart', runner.unit,
+    // Unless forced, the transient unit looks again just before restarting.
+    ...(force
+      ? ['systemctl', '--user', 'restart', runner.unit]
+      : [process.execPath, GUARD_SCRIPT, '--unit', runner.unit, '--data', dataDir]),
   ]);
   if (r.code !== 0) {
     return { status: 'error', unit: runner.unit, cut, error: String(r.stderr || r.stdout || `systemd-run exited ${r.code}`).trim().slice(-300) };
   }
   return { status: 'scheduled', unit: runner.unit, cut };
+}
+
+/**
+ * The last look, from the transient unit, before an unforced restart fires: a
+ * session or server started since the decision keeps the runner as it is.
+ * Short `exec` calls do not. Returns `restarted`, `busy` or `error`.
+ */
+export async function restartIfIdle({ unit, dataDir, run, procRoot = '/proc' }) {
+  const pid = await mainPid(run, unit);
+  if (pid) {
+    const report = hostedReport({ unit, pid }, { dataDir, procRoot });
+    if (!report || report.items.some((c) => c.kind !== 'exec')) return 'busy';
+  }
+  return (await run('systemctl', ['--user', 'restart', unit])).code === 0 ? 'restarted' : 'error';
 }
 
 /** What would be cut, in one line. */

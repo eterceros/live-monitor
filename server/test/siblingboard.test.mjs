@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { boardBusy, driveBoard, validBoard } from '../src/siblingboard.js';
-import { hostedReport } from '../src/siblingrunner.js';
+import { hostedReport, restartIfIdle } from '../src/siblingrunner.js';
 import { tempDir } from './teardown.mjs';
 
 function fakeMachine(answers) {
@@ -56,13 +56,25 @@ test('driveBoard: the job runs to done; while the board is stopped nothing answe
   assert.ok(m.calls.every((c) => c.file === 'curl' && c.cwd === '/'), 'never from inside the checkout');
 });
 
-test('driveBoard: a busy board is left queued, and only a forced msi job says «now»', async () => {
+test('driveBoard: a busy board is left queued, and «now» only for the work the person saw', async () => {
   const quiet = scripted([202, { job: job('waiting') }], [job('waiting')]);
   assert.equal((await driveBoard(quiet, 7420, opts())).outcome, 'queued');
   assert.equal(quiet.calls.some((c) => c.route === '/api/upgrade/now'), false);
-  const forced = scripted([202, { job: job('waiting') }], [job('done')]);
-  assert.equal((await driveBoard(forced, 7420, opts({ force: true }))).outcome, 'done');
-  assert.equal(forced.calls.filter((c) => c.route === '/api/upgrade/now').length, 1);
+  const busy = (texts) => {
+    let now = 'waiting';
+    const m = fakeMachine((method, route) => {
+      if (route === '/api/upgrade/now') { now = 'done'; return [202, {}]; }
+      if (method === 'POST') return [202, { job: job('waiting') }];
+      return [200, { job: job(now), idle: { reasons: texts.map((text) => ({ text })) } }];
+    });
+    return { m, forced: () => m.calls.filter((c) => c.route === '/api/upgrade/now').length };
+  };
+  const same = busy(['a chat']);
+  assert.equal((await driveBoard(same.m, 7420, opts({ seen: ['a chat'] }))).outcome, 'done');
+  assert.equal(same.forced(), 1);
+  const newer = busy(['a chat', 'a task started since']);
+  assert.equal((await driveBoard(newer.m, 7420, opts({ seen: ['a chat'] }))).outcome, 'queued');
+  assert.equal(newer.forced(), 0);
 });
 
 test('driveBoard: nothing to update, refusals, an unfinished job of its own, failure', async () => {
@@ -88,4 +100,17 @@ test('hostedReport believes the runner\'s own file only for its own pid', () => 
   writeFileSync(path.join(dir, 'runner-hosting.json'), JSON.stringify({ pid: 77, hosting }));
   assert.deepEqual(hostedReport({ pid: 77, unit: 'r.service' }, { dataDir: dir }), { items: [{ kind: 'claude', what: '/w' }] });
   assert.equal(hostedReport({ pid: 78, unit: 'r.service' }, { dataDir: dir, procRoot: dir }), null, 'no such process: unknown');
+});
+
+test('restartIfIdle: a session started since keeps the runner; exec calls do not', async () => {
+  const dir = tempDir('hfsmon-guard-');
+  const calls = [];
+  const run = async (file, args) => { calls.push(args.join(' ')); return { code: 0, stdout: '77' }; };
+  const put = (hosting) => writeFileSync(path.join(dir, 'runner-hosting.json'), JSON.stringify({ pid: 77, hosting }));
+  put({ claude: [{ pid: 5, cwd: '/w' }], daemons: [], exec: [] });
+  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run }), 'busy');
+  assert.ok(!calls.some((c) => c.includes('restart')));
+  put({ claude: [], daemons: [], exec: [{ cwd: '/w' }] });
+  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run }), 'restarted');
+  assert.ok(calls.includes('--user restart r.service'));
 });

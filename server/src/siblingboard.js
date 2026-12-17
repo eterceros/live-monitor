@@ -55,7 +55,7 @@ const said = (r) => r?.body?.error ?? (r ? `HTTP ${r.status}` : 'no answer');
  *   `refused`  it would not take the job: nothing was touched
  *   `failed`   its job failed (it rolls itself back), or never ended
  */
-export async function driveBoard(m, port, { target, force, pollMs, waitMs, jobMs, log }) {
+export async function driveBoard(m, port, { target, seen = null, pollMs, waitMs, jobMs, log }) {
   const asked = await boardApi(m, port, 'POST', '/api/upgrade', { target });
   let job = asked?.body?.job ?? null;
   if (asked?.status === 400 && /nothing to update/.test(asked.body?.error ?? '')) {
@@ -65,15 +65,21 @@ export async function driveBoard(m, port, { target, force, pollMs, waitMs, jobMs
   if (!(asked?.status === 202 && job) && !joined) return { outcome: 'refused', detail: said(asked) };
 
   const started = Date.now();
-  let forced = false;
+  let asked2 = false;
   let last = '';
   for (;;) {
     if (job?.state === 'done') return { outcome: 'done', detail: job.id, job };
     if (job?.state === 'failed') return { outcome: 'failed', detail: job.error ?? `failed at ${job.failedStep}`, job };
-    // Only the busy work the msi dialog showed before «Update now» is cut.
-    if (job?.state === 'waiting' && force && !forced) {
-      forced = true;
-      await boardApi(m, port, 'POST', '/api/upgrade/now', {});
+    // Only the busy work the msi dialog showed before «Update now» is cut: it is
+    // looked at again now, and anything that started since leaves the job queued.
+    if (job?.state === 'waiting' && seen?.length && !asked2) {
+      const now = await boardBusy(m, port);
+      if (now) {
+        asked2 = true;
+        const fresh = now.filter((t) => !seen.includes(t));
+        if (!fresh.length) await boardApi(m, port, 'POST', '/api/upgrade/now', {});
+        else log(`not forced: work started after «Update now»: ${fresh.join('; ')}`);
+      }
     }
     if (job?.state && job.state !== last) {
       last = job.state;

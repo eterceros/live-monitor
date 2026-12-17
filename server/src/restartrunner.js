@@ -12,7 +12,8 @@ import { machines } from './machine.js';
 import { RunnerMachine } from './runner-client.js';
 import { readHosting } from './runner/hosting.js';
 import { SYSTEMD_ENV, runningUnderTest } from './systemd.js';
-import { idleReasons, locateMonitorDir, runnerUnitName, upgradeRunning } from './upgrade.js';
+import { RUNNER_BOARD_CHECK, idleReasons, locateMonitorDir, runnerUnitName, upgradeRunning } from './upgrade.js';
+import { validBoard } from './siblingboard.js';
 import { codeHooks } from './restartcode.js';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -133,7 +134,7 @@ export function createRunnerRestart(hooks = runnerHooks) {
   let statuses = new Map();
   let timer = null;
   let chain = Promise.resolve();
-  const restarting = new Map(); // machine → deadline
+  const restarting = new Map(); // machine → { deadline, pid before }
   const serial = (fn) => { const next = chain.then(fn); chain = next.catch(() => {}); return next; };
 
   const stop = () => { if (timer) clearInterval(timer); timer = null; };
@@ -148,7 +149,8 @@ export function createRunnerRestart(hooks = runnerHooks) {
 
   /** One runner: what it is now, after doing what can be done. */
   async function one({ m, shared }, target, { force = false, signature = null } = {}) {
-    const deadline = restarting.get(m.name);
+    const asked = restarting.get(m.name);
+    const deadline = asked?.deadline;
     let info;
     try {
       info = await m.info();
@@ -157,11 +159,15 @@ export function createRunnerRestart(hooks = runnerHooks) {
       return status(m.name, 'offline', { error: e.message });
     }
     if (await isCurrent(info, target)) { restarting.delete(m.name); return status(m.name, 'done'); }
+    let what = cutOf(info, hooks.reasons(m.name));
     if (deadline) {
       if (hooks.now() < deadline) return status(m.name, 'restarting');
-      return status(m.name, 'error', { error: 'the runner did not come back on the new code' });
+      restarting.delete(m.name);
+      // Same process and busy: the last look before the restart kept it.
+      if (info.pid === undefined || info.pid !== asked.pid || what.idle) {
+        return status(m.name, 'error', { error: 'the runner did not come back on the new code' });
+      }
     }
-    let what = cutOf(info, hooks.reasons(m.name));
     const busy = () => status(m.name, 'busy', { cut: what.cut, signature: what.signature });
     if (!force && !what.idle) return busy();
     if (force && signature !== what.signature) return { ...busy(), changed: true };
@@ -171,15 +177,32 @@ export function createRunnerRestart(hooks = runnerHooks) {
       if (!dir) fail('the runner folder was not found');
       const lock = await sh(LOCK_CHECK, { cwd: dir, timeoutMs: 15_000 });
       if (lock.code === 3) return status(m.name, 'locked');
-      if (!shared) await pullRunner(m, sh, dir, target);
+      if (!shared) {
+        // A local board on that very checkout (dev-worker1) is the only one
+        // that updates it: never a merge or an install under it.
+        const local = validBoard(info.board, dir)
+          || (await sh(RUNNER_BOARD_CHECK, { cwd: dir, timeoutMs: 15_000 })).stdout.trim();
+        if (!local) await pullRunner(m, sh, dir, target);
+        else if (!(await sh(`git merge-base --is-ancestor ${target} HEAD`, { cwd: dir })).ok) {
+          // Looked at again on every sweep: that board may bring it any time.
+          return status(m.name, 'error', { retry: true, error: `a local board runs from ${dir}: update it from the dev-worker1 board` });
+        }
+      }
       // Looked at again: the pull takes long enough for work to start.
       what = cutOf(await m.info(), hooks.reasons(m.name));
       if (!force && !what.idle) return busy();
       const unit = runnerUnitName(info);
+      // Unless forced, the transient unit looks again just before restarting
+      // (`restart-if-idle.mjs`, in a checkout new enough to have it).
+      let command = `systemctl --user restart ${unit}`;
+      if (!force && (await sh('test -f server/restart-if-idle.mjs', { cwd: dir, timeoutMs: 15_000 })).ok) {
+        const q = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+        command = `"$(command -v node)" ${q(m.path.join(dir, 'server', 'restart-if-idle.mjs'))} --unit ${unit} --data ${q(m.path.join(dir, 'server', 'data'))}`;
+      }
       const r = await sh(`${SYSTEMD_ENV}; systemd-run --user --collect --quiet --unit=hfsmon-restart-runner-${hooks.now().toString(36)} `
-        + `--on-active=2s systemctl --user restart ${unit}`, { timeoutMs: 30_000 });
+        + `--on-active=2s ${command}`, { timeoutMs: 30_000 });
       if (!r.ok) fail(`could not schedule the restart: ${tail(r)}`);
-      restarting.set(m.name, hooks.now() + hooks.restartMs);
+      restarting.set(m.name, { deadline: hooks.now() + hooks.restartMs, pid: info.pid });
       return status(m.name, 'restarting');
     } catch (e) {
       return status(m.name, 'error', { error: String(e.message).slice(0, 300) });
@@ -193,7 +216,8 @@ export function createRunnerRestart(hooks = runnerHooks) {
     const runners = await hooks.runners();
     for (const r of runners) {
       // A failed one is left as it is until it is dismissed or forced.
-      if (statuses.get(r.m.name)?.status === 'error') continue;
+      const last = statuses.get(r.m.name);
+      if (last?.status === 'error' && !last.retry) continue;
       statuses.set(r.m.name, await one(r, pending.target));
     }
     // All on the new code, or no runner to speak of: nothing left to wait for.

@@ -1114,6 +1114,8 @@ test('vuelta atrás del runner con --keep cuando no vuelve tras el reinicio; la 
     assert.match(job.error, /did not come back/);
     assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), [
       'laptop_launch:ok', 'runner_check:ok', 'runner_cli:skipped', 'runner_code:ok', 'runner_restart:failed', 'runner_rollback:ok',
+      // A failed runner no longer skips the PATH claude.
+      'laptop_cli:ok',
     ]);
     assert.equal(head(repos.box), before, 'de vuelta en el commit de antes');
     // The rollback waits for its own restart: done means the box already came
@@ -1686,6 +1688,8 @@ test('vuelta atrás en un runner de antes de U3 (sin commit): basta con que camb
     assert.equal(job.failedStep, 'runner_restart');
     assert.deepEqual(job.steps.map((s) => `${s.name}:${s.state}`), [
       'laptop_launch:ok', 'runner_check:ok', 'runner_cli:skipped', 'runner_code:ok', 'runner_restart:failed', 'runner_rollback:ok',
+      // A failed runner no longer skips the PATH claude.
+      'laptop_cli:ok',
     ]);
     assert.ok(job.steps[1].detail.includes(fwd(repos.box)), `la carpeta sale de systemd: ${job.steps[1].detail}`);
     assert.doesNotMatch(job.error, /vuelta atrás falló/);
@@ -2064,5 +2068,27 @@ test('a busy local board holds a waiting job, and «now» is passed on to it', {
   } finally {
     await fake.close();
     await upgrade.checkUpgrade({ fresh: true });
+  }
+});
+
+test('un runner que falla no se salta el claude del PATH; el trabajo termina en failed', { skip: SHELL_SKIP }, async () => {
+  await noJob();
+  await settleBox();
+  pathCliCalls.length = 0;
+  const readme = path.join(repos.box, 'README.md');
+  const clean = readFileSync(readme, 'utf8');
+  writeFileSync(readme, `${clean}dirty\n`);
+  try {
+    await jobWith('done', {
+      postLaptop: 'pending', mode: 'windows', runners: { box: { commitBefore: head(repos.box), commitAfter: null, cliBefore: CLI_LATEST, cliAfter: null } },
+    });
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'failed');
+    assert.equal(job.failedStep, 'runner_check');
+    assert.equal(job.steps.find((x) => x.name === 'laptop_cli')?.state, 'ok');
+    assert.equal(pathCliCalls.length, 1);
+  } finally {
+    writeFileSync(readme, clean);
   }
 });

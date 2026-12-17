@@ -85,7 +85,7 @@ function world(first) {
   writePending({ target: TARGET, from: HEAD });
   return w;
 }
-const restarts = (w) => w.shell.filter((s) => s.includes('systemctl --user restart r.service')).length;
+const restarts = (w) => w.shell.filter((s) => /systemctl --user restart r\.service|restart-if-idle\.mjs' --unit r\.service/.test(s)).length;
 
 test('an idle runner is pulled and restarted; done once it runs the target', async () => {
   const w = world(info(HEAD));
@@ -114,4 +114,15 @@ test('a busy runner is left alone and lists the cut; forcing needs what was seen
 
 test('a runner that does not say what it hosts is never idle', () => {
   assert.deepEqual(cutOf({}), { idle: false, cut: null, signature: 'unknown' });
+});
+
+test('a runner checkout with a local board is never pulled from here', async () => {
+  const board = { port: 7420, unit: 'live-monitor-board.service', root: '/srv/monitor' };
+  const w = world({ ...info(HEAD), board });
+  await w.restart.check();
+  await w.restart.check();
+  assert.ok(!w.shell.some((s) => s.includes('git merge --quiet') || s.includes('npm ci')), w.shell.join('\n'));
+  assert.equal(restarts(w), 0);
+  assert.equal(w.restart.list()[0].status, 'error');
+  assert.match(w.restart.list()[0].error, /dev-worker1 board/);
 });

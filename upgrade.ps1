@@ -85,6 +85,8 @@ $script:git = $null
 $script:headBefore = $null
 $script:installTouched = $false
 $script:pulled = $false
+# The commit the fast-forward reached: the parent of this job's commit, if any.
+$script:pulledTo = $null
 $script:bootstrapEdited = $false
 $script:rollbackDone = $false
 $script:startBegun = $false
@@ -533,6 +535,8 @@ function Step-Pull {
   }
   # From here a failure has to take the checkout back.
   $script:pulled = $true
+  $code = Invoke-Native $script:git @('rev-parse', 'origin/main')
+  if ($code -eq 0 -and $script:nativeOutput.Count) { $script:pulledTo = ([string]$script:nativeOutput[$script:nativeOutput.Count - 1]).Trim() }
   $script:installTouched = $true
   Set-Step 'laptop_pull' 'ok' 'fast-forwarded to origin/main'
 }
@@ -732,16 +736,26 @@ function Invoke-Rollback {
   if ($script:pulled -and -not $script:laptop.commit -and $script:headBefore) {
     $webMoved = Test-Moved 'web/package-lock.json'
     $serverMoved = Test-Moved 'server/package-lock.json'
+    # npm install has edited the package files: `reset --keep` refuses to move
+    # over a local change in a file the pull also touched.
+    if (-not $codeOnly) {
+      $dirtied = @('server/package.json', 'server/package-lock.json')
+      if ($script:bootstrapEdited) { $dirtied += 'remote/bootstrap.sh' }
+      $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout', 'HEAD', '--') + $dirtied)
+      if ($code -ne 0) { $problems += "git checkout HEAD exited $code" }
+    }
     $code = Invoke-Native $script:git @('reset', '--keep', $script:headBefore)
     if ($code -ne 0) { $problems += "git reset --keep exited $code" }
     else { $rewound = $true }
   }
   $files = @('server/package.json', 'server/package-lock.json')
   if ($script:bootstrapEdited) { $files += 'remote/bootstrap.sh' }
-  # From the commit the upgrade started on: identical to the index before the
-  # commit step, and still right if the commit already happened.
+  # From the commit the code now stands on, so that the package files match it:
+  # where the upgrade started, or, when the pulled code stays, what was pulled
+  # (the parent of this job's commit, if it was made).
   $from = @()
-  if ($script:headBefore) { $from = @($script:headBefore) }
+  if ($script:pulledTo -and -not $rewound) { $from = @($script:pulledTo) }
+  elseif ($script:headBefore) { $from = @($script:headBefore) }
   # A code-only job edits no package file, and must not dirty the lock.
   $verb = 'ci'
   if (-not $codeOnly) {

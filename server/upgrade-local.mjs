@@ -139,6 +139,7 @@ if (opts['restart-runner']) {
       result = await restartSibling({
         root: opts.root, boardUnit: opts.unit, units: RUNNER_UNITS, force: opts['force-runner'],
         hosted: (r, o) => hostedReport(r, { ...o, dataDir: opts.data ?? path.join(opts.root, 'server', 'data') }),
+        dataDir: opts.data ?? path.join(opts.root, 'server', 'data'),
         run: (file, args) => sh(file, args, { cwd: opts.root, timeoutMs: 60_000, quiet: true }),
       });
     } finally {
@@ -568,7 +569,7 @@ async function stepInstall() {
   const siblings = dirs.includes('server') ? checkoutUse(ROOT).siblings : [];
   if (siblings.length) {
     const who = siblings.map((p) => `pid ${p.pid} (${p.what})`).join(', ');
-    setStep('laptop_install', 'warn', `${detail}; ${who} also runs from server/ and still has the previous modules loaded: if it is livemon-runner.service, restart it from the msi board (this script does not)`);
+    setStep('laptop_install', 'warn', `${detail}; ${who} also runs from server/ and still has the previous modules loaded: if it is the runner of this checkout, its restart is handled once the board is back`);
     return;
   }
   setStep('laptop_install', 'ok', detail);
@@ -609,6 +610,8 @@ async function stepBuild() {
 }
 
 async function rollback() {
+  // The code goes back: there is no newer one for a runner to move to.
+  rmSync(path.join(DATA_DIR, 'restart-runner.json'), { force: true });
   if (!state.touched || state.rolledBack) return;
   state.rolledBack = true;
   setStep('laptop_rollback', 'running', `back to ${short(state.headBefore)}`);
@@ -672,31 +675,59 @@ async function stepStart() {
  * the old code. Only when HEAD moved (or the job says the runner is stale).
  * Never fails the job: the board is updated either way.
  */
+const pendingRunnerFile = path.join(DATA_DIR, 'restart-runner.json');
+
+const runnerStale = () => state.job.runnerStale === true
+  || Boolean(state.headBefore && state.origin && state.headBefore !== state.origin);
+
+/**
+ * Before the board starts: it reads this at boot, waits for this job to end and
+ * then owns the runner restart that did not happen here.
+ */
+function handRunnerToBoard() {
+  if (!runnerStale()) return;
+  try {
+    writeFileSync(pendingRunnerFile, JSON.stringify({ target: state.origin ?? state.headBefore }));
+  } catch (e) { log(`could not record the pending runner restart: ${e.message}`); }
+}
+
 async function stepRunner() {
-  const moved = state.headBefore && state.origin && state.headBefore !== state.origin;
-  if (!moved && state.job.runnerStale !== true) return;
+  if (!runnerStale()) return;
   if (lockHolder(ROOT)) return;
   let r;
   try {
     r = await restartSibling({
       root: ROOT, boardUnit: UNIT, units: RUNNER_UNITS, force: opts['force-runner'],
       hosted: (hostedBy, o) => hostedReport(hostedBy, { ...o, dataDir: DATA_DIR }),
+      dataDir: DATA_DIR,
       run: (file, args) => sh(file, args, { timeoutMs: 60_000, quiet: true }),
     });
   } catch (e) {
     r = { status: 'error', unit: null, cut: null, error: e.message };
   }
-  if (r.status === 'absent') return;
+  if (r.status === 'absent') {
+    rmSync(pendingRunnerFile, { force: true });
+    return;
+  }
+  // Busy, it stays with the board (`restart-runner.json`, written before the
+  // board came back): listed there, with «Force now».
+  if (r.status !== 'busy') rmSync(pendingRunnerFile, { force: true });
   state.runnerRestart = { status: r.status === 'busy' ? 'pending' : r.status, unit: r.unit, cut: r.cut, at: nowIso() };
   if (r.status === 'scheduled') setStep('runner_restart_sibling', 'ok', `${r.unit} restarts in a few seconds`);
   else if (r.status === 'busy') setStep('runner_restart_sibling', 'warn', `${r.unit} left running the previous code; a restart would cut ${cutSummary(r.cut)}`);
   else setStep('runner_restart_sibling', 'warn', `could not restart ${r.unit ?? 'the runner'}: ${r.error}`);
 }
 
+/** Whoever started a headless run polls its job file: a refusal is written there too. */
+function headlessRefused(error) {
+  writeJob({ id: JOB_ID, state: 'failed', headless: true, failedStep: 'laptop_guard', error, steps: [], endedAt: nowIso() });
+}
+
 /** `--headless`: nothing to take over from a board; the job is made here. */
 async function headlessJob() {
   if (await unitActive()) {
     log(`${UNIT} is active: --headless is for a stopped board`);
+    headlessRefused(`${UNIT} is active: the headless update is for a stopped board`);
     return false;
   }
   state.job = {
@@ -710,11 +741,6 @@ async function headlessJob() {
 
 // ---- main -------------------------------------------------------------------
 
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
-
 let lockWritten = false;
 let exitCode = 1;
 let stopTried = false;
@@ -722,17 +748,30 @@ try {
   mkdirSync(logDir, { recursive: true });
   writeFileSync(pidFile, String(process.pid));
   log(`upgrade-local.mjs pid ${process.pid}, job ${JOB_ID}, unit ${UNIT}, root ${ROOT}, port ${PORT}`);
-  if (existsSync(lockFile)) {
-    let other = null;
-    try { other = JSON.parse(readFileSync(lockFile, 'utf8').replace(/^﻿/, '')); } catch { /* unreadable: stale */ }
-    const otherPid = Number(other?.pid);
-    if (otherPid && otherPid !== process.pid && pidAlive(otherPid)) {
+  // `wx`: two scripts started at once never both take it. A dead or unreadable
+  // holder's file is removed and taken again.
+  const mine = JSON.stringify({ pid: process.pid, startedAt: nowIso() });
+  try {
+    writeFileSync(lockFile, mine, { flag: 'wx' });
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    let otherPid = lockHolder(ROOT);
+    if (!otherPid) {
+      rmSync(lockFile, { force: true });
+      try {
+        writeFileSync(lockFile, mine, { flag: 'wx' });
+      } catch (again) {
+        if (again.code !== 'EEXIST') throw again;
+        otherPid = lockHolder(ROOT) || 'unknown';
+      }
+    }
+    if (otherPid) {
       log(`another upgrade holds the lock (pid ${otherPid}); leaving everything to it`);
       exitCode = 3;
+      if (HEADLESS) headlessRefused(`another update holds the checkout lock (pid ${otherPid})`);
       throw new StepFailed('locked');
     }
   }
-  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: nowIso() }));
   lockWritten = true;
   if (RESTART) {
     // The board closed its sessions and asked for this; the job is made here.
@@ -776,6 +815,7 @@ if (state.job && stopTried) {
   } catch (e) { log(`rollback failed: ${e.stack ?? e.message}`); }
   try {
     // Headless: the board was stopped before and stays so.
+    if (!state.failedStep && !RESTART) handRunnerToBoard();
     if (!HEADLESS) await stepStart();
     if (!state.failedStep && !RESTART) await stepRunner();
   } catch (e) {
@@ -785,6 +825,8 @@ if (state.job && stopTried) {
     }
   }
   // Order matters: the final job first, then the lock, then exit.
+  // A job that did not end well took the checkout back: nothing to restart.
+  if (state.failedStep && !RESTART) rmSync(pendingRunnerFile, { force: true });
   state.writable = true;
   state.final = state.failedStep ? 'failed' : 'done';
   state.endedAt = nowIso();
