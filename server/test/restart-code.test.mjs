@@ -149,6 +149,31 @@ test('a runner checkout with a local board is never pulled from here: that board
   await w.restart.dismiss();
 });
 
+test('a local board that did not answer is asked again on the next sweep, within the same wait', async () => {
+  const board = { port: 7420, unit: 'live-monitor-board.service', root: '/srv/monitor' };
+  const tries = [];
+  const w = world({ ...info(HEAD), board }, {
+    askBoard: async () => { tries.push(w.now); return tries.length < 3 ? { outcome: 'unreachable', detail: 'no answer' } : { outcome: 'asked', detail: 'u-1' }; },
+    boardWaitMs: 60_000,
+  });
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].retry, true, 'a board that is restarting is waited for');
+  w.now = 5_000;
+  await w.restart.check();
+  w.now = 10_000;
+  await w.restart.check();
+  assert.equal(tries.length, 3, 'asked again until it answered');
+  w.now = 12_000;
+  await w.restart.check();
+  assert.equal(tries.length, 3, 'once asked, not asked again');
+  // The wait counts from the first try, not from the one that was taken.
+  w.now = 61_000;
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].retry, undefined);
+  assert.match(w.restart.list()[0].error, /did not update in 1 min/);
+  await w.restart.dismiss();
+});
+
 test('a local board that refuses, or cannot be asked, is reported by hand without retrying', async () => {
   const board = { port: 7420, unit: 'live-monitor-board.service', root: '/srv/monitor' };
   const w = world({ ...info(HEAD), board }, { askBoard: async () => ({ outcome: 'refused', detail: 'tracked files are modified' }) });
