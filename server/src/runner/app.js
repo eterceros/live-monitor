@@ -10,6 +10,7 @@ import { LocalMachine } from '../machine.js';
 import { captureTree, endCaptured } from '../holders.js';
 import { PROJECT_WORKTREE_DIR } from '../keys.js';
 import { readOwnUnit, unitFromCgroup } from '../systemd.js';
+import { hostingRegistry } from './hosting.js';
 
 // Re-exported: the runner's tests and older callers import it from here.
 export { unitFromCgroup };
@@ -39,6 +40,7 @@ export function createRunner({
 }) {
   if (!token) throw new Error('runner: falta el token');
   const machine = new LocalMachine('runner', { repoPath, worktreeRoot });
+  const hosting = hostingRegistry();
 
   // The hfs-monitor checkout this runner runs from, and its HEAD twice over:
   // `commit` is read once, now, so it names the code actually loaded;
@@ -87,6 +89,8 @@ export function createRunner({
       monitorDir: checkoutDir,
       // systemd user service this runner runs under (cached at startup), or null.
       unit,
+      // What a restart would cut; see hosting.js.
+      hosting: hosting.snapshot(),
       degraded,
     });
   });
@@ -111,6 +115,7 @@ export function createRunner({
     const abort = new AbortController();
     res.on('close', () => { if (!res.writableFinished) abort.abort(); });
     if (res.destroyed) abort.abort();
+    const done = hosting.add('exec', { cwd: req.body?.cwd ?? null });
     try {
       const result = await runIt(req.body ?? {}, (line) => send({ line }), abort.signal);
       send({ result });
@@ -118,6 +123,7 @@ export function createRunner({
       send({ result: { ok: false, code: -1, stdout: '', stderr: e.message } });
     } finally {
       clearInterval(beat);
+      done();
     }
     res.end();
   };
@@ -212,8 +218,8 @@ export function createRunner({
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      if (url.pathname === '/daemon') serveDaemon(ws, machine);
-      else serveClaude(ws, claudeCommand);
+      if (url.pathname === '/daemon') serveDaemon(ws, machine, hosting);
+      else serveClaude(ws, claudeCommand, hosting);
     });
   });
 
@@ -276,7 +282,7 @@ async function headOf(machine, dir) {
  * Closing the socket ends it too — a board that went away must not leave
  * servers running that nothing can reach.
  */
-function serveDaemon(ws, machine) {
+function serveDaemon(ws, machine, hosting) {
   let handle = null;
   const send = (obj) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj)); };
   ws.on('message', (raw) => {
@@ -290,9 +296,10 @@ function serveDaemon(ws, machine) {
         ws.close();
         return;
       }
+      const done = hosting.add('daemons', { pid: handle.pid ?? null, bin: path.basename(String(msg.spawn.bin)), cwd: msg.spawn.cwd ?? null });
       send({ pid: handle.pid });
       handle.on('line', (line) => send({ line }));
-      handle.on('exit', (code) => { send({ exit: { code } }); ws.close(); });
+      handle.on('exit', (code) => { done(); send({ exit: { code } }); ws.close(); });
     } else if (msg.kill && handle) {
       handle.kill();
     }
@@ -306,7 +313,7 @@ function serveDaemon(ws, machine) {
  * and stdout/stderr come back as `{stdout}`/`{stderr}`, until `{exit}`.
  * The SDK's protocol is line-delimited JSON, so text frames carry it whole.
  */
-function serveClaude(ws, claudeCommand) {
+function serveClaude(ws, claudeCommand, hosting) {
   let child = null;
   let tree = [];   // the CLI and what hangs below it, as last seen while it was alive
   const running = () => child.exitCode === null && child.signalCode === null;
@@ -342,6 +349,10 @@ function serveClaude(ws, claudeCommand) {
         ws.close();
         return;
       }
+      const done = hosting.add('claude', { pid: child.pid ?? null, cwd: cwd ?? null });
+      // A spawn that failed has no 'exit', only 'close'.
+      child.on('close', done);
+      child.on('exit', done);
       send({ pid: child.pid });
       child.stdout.on('data', (b) => send({ stdout: b.toString('utf8') }));
       child.stderr.on('data', (b) => send({ stderr: b.toString('utf8') }));
