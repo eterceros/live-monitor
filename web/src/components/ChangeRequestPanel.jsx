@@ -7,7 +7,7 @@ import { autoPoints } from '../decide.js';
 import { isCutShort, isDanger } from '../awaiting.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, splitAround } from '../i18n/index.js';
-import { hasReplies, repliesClosed, replyCount } from '../replies.js';
+import { hasReplies, lateReplies, repliesClosed, replyCount, replyState } from '../replies.js';
 import { formatDateTime } from '../i18n/format.js';
 
 /**
@@ -24,6 +24,8 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, 
 
   const fecha = cr.submittedAt ? formatDateTime(cr.submittedAt) : '';
   const drafting = cr.status === 'drafting';
+  const late = lateReplies(cr);
+  const failed = (cr.draftReplies ?? []).filter((d) => replyState(d) === 'failed').length;
   const canAnswer = cr.source === 'comments' && cr.status === 'pending' && (!cr.risk || cr.risk.level === 'safe')
     && !cr.decidedAt && (cr.verdict?.points ?? []).some((p) => p.open && p.kind === 'question');
   const danger = isDanger(task, cr);
@@ -118,11 +120,13 @@ export default function ChangeRequestPanel({ task, reviewId, onClose, onDecide, 
             <span role="status">
               <Icon name="pencil"/> {replyCount(cr) > 0 ? plural(replyCount(cr), t.card.cr.drafted) : t.card.cr.drafting}
               {drafting && <span className="spinner" />}
+              {late.length > 0 && <span className="muted"> · {plural(late.length, t.card.cr.unanswered)}</span>}
+              {failed > 0 && <span className="reply-error"> · {plural(failed, t.card.cr.failed)}</span>}
               {cr.status === 'needs_attention' && <span className="muted"> · {t.card.cr.notPushed}</span>}
             </span>
             {hasReplies(cr) && (
               <button type="button" className="btn btn-primary btn-md" onClick={() => onReviewReplies(cr.reviewId)}>
-                {fill(repliesClosed(cr) ? t.card.cr.view : t.card.cr.review, { n: replyCount(cr) })}
+                {fill(repliesClosed(cr) ? t.card.cr.view : t.card.cr.review, { n: late.length || replyCount(cr) })}
               </button>
             )}
           </div>

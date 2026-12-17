@@ -3,6 +3,7 @@
 import './isolate.mjs';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { gh, finishedTask, pipeline, store, settings } from './comment-flow-world.mjs';
 import { claudeHooks } from '../src/claude.js';
@@ -294,4 +295,65 @@ test('a board restart leaves no reply rewriting, and completes old drafts', asyn
   assert.equal(first.rewriting, false);
   assert.match(first.rewriteError, /restarted/);
   assert.deepEqual([old.original, old.status, old.decision, old.explanation], [BODY, 'draft', null, null]);
+});
+
+/** Published with only the first reply: the other two are left for later. */
+async function resolvedWithLeftovers() {
+  const world = await drafted(['a', 'b', 'c']);
+  replies.saveReply(world.key, world.cr.reviewId, world.ids[0], { decision: 'publish' });
+  replies.saveReply(world.key, world.cr.reviewId, world.ids[1], { decision: 'skip' });
+  await publish(world.task, world.cr);
+  gh.s.calls.length = 0;
+  writeFileSync(`${process.env.FAKE_GH_STATE}.log`, '');
+  return world;
+}
+
+test('a resolved request still answers what was left, and only that', async () => {
+  const { task, cr, ids, key } = await resolvedWithLeftovers();
+  const { state, resolvedAt } = { state: task.state, resolvedAt: cr.resolvedAt };
+  assert.throws(() => replies.saveReply(key, cr.reviewId, ids[0], { body: 'Again.' }), /already published/);
+  replies.saveReply(key, cr.reviewId, ids[1], { body: 'Left as it is, on purpose.' });
+  answer = async () => '<answer>Kept the name.</answer>';
+  replies.rewriteReply(key, cr.reviewId, ids[2], { feedback: 'say why', language: 'en' });
+  await settle(cr.draftReplies[2]);
+  assert.equal(cr.draftReplies[2].body, 'Kept the name.');
+  await publish(task, cr, { requestReview: false });
+  assert.equal(posts().length, 1, 'only the approved one');
+  assert.match(posts()[0], new RegExp(ids[1]));
+  assert.equal(resolves().length, 1);
+  assert.match(resolves()[0], new RegExp(ids[1]));
+  assert.equal(asked().length, 0);
+  assert.deepEqual([cr.status, cr.resolvedAt, task.state, task.activeChangeRequest ?? null], ['resolved', resolvedAt, state, null]);
+  assert.deepEqual(cr.draftReplies.map((r) => r.status), ['posted', 'posted', 'draft']);
+  await publish(task, cr);
+  assert.equal(posts().length, 1, 'never twice');
+  replies.saveReply(key, cr.reviewId, ids[2], { decision: 'publish' });
+  await publish(task, cr);
+  assert.deepEqual([posts().length, resolves().length, asked().length], [2, 2, 1]);
+});
+
+test('a late reply that fails is marked, keeps the request resolved and can be retried', async () => {
+  const { task, cr, ids, key } = await resolvedWithLeftovers();
+  for (const id of [ids[1], ids[2]]) replies.saveReply(key, cr.reviewId, id, { decision: 'publish' });
+  gh.s.fail = [`PullRequestReviewThreadReply.*thread=${ids[2]}`];
+  gh.save();
+  await publish(task, cr);
+  assert.equal(cr.status, 'resolved');
+  assert.deepEqual(cr.draftReplies.map((r) => r.status), ['posted', 'posted', 'failed']);
+  assert.match(cr.draftReplies[2].error, /502/);
+  assert.deepEqual([resolves().length, asked().length], [1, 0]);
+  gh.s.fail = [];
+  gh.save();
+  await publish(task, cr, { requestReview: false });
+  assert.equal(cr.draftReplies[2].status, 'posted');
+  assert.equal(posts().filter((c) => c.includes(`thread=${ids[1]}`)).length, 1);
+  assert.equal(resolves().length, 2);
+});
+
+test('a superseded request answers nothing, and discarding keeps the posted records', async () => {
+  const { cr, ids, key } = await resolvedWithLeftovers();
+  pipeline.discardReviewReplies(key, cr.reviewId);
+  assert.deepEqual(cr.draftReplies.map((r) => r.status), ['posted']);
+  cr.status = 'superseded';
+  assert.throws(() => replies.saveReply(key, cr.reviewId, ids[0], { decision: 'skip' }), /already closed/);
 });

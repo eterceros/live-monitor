@@ -264,6 +264,8 @@ export default {
     readTitle: 'Read the replies, decide on each and publish them',
     review: 'Review replies ({n})',
     view: 'View replies ({n})',
+    unanswered: { one: '{n} still unanswered', other: '{n} still unanswered' },
+    failed: { one: '{n} failed to publish', other: '{n} failed to publish' },
   },
   crPanel: {
     decide: 'Decide point by point',

@@ -44,22 +44,28 @@ export const replyCount = (cr) => (cr.draftReplies ?? []).length || (cr.draftSum
 /** Whether the panel and the card offer the window: also to read what a resolved request published. */
 export const hasReplies = (cr) => replyCount(cr) > 0 && cr.status !== 'superseded';
 
-/** Published and closed: the window only shows it. A failed reply keeps it open. */
-export const repliesClosed = (cr) => cr.status === 'resolved' && !(cr.draftReplies ?? []).some((d) => d.status === 'failed');
+/** The replies of a resolved request that never reached GitHub: still answerable. */
+export const lateReplies = (cr) => (cr.status === 'resolved' ? (cr.draftReplies ?? []).filter((d) => d.status !== 'posted') : []);
+
+/** Resolved with everything published: the window only shows it. */
+export const repliesClosed = (cr) => cr.status === 'resolved' && !lateReplies(cr).length;
 
 /** Only a real review, from someone who can be asked, gets a re-request. */
 export const canRequestReview = (cr) => cr.source !== 'comments' && !cr.outsider;
 
 /**
  * Why Publish is off, or null. Only approved replies are posted; with none, the
- * request is still not closed until every reply was decided on.
+ * request is still not closed until every reply was decided on. A resolved one
+ * publishes only what was approved since.
  */
 export function publishBlock(cr, drafts, { unsaved = 0 } = {}) {
   const counts = countReplies(drafts);
-  if (cr.status === 'resolved' && !counts.failed) return 'done';
-  if (cr.status !== 'fixed' && cr.status !== 'resolved') return 'notPushed';
+  const late = cr.status === 'resolved';
+  if (late && counts.posted === counts.total) return 'done';
+  if (!late && cr.status !== 'fixed') return 'notPushed';
   if (unsaved > 0) return 'unsaved';
   if (drafts.some((d) => d.rewriting)) return 'rewriting';
+  if (late && !counts.publish) return 'noneApproved';
   if (!counts.publish && (counts.undecided > 0 || counts.failed > 0)) return 'undecided';
   return null;
 }

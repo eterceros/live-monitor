@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  canRequestReview, countReplies, hasReplies, publishBlock, repliesClosed, replyCount, replyState, unansweredOf, wordDiff,
+  canRequestReview, countReplies, hasReplies, lateReplies, publishBlock, repliesClosed, replyCount, replyState, unansweredOf, wordDiff,
 } from '../../web/src/replies.js';
 import { pageCount, pageOf } from '../../web/src/decide.js';
 import en from '../../web/src/i18n/strings/en.js';
@@ -49,6 +49,8 @@ test('Publish waits for the push, for unsaved edits and for a rewrite; failures 
   assert.equal(publishBlock({ status: 'fixed' }, [...ok, reply({ rewriting: true })]), 'rewriting', 'any reply, approved or not');
   assert.equal(publishBlock({ status: 'resolved' }, [reply({ decision: 'publish', status: 'posted' })]), 'done');
   assert.equal(publishBlock({ status: 'resolved' }, [reply({ decision: 'publish', status: 'failed' })]), null);
+  assert.equal(publishBlock({ status: 'resolved' }, [reply({ decision: 'skip' }), reply()]), 'noneApproved');
+  assert.equal(publishBlock({ status: 'resolved' }, [reply({ decision: 'publish' }), reply()]), null);
 });
 
 test('unanswered threads, the announced count and who can be asked again', () => {
@@ -59,7 +61,10 @@ test('unanswered threads, the announced count and who can be asked again', () =>
   assert.equal(replyCount({ draftReplies: [], draftSummary: 'done' }), 1);
   assert.equal(hasReplies({ status: 'resolved', draftReplies: [reply()] }), true, 'to read what was published');
   assert.equal(hasReplies({ status: 'superseded', draftReplies: [reply()] }), false);
-  assert.equal(repliesClosed({ status: 'resolved', draftReplies: [reply()] }), true);
+  assert.equal(repliesClosed({ status: 'resolved', draftReplies: [reply()] }), false, 'still answerable');
+  assert.equal(repliesClosed({ status: 'resolved', draftReplies: [reply({ status: 'posted' })] }), true);
+  assert.deepEqual(lateReplies({ status: 'resolved', draftReplies: [reply({ status: 'posted' }), reply({ decision: 'skip' })] }).length, 1);
+  assert.equal(lateReplies({ status: 'fixed', draftReplies: [reply()] }).length, 0);
   assert.equal(repliesClosed({ status: 'resolved', draftReplies: [reply({ status: 'failed' })] }), false);
   assert.equal(canRequestReview({ source: 'comments' }), false);
   assert.equal(canRequestReview({ outsider: true }), false);
@@ -87,6 +92,13 @@ test('every path that publishes replies goes through the window', () => {
     assert.doesNotMatch(read(name), /resolveCr|onPublish\(/, name);
     assert.match(read(name), /t\.card\.cr\.review/, name);
   }
+});
+
+test('a late publish asks for no review unless ticked, and offers no redraft', () => {
+  const dialog = read('components/RepliesDialog.jsx');
+  assert.match(dialog, /const \[lateReview, setLateReview\] = useState\(false\)/);
+  assert.match(dialog, /onPublish\(reviewable && wantsReview\)/);
+  assert.match(dialog, /!done && !late && \(/);
 });
 
 test('the reply is shown without the board additions, and nothing is primary for Enter', () => {

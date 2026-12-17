@@ -45,7 +45,7 @@ import { randomBytes } from 'node:crypto';
 import { READ_ONLY, answerHooks, answerPrompt, openQuestions, parseAnswer } from './answerdraft.js';
 import { heldForRisk, screenText, wasNotRead, worseRisk } from './riskscreen.js';
 import { publishProblems, assertPublishable, replyProblems, LANGUAGE_NAMES } from './language.js';
-import { completeReply, newReply, EXPLANATION_MAX } from './replyshape.js';
+import { completeReply, newReply, prNumberOf, EXPLANATION_MAX } from './replyshape.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
@@ -11036,20 +11036,94 @@ export async function resolveChangeRequest(issue, reviewId, { force = false, req
 async function resolveChangeRequestLocked(task, reviewId, { force, requestReview }) {
   const cr = (task.changeRequests ?? []).find((c) => c.reviewId === reviewId);
   if (!cr) throw new Error('Change request desconocido');
-  if (cr.status === 'resolved') {
+  // Resolved, with replies approved since: only those go, and nothing else moves.
+  const late = cr.status === 'resolved';
+  if (late && !(cr.draftReplies ?? []).some((r) => r.status !== 'posted' && r.decision === 'publish')) {
     store.addLog(task, 'cr', `change request ${reviewId} was already published; not repeated`);
     return cr;
   }
-  if (cr.status !== 'fixed') throw new Error('The fix is not pushed yet');
+  if (!late && cr.status !== 'fixed') throw new Error('The fix is not pushed yet');
   if (cr.draftReplies?.some((r) => r.rewriting)) {
     throw Object.assign(new Error('A reply is being rewritten: publish when it is done'), { status: 409 });
   }
   crPublishing.add(cr);
   try {
-    return await publishReplies(task, cr, { force, requestReview });
+    return await (late ? publishLate(task, cr, { requestReview }) : publishReplies(task, cr, { force, requestReview }));
   } finally {
     crPublishing.delete(cr);
   }
+}
+
+/** Posts the approved replies that are not on GitHub yet, one by one, while `open()` holds. */
+async function postApproved(task, cr, open) {
+  // Only what was approved goes out.
+  const drafts = (cr.draftReplies ?? []).map((r) => completeReply(r));
+  const sent = [];
+  let failed = 0;
+  for (const reply of drafts) {
+    if (reply.status === 'posted' || reply.decision !== 'publish') continue;
+    if (!open()) return { stopped: true };
+    try {
+      const problems = replyProblems(reply.body);
+      if (problems.length) throw new Error(`not publishable: ${problems.join('; ')}`);
+      // Tried before, failed or cut: it may be on the thread already.
+      const landed = reply.attempted || reply.status === 'failed'
+        ? await findThreadReply(reply.threadId, reply.body, task.project) : null;
+      if (!open()) return { stopped: true };
+      let url = landed?.url;
+      if (!landed) {
+        reply.attempted = true;
+        store.touch(task);
+        store.flush();
+        url = await replyToReviewThread(reply.threadId, reply.body, task.project);
+      }
+      Object.assign(reply, { status: 'posted', url: url ?? null, error: null });
+      delete reply.attempted;
+      sent.push(reply.threadId);
+    } catch (e) {
+      Object.assign(reply, { status: 'failed', error: e.message });
+      failed += 1;
+      store.addLog(task, 'cr', `⚠️ could not reply on ${reply.path}: ${e.message}`);
+    }
+    // On disk one by one: a retry must never post the same reply again.
+    store.touch(task);
+    store.flush();
+  }
+  return { drafts, sent, failed };
+}
+
+/**
+ * Replies approved after the request was closed (skipped or left undecided back
+ * then). The fix is already with the reviewer: no merge, no push, and the
+ * request stays resolved. Only the threads answered now are resolved.
+ */
+async function publishLate(task, cr, { requestReview }) {
+  const open = () => cr.status === 'resolved';
+  const { stopped, sent, failed } = await postApproved(task, cr, open);
+  if (stopped) return cr;
+  const prNumber = prNumberOf(task, cr);
+  if (sent.length) store.addLog(task, 'cr', `${sent.length} late reply(ies) posted on PR #${prNumber}`);
+  if (failed) store.addLog(task, 'cr', `${failed} reply(ies) failed: publish again to retry them`);
+  store.touch(task);
+  if (!sent.length || cr.source === 'comments' || cr.outsider) return cr;
+
+  // With a failure the review is not asked for yet: the retry may ask.
+  const ask = requestReview && !failed;
+  const threadIds = (doneThreads(cr) ?? []).filter((id) => sent.includes(id));
+  let result;
+  try {
+    result = await requestReviewForChangeRequest(prNumber, { ...cr, threadIds, requestReview: ask, stillOpen: open }, task.project);
+  } catch (e) {
+    store.addLog(task, 'cr', `⚠️ the replies were posted, but ${e.message}`);
+    store.touch(task);
+    throw new Error(`The replies were posted, but the review could not be requested (ask for it on GitHub): ${e.message}`);
+  }
+  store.addLog(task, 'cr', `${result.resolved} thread(s) resolved${ask ? ` and review requested again from @${result.reviewer}` : ''}`);
+  if (result.failures.length) {
+    store.addLog(task, 'cr', `⚠️ could not resolve ${result.failures.length} thread(s): ${result.failures[0]}`);
+  }
+  store.touch(task);
+  return cr;
 }
 
 async function publishReplies(task, cr, { force, requestReview }) {
@@ -11068,39 +11142,10 @@ async function publishReplies(task, cr, { force, requestReview }) {
   };
 
   // Answers first: a resolved thread with no reply tells the reviewer nothing.
-  // Only what was approved goes out.
-  const drafts = (cr.draftReplies ?? []).map((r) => completeReply(r));
-  let sent = 0;
-  let failed = 0;
-  for (const reply of drafts) {
-    if (reply.status === 'posted' || reply.decision !== 'publish') continue;
-    if (!open()) return stopped();
-    try {
-      const problems = replyProblems(reply.body);
-      if (problems.length) throw new Error(`not publishable: ${problems.join('; ')}`);
-      // Tried before, failed or cut: it may be on the thread already.
-      const landed = reply.attempted || reply.status === 'failed'
-        ? await findThreadReply(reply.threadId, reply.body, task.project) : null;
-      if (!open()) return stopped();
-      let url = landed?.url;
-      if (!landed) {
-        reply.attempted = true;
-        store.touch(task);
-        store.flush();
-        url = await replyToReviewThread(reply.threadId, reply.body, task.project);
-      }
-      Object.assign(reply, { status: 'posted', url: url ?? null, error: null });
-      delete reply.attempted;
-      sent += 1;
-    } catch (e) {
-      Object.assign(reply, { status: 'failed', error: e.message });
-      failed += 1;
-      store.addLog(task, 'cr', `⚠️ could not reply on ${reply.path}: ${e.message}`);
-    }
-    // On disk one by one: a retry must never post the same reply again.
-    store.touch(task);
-    store.flush();
-  }
+  const posting = await postApproved(task, cr, open);
+  if (posting.stopped) return stopped();
+  const { drafts, failed } = posting;
+  let sent = posting.sent.length;
   // The summary only goes out on its own when there were no threads to carry it.
   const hasThreads = Boolean(cr.threadIds?.length || (cr.comments ?? []).some((c) => c.threadId));
   if (cr.draftSummary && !drafts.length && !hasThreads && cr.summaryPosted !== cr.draftSummary) {

@@ -265,6 +265,8 @@ export default {
     readTitle: 'Antworten lesen, einzeln entscheiden und veröffentlichen',
     review: 'Antworten prüfen ({n})',
     view: 'Antworten ansehen ({n})',
+    unanswered: { one: '{n} noch unbeantwortet', other: '{n} noch unbeantwortet' },
+    failed: { one: '{n} nicht veröffentlicht (Fehler)', other: '{n} nicht veröffentlicht (Fehler)' },
   },
   crPanel: {
     decide: 'Punkt für Punkt entscheiden',

@@ -17,5 +17,8 @@ export function completeReply(reply, status = 'draft') {
   return reply;
 }
 
+/** The PR a request is about: the task may have moved on to another one. */
+export const prNumberOf = (task, cr) => Number(/\/pull\/(\d+)/.exec(cr.url ?? '')?.[1]) || task.prNumber;
+
 export const newReply = ({ threadId, path, line, body, explanation = null }) =>
   completeReply({ threadId, path, line, body, explanation });

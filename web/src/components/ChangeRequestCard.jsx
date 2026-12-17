@@ -4,7 +4,7 @@ import { DangerBadge } from './RiskAlert.jsx';
 import { isDanger } from '../awaiting.js';
 import { askedPoints, autoPoints } from '../decide.js';
 import StateButton from './ui/StateButton.jsx';
-import { hasReplies, repliesClosed, replyCount } from '../replies.js';
+import { hasReplies, lateReplies, repliesClosed, replyCount, replyState } from '../replies.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
 
@@ -28,13 +28,15 @@ const BUSY = ['triaging', 'fixing', 'testing', 'drafting'];
  * review text itself opens in the side panel, because no real review fits
  * legibly in a 304px card.
  */
-export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, onDraft, onReview, onStart, onIgnore }) {
+export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, onDraft, onReview, onStart, onIgnore, finished = false }) {
   const t = useStrings();
   const active = task.activeChangeRequest === cr.reviewId;
   const info = { label: t.card.cr.status[cr.status] ?? cr.status, tone: TONE[cr.status] ?? 'idle' };
   const busy = BUSY.includes(cr.status);
   const drafts = (cr.draftReplies ?? []).length;
   const answerable = ['fixed', 'needs_attention'].includes(cr.status);
+  const late = lateReplies(cr).length;
+  const failed = (cr.draftReplies ?? []).filter((d) => replyState(d) === 'failed').length;
 
   const danger = isDanger(task, cr);
   const doubtful = cr.risk?.level === 'suspect' && cr.status === 'pending' && !active;
@@ -97,17 +99,24 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
         <span className="tcc-cr-count">
           {cr.source !== 'comments' && plural((cr.comments ?? []).length, t.card.cr.comments)}
           {drafts > 0 && <> · {plural(drafts, t.card.cr.drafted)}</>}
+          {late > 0 && <> · {plural(late, t.card.cr.unanswered)}</>}
+          {failed > 0 && <> · <span className="reply-error">{plural(failed, t.card.cr.failed)}</span></>}
         </span>
       </button>
 
       <div className="tcc-cr-actions">
         {/* A button, not a switch: the state is written out and the button says
             what a click does. Busy locks it, as the old switch was. */}
-        <span className="tcc-cr-active" title={toggleTitle}>
-          <Icon name={active ? 'check-circle' : 'circle-minus'} /> {active ? t.card.cr.active : t.card.cr.inactive}
-        </span>
-        <StateButton on={active} name={fill(t.card.cr.stateName, { author: cr.author })} disabled={busy} title={toggleTitle}
-          onToggle={() => onToggleActive(cr.reviewId, !active)} />
+        {/* A finished task only offers its unanswered replies: nothing to activate. */}
+        {!finished && (
+          <>
+            <span className="tcc-cr-active" title={toggleTitle}>
+              <Icon name={active ? 'check-circle' : 'circle-minus'} /> {active ? t.card.cr.active : t.card.cr.inactive}
+            </span>
+            <StateButton on={active} name={fill(t.card.cr.stateName, { author: cr.author })} disabled={busy} title={toggleTitle}
+              onToggle={() => onToggleActive(cr.reviewId, !active)} />
+          </>
+        )}
 
         {/* Two steps on purpose: the agent writes the answers, you read them in
             the side panel, and only then do they reach the reviewer. */}
@@ -141,7 +150,7 @@ export default function ChangeRequestCard({ task, cr, onOpen, onToggleActive, on
             className="btn btn-primary btn-sm"
             title={repliesClosed(cr) ? undefined : t.card.cr.readTitle}
             onClick={() => onReview(cr.reviewId)}
-          ><Icon name="check-circle" /> {fill(repliesClosed(cr) ? t.card.cr.view : t.card.cr.review, { n: replyCount(cr) })}</button>
+          ><Icon name="check-circle" /> {fill(repliesClosed(cr) ? t.card.cr.view : t.card.cr.review, { n: late || replyCount(cr) })}</button>
         )}
       </div>
     </div>

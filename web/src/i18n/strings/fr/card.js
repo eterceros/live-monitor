@@ -265,6 +265,8 @@ export default {
     readTitle: 'Lis les réponses, décide pour chacune et publie-les',
     review: 'Revoir les réponses ({n})',
     view: 'Voir les réponses ({n})',
+    unanswered: { one: '{n} encore sans réponse', other: '{n} encore sans réponse' },
+    failed: { one: '{n} publication échouée', other: '{n} publications échouées' },
   },
   crPanel: {
     decide: 'Décider point par point',

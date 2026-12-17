@@ -270,6 +270,8 @@ export default {
     readTitle: 'Lee las respuestas, decide una a una y publícalas',
     review: 'Revisar respuestas ({n})',
     view: 'Ver respuestas ({n})',
+    unanswered: { one: '{n} sin responder', other: '{n} sin responder' },
+    failed: { one: '{n} falló al publicarse', other: '{n} fallaron al publicarse' },
   },
   crPanel: {
     decide: 'Decidir punto por punto',

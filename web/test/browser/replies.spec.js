@@ -219,7 +219,7 @@ test('unticking the re-request survives closing the window', async ({ page }) =>
   await expect.poll(() => sent.at(-1)?.body).toEqual({ force: false, requestReview: false });
 });
 
-test('a resolved request is read, not drafted: final text, no diff, no controls', async ({ page }) => {
+test('a resolved request keeps what was left answerable, the posted one read only', async ({ page }) => {
   const resolved = withReplies(
     draft(1, { body: 'Final text.', previous: 'Old text.', decision: 'publish', status: 'posted' }),
     draft(2, { body: 'Kept back.', previous: 'Older.', decision: 'skip' }),
@@ -231,17 +231,24 @@ test('a resolved request is read, not drafted: final text, no diff, no controls'
   resolved.changeRequests[0].status = 'resolved';
   live.push(resolved);
   await expect(win.locator('.reply-diff')).toHaveCount(0);
+  await expect(win).toContainText(s.lateNote);
   await page.keyboard.press('Escape');
   const card = page.locator('article.tc').first();
   await expect(card.getByRole('button', { name: strings().card.cr.draft })).toHaveCount(0);
-  await card.getByRole('button', { name: strings().card.cr.view.replace('{n}', '2') }).click();
+  await card.getByRole('button', { name: strings().card.cr.review.replace('{n}', '1') }).click();
+  // It opens on what is left; the published one is one step back.
+  await win.getByRole('button', { name: strings().chat.question.previous }).click();
   await expect(win.locator('.reply-answer .gh-text')).toHaveText('Final text.');
   await expect(win.getByRole('button', { name: s.showChanges })).toHaveCount(0);
   await expect(win.getByRole('button', { name: s.edit })).toHaveCount(0);
   await win.getByRole('button', { name: strings().chat.question.next }).click();
   await expect(win.locator('.reply-answer .gh-text')).toHaveText('Kept back.');
-  await expect(win.locator('.reply-state')).toHaveText(s.state.unpublished);
-  await expect(win.getByRole('button', { name: s.skip, exact: true })).toHaveCount(0);
+  await expect(win.locator('.reply-state')).toHaveText(s.state.skip);
+  await expect(win.getByRole('button', { name: s.publishThis })).toBeEnabled();
+  await expect(win.getByRole('button', { name: s.redraftAll })).toHaveCount(0);
+  await win.getByRole('button', { name: strings().chat.question.next }).click();
+  await expect(win.locator('.reply-publish')).toBeDisabled();
+  await expect(win.getByRole('checkbox', { name: s.requestReview.replace('{author}', 'hana') })).not.toBeChecked();
 });
 
 test('a rejected edit says so once, with its reasons once', async ({ page }) => {

@@ -65,6 +65,8 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
   const reviewKey = `hfsmon-replies-noreview:${task.project}#${task.issue}:${reviewId}`;
   const [requestReview, setRequestReview] = useState(() => read(reviewKey, true) !== false);
   const chooseReview = (on) => { setRequestReview(on); if (on) clear(reviewKey); else write(reviewKey, false); };
+  // A late publish asks for no review unless ticked there and then.
+  const [lateReview, setLateReview] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
   const signatures = {};
@@ -77,7 +79,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
 
   const [step, setStep] = useState(() => {
     if (cr && repliesClosed(cr)) return 0;
-    const first = drafts.findIndex((d) => replyState(d) === 'undecided');
+    const first = drafts.findIndex((d) => (cr?.status === 'resolved' ? d.status !== 'posted' : replyState(d) === 'undecided'));
     return first >= 0 ? first : drafts.length;
   });
   const at = Math.min(step, drafts.length);
@@ -110,8 +112,10 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
   const block = publishBlock(cr, drafts, { unsaved: dirty.length });
   const locked = publishing || pending;
   const done = block === 'done';
-  // Once closed, what was not posted stays unposted: no state promises otherwise.
-  const stateLabel = (d) => t.state[done && replyState(d) !== 'posted' ? 'unpublished' : replyState(d)];
+  // Resolved with replies still unposted: they can be answered, the rest is over.
+  const late = cr.status === 'resolved' && !done;
+  const wantsReview = late ? lateReview : requestReview;
+  const stateLabel = (d) => t.state[replyState(d)];
 
   const without = (setter, key) => setter((prev) => { const { [key]: _gone, ...rest } = prev; return rest; });
 
@@ -176,7 +180,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
   const publish = async () => {
     setPublishing(true);
     without(setErrors, 'publish');
-    try { await onPublish(reviewable && requestReview); } catch (e) {
+    try { await onPublish(reviewable && wantsReview); } catch (e) {
       setErrors((all) => ({ ...all, publish: { message: e.message, problems: [] } }));
     } finally { setPublishing(false); }
   };
@@ -330,7 +334,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
               <aside className="reply-explain">
                 <h4>{t.explanation} <span className="reply-private">{t.notPublished}</span></h4>
                 <p lang={cr.explanationLang ?? undefined}>{d.explanation}</p>
-                {stale && (
+                {stale && (open || cr.status !== 'resolved') && (
                   <p className="reply-stale">
                     {t.stale}
                     <button type="button" className="btn btn-sm" disabled={busy[id]} onClick={() => refreshExplanation(d)}>
@@ -358,7 +362,6 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
       ) : done ? (
         <ul className="reply-counts">
           <li>{plural(counts.posted, t.counts.posted)}</li>
-          {counts.total > counts.posted && <li>{plural(counts.total - counts.posted, t.counts.unpublished)}</li>}
         </ul>
       ) : (
         <ul className="reply-counts">
@@ -390,7 +393,8 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
       )}
       {reviewable && !done && (
         <label className="dlg-c-check">
-          <input type="checkbox" checked={requestReview} disabled={locked} onChange={(e) => chooseReview(e.target.checked)} />
+          <input type="checkbox" checked={wantsReview} disabled={locked}
+            onChange={(e) => (late ? setLateReview : chooseReview)(e.target.checked)} />
           {fill(t.requestReview, { author: cr.author })}
         </label>
       )}
@@ -402,7 +406,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
 
   const publishLabel = summaryOnly ? t.publishComment
     : counts.publish > 0 ? plural(counts.publish, t.publishN)
-      : reviewable && requestReview ? t.requestOnly : t.finish;
+      : late ? t.publishLate : reviewable && requestReview ? t.requestOnly : t.finish;
   const publishButton = done
     ? <button type="button" className="btn btn-primary btn-md" onClick={onClose}>{strings.common.close}</button>
     : (
@@ -442,7 +446,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
           </label>
         )}
         <span className="modal-spacer" />
-        {!done && (
+        {!done && !late && (
           <>
             <button type="button" className="btn btn-sm" disabled={drafting || locked} onClick={redraft}><Icon name="refresh" /> {t.redraftAll}</button>
             <button type="button" className="btn btn-danger btn-sm" disabled={drafting || locked} onClick={discard}>{t.discardAll}</button>
@@ -462,6 +466,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
             aria-label={t.summary} title={t.summary} onClick={() => go(drafts.length)}><Icon name="check-circle" /></button>
         </nav>
       )}
+      {late && <p className="dlg-c-note">{t.lateNote}</p>}
       {cr.status === 'needs_attention' && <p className="dlg-c-note">{strings.card.cr.notPushed}</p>}
       {drafting ? <p className="dlg-c-note" role="status"><span className="spinner" aria-hidden="true" /> {strings.card.cr.drafting}</p>
         : empty ? <p className="dlg-c-note">{t.none}</p>
