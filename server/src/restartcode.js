@@ -7,6 +7,7 @@ import { config, DATA_DIR, ROOT } from './config.js';
 import { run } from './exec.js';
 import { checkoutUse, checkoutUseProblems } from './procscan.js';
 import { startTransient } from './systemd.js';
+import { BOARD_TRUNK } from './upgrade.js';
 
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 const SAFE_ARG_RE = /^[A-Za-z0-9_@.:+/=-]+$/;
@@ -50,9 +51,9 @@ export async function checkLatest({ root = ROOT } = {}) {
   const fetched = await git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 90_000 });
   if (!fetched.ok) return no('offline', tail(fetched));
   const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
-  const target = (await git(['rev-parse', '--verify', 'origin/main'])).stdout.trim();
-  if (!head || !target) return no('git', 'could not read HEAD or origin/main');
-  const ahead = (await git(['rev-list', '--count', 'origin/main..HEAD'])).stdout.trim();
+  const target = (await git(['rev-parse', '--verify', BOARD_TRUNK])).stdout.trim();
+  if (!head || !target) return no('git', `could not read HEAD or ${BOARD_TRUNK}`);
+  const ahead = (await git(['rev-list', '--count', `${BOARD_TRUNK}..HEAD`])).stdout.trim();
   if (ahead !== '0') return no('unpushed', ahead);
   if (head !== target) {
     const busy = codeHooks.inUse(root);

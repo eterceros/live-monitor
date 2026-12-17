@@ -3,11 +3,11 @@
 // `m.exec` is a script of answers.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { boardBusy, driveBoard, validBoard } from '../src/siblingboard.js';
 import { hostedReport } from '../src/siblingrunner.js';
+import { tempDir } from './teardown.mjs';
 
 function fakeMachine(answers) {
   const calls = [];
@@ -83,13 +83,11 @@ test('boardBusy lists the board\'s reasons, or null when it does not answer', as
 });
 
 test('hostedReport believes the runner\'s own file only for its own pid', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-hosted-'));
-  try {
-    const hosting = { claude: [{ pid: 5, cwd: '/w' }], daemons: [], exec: [] };
-    writeFileSync(path.join(dir, 'runner-hosting.json'), JSON.stringify({ pid: 77, hosting }));
-    assert.deepEqual(hostedReport({ pid: 77, unit: 'r.service' }, { dataDir: dir }), { items: [{ kind: 'claude', what: '/w' }] });
-    assert.equal(hostedReport({ pid: 78, unit: 'r.service' }, { dataDir: dir, procRoot: dir }), null, 'no such process: unknown');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const dir = tempDir('hfsmon-hosted-');
+  const hosting = { claude: [{ pid: 5, cwd: '/w' }], daemons: [], exec: [] };
+  writeFileSync(path.join(dir, 'runner-hosting.json'), JSON.stringify({ pid: 77, hosting }));
+  assert.deepEqual(hostedReport({ pid: 77, unit: 'r.service' }, { dataDir: dir }), { items: [{ kind: 'claude', what: '/w' }] });
+  assert.equal(hostedReport({ pid: 78, unit: 'r.service' }, { dataDir: dir, procRoot: dir }), null, 'no such process: unknown');
+});
   }
 });
