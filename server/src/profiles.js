@@ -17,6 +17,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { AUTO_INSTALL } from './pkgmanager.js';
 
 /**
  * @typedef {Object} Profile
@@ -32,7 +33,7 @@ export const PROFILES = Object.freeze({
     label: 'Aplicación web Node',
     // Only the install step: test commands are never invented, see
     // `detectTestScript`.
-    overrides: { e2e: { installCommand: 'npm install' }, stack: null, qa: null },
+    overrides: { e2e: { installCommand: AUTO_INSTALL }, stack: null, qa: null },
   },
   python: {
     id: 'python',
@@ -51,8 +52,8 @@ export const PROFILES = Object.freeze({
   },
   // A repository that follows the AIDLC / AI-SDLC documentation-driven
   // framework declares its own verification. `e2e` is an EMPTY object, not
-  // null: null would autodetect manifests and run `npm install` (wrong for a
-  // pnpm monorepo), while an `e2e` without `installCommand` installs nothing
+  // null: null would autodetect manifests and install them, which the framework
+  // may not want, while an `e2e` without `installCommand` installs nothing
   // and, without `testCommand`, skips the test phase (verification: none).
   aidlc: {
     id: 'aidlc',

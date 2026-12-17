@@ -32,10 +32,10 @@ test('docs-research y blank ponen e2e, stack y qa a null; node-web solo instala'
     assert.deepEqual(overridesOf(id), { e2e: null, stack: null, qa: null });
   }
   const web = overridesOf('node-web');
-  assert.deepEqual(web.e2e, { installCommand: 'npm install' });
+  assert.deepEqual(web.e2e, { installCommand: 'auto' });
   assert.equal(web.stack, null);
   web.e2e.installCommand = 'x';
-  assert.equal(PROFILES['node-web'].overrides.e2e.installCommand, 'npm install', 'devuelve una copia');
+  assert.equal(PROFILES['node-web'].overrides.e2e.installCommand, 'auto', 'devuelve una copia');
   assert.throws(() => overridesOf('nope'), /perfil desconocido/);
 });
 

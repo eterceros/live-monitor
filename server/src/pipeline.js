@@ -54,6 +54,9 @@ import { prTemplatesFor } from './pr-template.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
 import { installProblem, INSTALL_GATED_PHASES } from './installgate.js';
+import {
+  AUTO_INSTALL, detectPackageManager, installCommand, installedProof, installRecord, isWorkspaceRoot, keepingLockfiles,
+} from './pkgmanager.js';
 import { artifactVerdict, artifactQuestion, isArtifactTool, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
 import { COLLECT_RULE } from './parallel.js';
 import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from './ghgate.js';
@@ -3570,14 +3573,16 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     throwIfStopped(task);
     let postDeps = await steps.prepareDependencies(task, undefined, 'post_fix');
     // Only for the blank-repo case (`e2e: null`): the manifest is the fix's own.
-    // With an explicit install command the failure is the environment's.
-    if (!postDeps.ok && cfgOf(task).e2e == null) {
+    // With a command a person wrote, the failure is the environment's. With the
+    // board's own install it can be the fix's too (a dependency added without
+    // its lockfile).
+    if (!postDeps.ok && (cfgOf(task).e2e == null || boardInstalls(task))) {
       throwIfStopped(task);
       store.addLog(task, 'deps', 'the install failed after the fix: one repair round');
       await steps.fixPhase(
         task,
         issue,
-        `${await steps.continuationContext(task)}\n\nLa instalación de dependencias falló tras tu fix:\n\n${postDeps.tail ?? ''}\n\nCorrige package.json / el lockfile para que \`npm install\` pase, y commitea el arreglo.`,
+        `${await steps.continuationContext(task)}\n\nLa instalación de dependencias falló tras tu fix:\n\n${postDeps.tail ?? ''}\n\nCorrige package.json / el lockfile con el gestor de paquetes del proyecto para que la instalación pase, y commitea el arreglo.`,
         { continuing: true },
       );
       postDeps = await steps.prepareDependencies(task, undefined, 'repair');
@@ -5242,7 +5247,9 @@ const installedMarkerOf = (machine, task, cfg) =>
  * true-but-false. Not a file of our own either: a move commits whatever is
  * dirty as WIP, so it would end up in the repository. With the probe on disk,
  * a restart and a move both just re-evaluate it — and on the destination
- * machine there are no dependencies, so it installs there.
+ * machine there are no dependencies, so it installs there. Beside it, a hash of
+ * the lockfile is kept in the worktree's git dir, which is never committed: a
+ * changed lockfile installs again (`installRecord` in `pkgmanager.js`).
  *
  * ## Why the probe is a key of its own (`e2e.installedMarker`)
  *
@@ -5251,8 +5258,9 @@ const installedMarkerOf = (machine, task, cfg) =>
  * (`web/`), that probe can never be true, so the install ran again on every
  * attempt and every repair round; and the day a `node_modules` appeared at the
  * root for any other reason, the subdirectory's install would stop running for
- * ever. So the probe is declared, and defaults to what it used to derive —
- * which leaves hfs (`crates/ui/e2e`) exactly as it was.
+ * ever. So the probe is declared. A command a person wrote defaults to what it
+ * used to derive, which leaves hfs (`crates/ui/e2e`) as it was; the board's own
+ * `auto` install probes the detected manager's completion file.
  *
  * The right line for a project that installs into `web/` is
  * `"installedMarker": "web/node_modules/.package-lock.json"`: npm writes that
@@ -5262,13 +5270,14 @@ const installedMarkerOf = (machine, task, cfg) =>
  * ## Three shapes of project
  *
  * - **`e2e.installCommand` declared** -> the explicit path above. Inside the
- *   mutex: the marker probe first, and only when the marker is missing, a guard
- *   that the install `cwd` exists (a wrong `relativeCwd` is a config error, and
- *   running a shell in a missing directory says nothing useful).
+ *   mutex: the marker and the lockfile record first, and only when one of them
+ *   asks for an install, a guard that the install `cwd` exists (a wrong
+ *   `relativeCwd` is a config error, and running a shell in a missing directory
+ *   says nothing useful).
  * - **`e2e` exists without `installCommand`** -> `{ ok: true }`, no probe at
  *   all: the project said there is nothing to install.
  * - **`e2e` null or absent** (a project born without a suite) -> the manifests
- *   are autodetected: npm (root and `web/`, `client/`, `frontend/`), pip into a
+ *   are autodetected: npm, pnpm, yarn or bun (root and `web/`, `client/`, `frontend/`), pip into a
  *   `.venv`, and cargo; see {@link autodetectDependencies}. No manifest means
  *   nothing to install (a blank repository).
  *
@@ -5284,20 +5293,42 @@ export function prepareDependencies(task, machine = machineOf(task), when = null
   });
 }
 
+/**
+ * The declared install command, with the board's own default resolved: a
+ * `node-web` project registered before {@link AUTO_INSTALL} carries the
+ * `npm install` its profile stamped, whatever manager the repository uses.
+ */
+const declaredInstall = (task, cfg) => (cfg.e2e?.installCommand === 'npm install' && projectOf(task.project)?.kind === 'node-web'
+  ? AUTO_INSTALL
+  : cfg.e2e?.installCommand);
+
+const boardInstalls = (task) => declaredInstall(task, cfgOf(task)) === AUTO_INSTALL;
+
 async function installDependencies(task, machine) {
   const cfg = cfgOf(task);
   if (cfg.e2e == null) return autodetectDependencies(task, machine);
+  const declared = declaredInstall(task, cfg);
   // A suite without an install command: there is no dependency step at all.
-  if (!cfg.e2e.installCommand) return { ok: true };
+  if (!declared) return { ok: true };
   const cwd = machine.path.join(task.worktreePath, cfg.e2e.relativeCwd ?? '.');
-  const marker = installedMarkerOf(machine, task, cfg);
   const timeoutMs = (cfg.e2e.timeoutMinutes ?? E2E_TIMEOUT_DEFAULT_MINUTES) * 60 * 1000;
   // Exclusive per worktree, and the probe INSIDE the critical section: the two
   // callers can reach here at once (a repair round and a change request share a
   // worktree), and a probe read outside would have both of them install over
   // the same tree — which is exactly what happened by hand in the fix session.
   return depsMutex.runExclusive(task.worktreePath, async () => {
-    if (await machine.fs.exists(marker)) {
+    const pm = await detectPackageManager(machine, cwd, task.worktreePath);
+    const auto = declared === AUTO_INSTALL;
+    const proof = installedProof(pm);
+    // A workspace member's install writes its proof at the root, not beside it.
+    const member = !pm.lockfile && (pm.rootLockfile || pm.inherited) && await isWorkspaceRoot(machine, task.worktreePath);
+    const marker = auto && !cfg.e2e.installedMarker
+      ? machine.path.join(member ? task.worktreePath : cwd, proof.file)
+      : installedMarkerOf(machine, task, cfg);
+    const record = await installRecord(machine, task.worktreePath, cwd, pm);
+    // A changed lockfile installs again, even over a marker that is there.
+    if (record.matches !== false && (!auto || proof.sure || record.matches) && await machine.fs.exists(marker)) {
+      if (record.matches === null) await record.save();
       store.addLog(task, 'deps', `dependencies already installed (${marker}); not reinstalled`);
       return { ok: true };
     }
@@ -5306,13 +5337,21 @@ async function installDependencies(task, machine) {
       store.addLog(task, 'deps', tail);
       return { ok: false, stage: 'install', tail };
     }
-    store.addLog(task, 'deps', `installing dependencies: ${cfg.e2e.installCommand}`);
-    const install = await machine.shell(cfg.e2e.installCommand, {
-      cwd, timeoutMs, env: { ...(cfg.e2e.env ?? {}) }, onLine: (l) => store.addLog(task, 'deps', l),
-    });
+    if (auto && !(await machine.fs.exists(machine.path.join(cwd, 'package.json')))) {
+      store.addLog(task, 'deps', 'no package.json; nothing to install');
+      return { ok: true };
+    }
+    const command = auto ? installCommand(pm, machine.platform) : declared;
+    store.addLog(task, 'deps', `installing dependencies: ${command}`);
+    const install = await keepingLockfiles(machine, task.worktreePath, cwd, (l) => store.addLog(task, 'deps', l),
+      () => machine.shell(command, {
+        cwd, timeoutMs, env: { ...(cfg.e2e.env ?? {}) }, onLine: (l) => store.addLog(task, 'deps', l),
+      }));
     if (!install.ok) {
       return { ok: false, stage: 'install', tail: [install.stdout, install.stderr].filter(Boolean).join('\n').slice(-4000) };
     }
+    // Hashed again: the command may have rewritten the lockfile it started from.
+    await (await installRecord(machine, task.worktreePath, cwd, pm)).save();
     store.addLog(task, 'deps', 'dependencies ready ✅');
     return { ok: true };
   });
@@ -5330,10 +5369,11 @@ const AUTODETECT_TIMEOUT_MS = 20 * 60 * 1000;
 /**
  * {@link prepareDependencies} for a project with no `config.e2e`: detect the
  * manifests instead of reading a command. Each ecosystem has its own marker, so
- * a finished install is never repeated and a half-finished one is:
+ * a finished install is not repeated unless its lockfile changes, and a half-finished one is:
  *
- * - `package.json` at the root, and in `web/` / `client/` / `frontend/` -> `npm install`
- *   (marker `node_modules/.package-lock.json`, npm writes it at the END).
+ * - `package.json` at the root, and in `web/` / `client/` / `frontend/` -> an
+ *   install with the manager each folder uses (`pkgmanager.js`). A subfolder of
+ *   a pnpm, yarn or bun workspace is covered by the root install.
  * - `requirements.txt` or `pyproject.toml` -> a `.venv` in the worktree (created
  *   when missing), then that venv's `python -m pip install -r requirements.txt`
  *   (`-e .` for a pyproject alone). Marker `.venv/.board-installed`, written by
@@ -5353,11 +5393,18 @@ async function autodetectDependencies(task, machine) {
 
     for (const dir of ['.', ...SUBFOLDERS]) {
       if (!(await has(join(dir, 'package.json')))) continue;
+      const cwd = join(dir);
+      const root = dir === '.' ? cwd : join('.');
+      const pm = await detectPackageManager(machine, cwd, root);
+      if (pm.inherited && pm.name !== 'npm' && await isWorkspaceRoot(machine, root)) continue;
+      const proof = installedProof(pm);
       steps.push({
-        label: dir === '.' ? 'npm' : `npm (${dir}/)`,
-        cwd: join(dir),
-        marker: join(dir, 'node_modules/.package-lock.json'),
-        commands: ['npm install'],
+        label: dir === '.' ? pm.name : `${pm.name} (${dir}/)`,
+        cwd,
+        marker: machine.path.join(cwd, proof.file),
+        sure: proof.sure,
+        js: pm,
+        commands: [installCommand(pm, machine.platform)],
       });
     }
 
@@ -5388,21 +5435,28 @@ async function autodetectDependencies(task, machine) {
     }
 
     for (const step of steps) {
-      if (await has(step.marker)) {
+      const record = step.js ? await installRecord(machine, task.worktreePath, step.cwd, step.js) : null;
+      const current = record?.matches !== false && (step.sure !== false || record?.matches);
+      if (current && await has(step.marker)) {
+        if (record?.matches === null) await record.save();
         store.addLog(task, 'deps', `dependencies (${step.label}) already installed (${step.marker}); not reinstalled`);
         continue;
       }
       for (const command of step.commands) {
         store.addLog(task, 'deps', `installing dependencies (${step.label}): ${command}`);
-        const install = await machine.shell(command, {
+        const run = () => machine.shell(command, {
           cwd: step.cwd, timeoutMs: AUTODETECT_TIMEOUT_MS, env: {}, onLine: (l) => store.addLog(task, 'deps', l),
         });
+        const install = step.js
+          ? await keepingLockfiles(machine, task.worktreePath, step.cwd, (l) => store.addLog(task, 'deps', l), run)
+          : await run();
         if (!install.ok) {
           const tail = [install.stdout, install.stderr].filter(Boolean).join('\n').slice(-4000);
           store.addLog(task, 'deps', `❌ ${command} failed (${step.label}); last lines:\n${lastLines(tail, 20)}`);
           return { ok: false, stage: 'install', tail };
         }
       }
+      if (step.js) await (await installRecord(machine, task.worktreePath, step.cwd, step.js)).save();
       if (step.writeMarker) {
         try {
           await machine.fs.mkdir?.(machine.path.dirname(step.marker));

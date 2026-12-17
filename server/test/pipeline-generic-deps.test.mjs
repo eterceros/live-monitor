@@ -69,8 +69,8 @@ test('package.json en web/ (un nivel) se instala allí, y también el de la raí
   const m = fakeMachine(task, ['package.json', 'web/package.json']);
   assert.deepEqual(await prepareDependencies(task, m), { ok: true });
   assert.deepEqual(m.calls.shell.map((c) => [c.command, c.cwd]), [
-    ['npm install', `/wt/${task.issue}`],
-    ['npm install', `/wt/${task.issue}/web`],
+    ['npm install --no-package-lock', `/wt/${task.issue}`],
+    ['npm install --no-package-lock', `/wt/${task.issue}/web`],
   ]);
 });
 
@@ -157,9 +157,9 @@ test('un fallo devuelve etapa install y el log trae las últimas 20 líneas, no 
 test('el primer fallo detiene el resto de ecosistemas', async () => {
   const task = taskOf();
   const m = fakeMachine(task, ['package.json', 'Cargo.toml'], {
-    shell: async (c) => (c === 'npm install' ? { ok: false, code: 1, stdout: '', stderr: 'E404' } : { ok: true, code: 0, stdout: '', stderr: '' }),
+    shell: async (c) => (c.startsWith('npm install') ? { ok: false, code: 1, stdout: '', stderr: 'E404' } : { ok: true, code: 0, stdout: '', stderr: '' }),
   });
   const r = await prepareDependencies(task, m);
   assert.equal(r.ok, false);
-  assert.deepEqual(m.calls.shell.map((c) => c.command), ['npm install']);
+  assert.deepEqual(m.calls.shell.map((c) => c.command), ['npm install --no-package-lock']);
 });

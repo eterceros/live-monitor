@@ -87,7 +87,8 @@ function taskOf(project = OTHER) {
  */
 // Por defecto la marca y el manifiesto NO están en disco, y todo lo demás (el
 // cwd de instalación) sí: un test que quiera otra cosa pasa su propio `exists`.
-const defaultExists = (p) => !/node_modules|package.json$/.test(p);
+const LOCKFILE_PROBE = /\/(pnpm-lock\.yaml|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?|\.yarnrc\.yml)$/;
+const defaultExists = (p) => !/node_modules|package.json$/.test(p) && !LOCKFILE_PROBE.test(p);
 function fakeMachine({ exists = defaultExists, shell } = {}) {
   const calls = { exists: [], shell: [] };
   return {
@@ -95,7 +96,8 @@ function fakeMachine({ exists = defaultExists, shell } = {}) {
     name: 'fake',
     path: path.posix,
     fs: {
-      exists: async (p) => { calls.exists.push(p); return exists(p, calls); },
+      // The lockfile probes of the manager detection are not what these count.
+      exists: async (p) => { if (!LOCKFILE_PROBE.test(p)) calls.exists.push(p); return exists(p, calls); },
     },
     shell: async (command, opts) => {
       calls.shell.push({ command, cwd: opts?.cwd, env: opts?.env, timeoutMs: opts?.timeoutMs });
@@ -322,7 +324,7 @@ test('e2e null con package.json ejecuta `npm install` en la raíz del worktree',
     const machine = fakeMachine({ exists: (p) => p === `/wt/${task.issue}/package.json` });
     assert.deepEqual(await prepareDependencies(task, machine), { ok: true });
     assert.equal(machine.calls.shell.length, 1);
-    assert.equal(machine.calls.shell[0].command, 'npm install');
+    assert.equal(machine.calls.shell[0].command, 'npm install --no-package-lock');
     assert.equal(machine.calls.shell[0].cwd, `/wt/${task.issue}`);
     assert.equal(machine.calls.shell[0].timeoutMs, 20 * 60 * 1000);
     assert.deepEqual(machine.calls.shell[0].env, {});
@@ -342,7 +344,7 @@ test('e2e null sin package.json: nada que instalar y el shell no se llama', asyn
 test('e2e null con la marca presente no reinstala', async () => {
   const task = taskOf();
   await withOther({ e2e: null, stack: null }, async () => {
-    const machine = fakeMachine({ exists: () => true });
+    const machine = fakeMachine({ exists: (p) => !/pnpm-lock/.test(p) });
     assert.deepEqual(await prepareDependencies(task, machine), { ok: true });
     assert.deepEqual(machine.calls.shell, []);
     assert.ok(machine.calls.exists.includes(`/wt/${task.issue}/node_modules/.package-lock.json`));
