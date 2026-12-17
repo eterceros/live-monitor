@@ -69,8 +69,8 @@ export function cellOf(row, column, draft = {}) {
   const failed = row.installOutcome === 'failed';
   if (row.nodeModules === true) {
     if (!failed) return grey(true, 'already');
-    // pnpm finishes in place; npm would have to delete what is there first.
-    if (row.installer !== 'pnpm') return grey(false, 'manual');
+    // The others finish in place; npm would have to delete what is there first.
+    if (!['pnpm', 'yarn', 'bun'].includes(row.installer)) return grey(false, 'manual');
   } else if (row.noLockfile === true || row.installOutcome === 'nothing') {
     return grey(false, 'nothing');
   }

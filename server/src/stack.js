@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 
 const DEFAULT_PORT_RANGE = { from: 18080, to: 18200 };
 /** Lockfiles whose content decides whether `installCommand` must run again. */
-const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements.txt'];
+const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'requirements.txt'];
 /** The install marker: a name inside the worktree's git dir (never in the tree). */
 const INSTALL_MARKER = 'board-stack-installed';
 /** How long a service's `stopCommand` may run when it declares no `stopTimeoutSeconds`. */
