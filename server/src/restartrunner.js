@@ -123,7 +123,9 @@ export function cutOf(info, reasons = []) {
     ...h.exec.map((e) => ({ kind: 'command', what: base(e.cwd) })),
   ];
   const signature = [...h.claude.map((c) => `c${c.pid}`), ...h.daemons.map((d) => `d${d.pid}`)].sort().join(',');
-  return { idle: h.idle, cut, signature };
+  // The board's own tasks on that machine count too: between two runner calls a
+  // pipeline looks like nothing hosted, and restarting then cuts it.
+  return { idle: h.idle && named.length === 0, cut, signature };
 }
 
 const shell = (m, env = RUNNER_ENV) => (script, { cwd, timeoutMs = 120_000 } = {}) => m.exec('sh', ['-c', script], { cwd, env, timeoutMs });

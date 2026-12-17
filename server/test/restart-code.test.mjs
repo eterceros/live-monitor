@@ -114,6 +114,12 @@ test('a busy runner is left alone and lists the cut; forcing needs what was seen
   assert.equal(restarts(w), 1);
 });
 
+test('a runner that hosts nothing is not idle while the board has a task on it', () => {
+  const info = { hosting: { claude: [], daemons: [], exec: [] } };
+  assert.equal(cutOf(info, []).idle, true);
+  assert.equal(cutOf(info, [{ issue: 7, text: 'a pipeline between calls' }]).idle, false);
+});
+
 test('a runner that does not say what it hosts is never idle', () => {
   assert.deepEqual(cutOf({}), { idle: false, cut: null, signature: 'unknown' });
 });
