@@ -1,4 +1,5 @@
 import './bootsnapshot.js';   // first: the start-up snapshot comes before any write
+import { fetchRetry } from './gitfetch.js';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import express from 'express';
@@ -509,7 +510,7 @@ async function checkGit() {
   // A Linux board commits nothing, so it needs the whole tracked tree clean,
   // not only the files `upgrade.ps1` would commit.
   const follow = selfUpdate().mode === 'follow';
-  const fetched = await git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 60_000 });
+  const fetched = await fetchRetry(() => git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 60_000 }));
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
   const status = await git(follow
     ? ['status', '--porcelain', '--untracked-files=no']
@@ -591,7 +592,9 @@ async function checkMachines(originMain) {
 async function runCheck() {
   const [sdk, git] = await Promise.all([checkSdk(), checkGit()]);
   // New code on origin/main that moves no SDK here: the board's own code.
-  git.codeBehind = Boolean(git.behind > 0 && sdk.current && git.originSdk === sdk.current);
+  // An update cut half way (`upgrade-local.mjs`'s marker) is offered again.
+  const unfinished = selfUpdate().mode === 'follow' && existsSync(path.join(upgradeHooks.root, '.hfs-monitor.update-incomplete'));
+  git.codeBehind = Boolean((git.behind > 0 || unfinished) && sdk.current && git.originSdk === sdk.current);
   const found = await checkMachines(git.originMain);
   return { sdk, machines: found, git, checkedAt: iso() };
 }
@@ -924,7 +927,14 @@ async function createJob({
     // The SDK stays: the board's code if origin/main moved, else only the
     // runners behind on code or CLI.
     codeOnly = Boolean(state.git?.codeBehind);
-    if (!codeOnly && (onlyLaptop === true || !runnersNeedingUpdate(state).length)) throw httpError(400, 'nothing to update');
+    if (!codeOnly && (onlyLaptop === true || !runnersNeedingUpdate(state).length)) {
+      // Without the fetch nothing is known to be up to date.
+      if (state.git?.fetchError) {
+        const text = `git fetch origin main failed: ${state.git.fetchError}`;
+        throw httpError(409, text, { blockers: [{ code: 'fetch_failed', text }] });
+      }
+      throw httpError(400, 'nothing to update');
+    }
     runnerOnly = !codeOnly;
     // The fresh check above already described the installed version: three
     // registry requests not worth making twice. Unless it described a newer
@@ -1668,13 +1678,21 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
       // beat is then the one seen before any of this.
       const pidBefore = ctx.restartScheduled ? ctx.info.pid : (await runnerInfo(m).catch(() => ctx.info))?.pid;
       if (!ctx.restartScheduled) {
-        const r = await sh(systemdRun(`hfsmon-upgrade-${j.id}-restart`, `--on-active=2s systemctl --user restart ${ctx.unit}`), { timeoutMs: 30_000 });
+        const r = await sh(systemdRun(`hfsmon-upgrade-${j.id}-restart`, `--timer-property=AccuracySec=1s --on-active=2s systemctl --user restart ${ctx.unit}`), { timeoutMs: 30_000 });
         if (!r.ok) throw new Error(`could not schedule the restart: ${lastLines(r.stderr) || `code ${r.code}`}`);
       }
       const { restartTimeoutMs } = upgradeHooks.timing;
       const seen = {};
       const back = await waitForRunner(m, restartedOn(expected, pidBefore), restartTimeoutMs, seen);
       if (!back) {
+        // The local board's restart looks once more before it fires and keeps
+        // a busy runner: that board lists it and retries, so not a failure.
+        const same = ctx.restartScheduled ? await runnerInfo(m).catch(() => null) : null;
+        if (same && same.pid === pidBefore) {
+          rec.commitAfter = same.commit ?? null;
+          stepEnd(j, step, 'warn', `${m.name}: busy, left on its previous code; the dev-worker1 board restarts it once it is free`);
+          return;
+        }
         const detail = describeLastSeen(seen, { sha: expected, pidBefore, unit: ctx.unit });
         logLine(j, `${m.name}: ${detail}`);
         throw new Error(`the runner did not come back with ${short(expected)} in ${Math.round(restartTimeoutMs / 1000)} s; ${detail}`);
@@ -1764,7 +1782,11 @@ async function updateThroughBoard(j, m, sh, ctx, step, sibling) {
 async function runHeadless(j, m, sh, ctx, unit, { pollMs, jobMs }) {
   const data = m.path.join(ctx.dir, 'server', 'data');
   const args = [m.path.join(ctx.dir, 'server', 'upgrade-local.mjs'), '--headless', '--job', j.id, '--unit', unit, '--root', ctx.dir, '--data', data, '--kind', 'code'];
-  const started = await sh(systemdRun(`hfsmon-upgrade-${j.id}-headless`, `"$(command -v node)" ${args.map(shq).join(' ')}`), { timeoutMs: 30_000 });
+  // Killed half way, it puts the checkout back; the board stays stopped.
+  const repair = SYSTEMD_SAFE_RE.test(ctx.dir)
+    ? `--property=ExecStopPost="$(command -v node) ${ctx.dir}/server/upgrade-local.mjs --ensure-started --no-start --unit ${unit} --root ${ctx.dir}" --property=TimeoutStopSec=1800 `
+    : '';
+  const started = await sh(systemdRun(`hfsmon-upgrade-${j.id}-headless`, `${repair}"$(command -v node)" ${args.map(shq).join(' ')}`), { timeoutMs: 30_000 });
   if (!started.ok) return { outcome: 'refused', detail: lastLines(started.stderr) || `systemd-run exited ${started.code}` };
   const file = m.path.join(data, 'upgrade-headless.json');
   const deadline = Date.now() + jobMs;
@@ -1829,7 +1851,7 @@ async function rollbackRunner(j, m, sh, ctx, { lockChanged, restarted }) {
       }
       if (restarted) {
         const pidBefore = (await runnerInfo(m).catch(() => ctx.info))?.pid;
-        const r = await reach(systemdRun(`hfsmon-upgrade-${j.id}-rollback`, `--on-active=2s systemctl --user restart ${ctx.unit}`), { timeoutMs: 30_000 });
+        const r = await reach(systemdRun(`hfsmon-upgrade-${j.id}-rollback`, `--timer-property=AccuracySec=1s --on-active=2s systemctl --user restart ${ctx.unit}`), { timeoutMs: 30_000 });
         if (!r.ok) {
           problems.push(`no se pudo programar el reinicio; ${byHand}`);
         } else {
@@ -1938,7 +1960,8 @@ export async function spawnLocalUpgrade({ root, jobId, unit, port, dataDir }) {
   // the board's unit again (a no-op when it is already up): never left stopped.
   const stopPost = stopPostArgv(root, unit);
   if (!stopPost.every((a) => SYSTEMD_SAFE_RE.test(a))) throw new Error(`a path systemd cannot take as is: ${stopPost.join(' ')}`);
-  const props = [`--property=ExecStopPost=${shq(stopPost.join(' '))}`];
+  // TimeoutStopSec: after a killed script that line may have to reinstall.
+  const props = [`--property=ExecStopPost=${shq(stopPost.join(' '))}`, '--property=TimeoutStopSec=1800'];
   const argv = [process.execPath, script, '--job', jobId, '--unit', unit, '--port', String(port), '--root', root, '--data', dataDir];
   await startTransient(transient, [...env, ...props, ...argv.map(shq)].join(' '));
   const deadline = Date.now() + 20_000;

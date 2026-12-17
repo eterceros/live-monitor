@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR, ROOT } from './config.js';
 import { run } from './exec.js';
+import { fetchRetry } from './gitfetch.js';
 import { checkoutUse, checkoutUseProblems } from './procscan.js';
 import { startTransient } from './systemd.js';
 import { BOARD_TRUNK } from './upgrade.js';
@@ -48,7 +49,7 @@ export async function checkLatest({ root = ROOT } = {}) {
   if (!status.ok) return no('git', tail(status));
   const dirty = status.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.slice(3).trim());
   if (dirty.length) return no('dirty', dirty.join(', '));
-  const fetched = await git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 90_000 });
+  const fetched = await fetchRetry(() => git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 90_000 }));
   if (!fetched.ok) return no('offline', tail(fetched));
   const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   const target = (await git(['rev-parse', '--verify', BOARD_TRUNK])).stdout.trim();
@@ -81,6 +82,6 @@ export async function spawnCodeRestart({
   const bad = [...stopPost, ...argv, process.env.TMPDIR ?? ''].filter((a) => a && !SAFE_ARG_RE.test(a));
   if (bad.length) throw new Error(`a path systemd cannot take as is: ${bad.join(', ')}`);
   const env = process.env.TMPDIR ? [`--setenv=TMPDIR=${process.env.TMPDIR}`] : [];
-  await start(`hfsmon-restart-code-${jobId}`, [...env, `--property=ExecStopPost='${stopPost.join(' ')}'`, ...argv].join(' '));
+  await start(`hfsmon-restart-code-${jobId}`, [...env, `--property=ExecStopPost='${stopPost.join(' ')}'`, '--property=TimeoutStopSec=1800', ...argv].join(' '));
   return jobId;
 }

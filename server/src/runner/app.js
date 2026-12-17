@@ -146,9 +146,9 @@ export function createRunner({
     res.end();
   };
   app.post('/exec', streamed(({ file, args = [], cwd, env, timeoutMs }, onLine, signal) =>
-    machine.exec(file, args, { cwd, env, timeoutMs, onLine, signal })));
+    machine.exec(file, args, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal })));
   app.post('/shell', streamed(({ command, cwd, env, timeoutMs }, onLine, signal) =>
-    machine.shell(command, { cwd, env, timeoutMs, onLine, signal })));
+    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal })));
 
   // --- fs -------------------------------------------------------------------
   const fsOp = (fn) => async (req, res) => {

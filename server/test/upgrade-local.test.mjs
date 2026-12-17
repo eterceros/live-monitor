@@ -504,7 +504,11 @@ test('runner: idle and HEAD moved, its restart is scheduled after the board is b
     assert.equal(stepStates(job).at(-1), 'runner_restart_sibling:ok');
     assert.equal(job.runnerRestart.status, 'scheduled');
     assert.equal(scheduled().length, 1);
-    assert.match(scheduled()[0], new RegExp(`--on-active=3s .*restart-if-idle\\.mjs --unit ${RUNNER_UNIT} --data ${s.data}$`));
+    assert.match(scheduled()[0], new RegExp(`--timer-property=AccuracySec=1s --on-active=3s .*restart-if-idle\\.mjs --unit ${RUNNER_UNIT} --data ${s.data}$`));
+    // Scheduled is not restarted: the record stays for the board to check.
+    const pending = JSON.parse(readFileSync(path.join(s.data, 'restart-runner.json'), 'utf8'));
+    assert.equal(pending.target, git(['rev-parse', 'HEAD'], s.board));
+    assert.ok(pending.holdUntil > Date.now());
     assert.ok(calls().indexOf(`systemctl start ${UNIT}`) < calls().indexOf(scheduled()[0]));
   });
 });
@@ -574,4 +578,78 @@ test('headless: a refusal is written to its job file, so whoever polls it stops'
   assert.equal(job.state, 'failed');
   assert.match(job.error, /lock/);
   rmSync(path.join(s.board, '.hfs-monitor.upgrading'));
+});
+
+const marker = (s) => path.join(s.board, '.hfs-monitor.update-incomplete');
+const ensure = (s, extra = []) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [SCRIPT, '--ensure-started', '--unit', UNIT, '--root', s.board, ...extra], { env: s.env, stdio: 'ignore' });
+  child.on('close', resolve);
+});
+
+/** The checkout as a script killed in the middle of `step` leaves it. */
+function cutAt(s, step, extra = {}) {
+  git(['fetch', '-q', 'origin'], s.board);
+  git(['merge', '-q', '--ff-only', 'origin/main'], s.board);
+  rmSync(path.join(s.board, 'server', 'node_modules'), { recursive: true, force: true });
+  writeFileSync(path.join(s.board, 'web', 'dist', 'index.html'), 'stale');
+  writeFileSync(marker(s), JSON.stringify({
+    jobId: s.id, dataDir: s.data, port, headless: false, restart: false, step,
+    headBefore: s.before, origin: git(['rev-parse', 'HEAD'], s.board), dirs: ['server'], ...extra,
+  }));
+  execFileSync(path.join(BIN, 'systemctl'), ['--user', 'stop', UNIT], { env: s.env });
+  rmSync(path.join(FAKE, 'calls.log'), { force: true });
+}
+
+test('killed during npm ci: ExecStopPost goes back, reinstalls and rebuilds before the board starts', linuxOnly, async () => {
+  const s = await scenario();
+  cutAt(s, 'laptop_install');
+  assert.equal(await ensure(s), 1);
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), s.before);
+  assert.equal(readFileSync(path.join(s.board, 'web', 'dist', 'index.html'), 'utf8'), 'built');
+  const log = calls();
+  assert.ok(log.indexOf('npm run build @web') < log.indexOf(`systemctl start ${UNIT}`), log.join('\n'));
+  assert.ok(log.includes('npm ci @server'));
+  const job = jobOf(s);
+  assert.equal(job.state, 'failed');
+  assert.equal(job.failedStep, 'laptop_install');
+  assert.match(job.error, /killed/);
+  assert.equal(existsSync(marker(s)), false);
+  assert.equal(existsSync(path.join(s.board, '.hfs-monitor.upgrading')), false);
+});
+
+test('killed and the reinstall fails too: the mark stays, and the next update reinstalls and rebuilds', linuxOnly, async () => {
+  const s = await scenario();
+  cutAt(s, 'laptop_install');
+  writeFileSync(path.join(FAKE, 'npm-ci-fail'), '');
+  assert.equal(await ensure(s), 1);
+  assert.ok(existsSync(marker(s)));
+  assert.match(jobOf(s).error, /rollback: /);
+  rmSync(path.join(FAKE, 'npm-ci-fail'));
+  writeFileSync(path.join(s.data, 'upgrade.json'), JSON.stringify({
+    id: s.id, state: 'laptop', mode: 'follow', kind: 'code', target: {}, steps: [], scriptPid: null,
+  }));
+  rmSync(path.join(FAKE, 'calls.log'), { force: true });
+  const r = await runScript(s);
+  assert.equal(r.code, 0, r.out);
+  assert.ok(calls().includes('npm ci @server') && calls().includes('npm run build @web'), calls().join('\n'));
+  assert.equal(existsSync(marker(s)), false);
+});
+
+test('a HEAD moved by hand after a cut update is not reset', linuxOnly, async () => {
+  const s = await scenario();
+  cutAt(s, 'laptop_build', { origin: s.before, headBefore: s.before });
+  const head = git(['rev-parse', 'HEAD'], s.board);
+  assert.equal(await ensure(s), 1);
+  assert.equal(git(['rev-parse', 'HEAD'], s.board), head);
+});
+
+test('restart mode that fails keeps restart-runner.json, so the board can say so', linuxOnly, async () => {
+  const s = await scenario();
+  writeFileSync(path.join(s.data, 'restart-runner.json'), JSON.stringify({ target: 'a'.repeat(40) }));
+  writeFileSync(path.join(FAKE, 'build-fail'), '');
+  const child = spawn(process.execPath, [SCRIPT, '--restart', '--job', s.id, '--unit', UNIT, '--port', String(port), '--root', s.board, '--data', s.data,
+    '--guard-wait-ms', '0', '--start-wait-ms', '8000'], { env: s.env, stdio: 'ignore' });
+  assert.equal(await new Promise((r) => child.on('close', r)), 1);
+  assert.ok(existsSync(path.join(s.data, 'restart-runner.json')));
+  assert.ok(JSON.parse(readFileSync(path.join(s.data, 'upgrade-restart.json'), 'utf8')).error);
 });

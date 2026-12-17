@@ -126,3 +126,17 @@ test('a runner checkout with a local board is never pulled from here', async () 
   assert.equal(w.restart.list()[0].status, 'error');
   assert.match(w.restart.list()[0].error, /dev-worker1 board/);
 });
+
+test('a restart the updater scheduled is given time before the board acts', async () => {
+  const w = world(info(HEAD));
+  writePending({ target: TARGET, holdUntil: 1000 });
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].status, 'restarting');
+  assert.deepEqual(w.shell, []);
+  // It did not happen (the runner was found busy): the record is still there.
+  w.now = 2000;
+  w.info = info(HEAD, session);
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].status, 'busy');
+  await w.restart.dismiss();
+});

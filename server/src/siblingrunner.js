@@ -106,7 +106,7 @@ export async function restartSibling({ root, boardUnit, units, run, force = fals
   const cut = Array.isArray(report?.items) ? report.items : null;
   if (!force && (!cut || cut.length)) return { status: 'busy', unit: runner.unit, cut };
   const r = await run('systemd-run', [
-    '--user', '--collect', '--quiet', `--unit=hfsmon-restart-runner-${stamp}`, `--on-active=${RESTART_DELAY}`,
+    '--user', '--collect', '--quiet', `--unit=hfsmon-restart-runner-${stamp}`, '--timer-property=AccuracySec=1s', `--on-active=${RESTART_DELAY}`,
     // Unless forced, the transient unit looks again just before restarting.
     ...(force
       ? ['systemctl', '--user', 'restart', runner.unit]

@@ -47,6 +47,7 @@ import {
 import { createConnection } from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { fetchRetry } from './src/gitfetch.js';
 import { checkoutUse, checkoutUseProblems } from './src/procscan.js';
 import { cutSummary, DEFAULT_RUNNER_UNITS, hostedReport, restartSibling } from './src/siblingrunner.js';
 
@@ -66,6 +67,8 @@ const { values: opts } = parseArgs({
     data: { type: 'string' },
     // The safety net systemd runs when this script's unit stops (ExecStopPost).
     'ensure-started': { type: 'boolean', default: false },
+    // With it, for a board that was stopped on purpose: repair only.
+    'no-start': { type: 'boolean', default: false },
     headless: { type: 'boolean', default: false },
     restart: { type: 'boolean', default: false },
     // Headless only, where no board wrote a job: its kind and, for 'sdk', the target.
@@ -90,13 +93,33 @@ function fatal(message) {
 }
 
 /**
- * `--ensure-started --unit U --root R`: what the transient unit runs as its
- * ExecStopPost, however the script ended — killed by the OOM killer, say —
- * so the board is never left stopped. A no-op on a board already active
- * (`systemctl start`), and nothing at all while another live process holds
- * the checkout's lock: that one is mid-update and starts the board itself.
+ * What an update that touched the checkout leaves until it ends well or is
+ * fully rolled back. A script killed half way (the OOM killer, a reboot) leaves
+ * it behind: half-installed modules or an old `web/dist` under new code.
  */
-if (opts['ensure-started']) {
+const markerFile = (root) => path.join(root, '.hfs-monitor.update-incomplete');
+function readMarker(root) {
+  try {
+    const v = JSON.parse(readFileSync(markerFile(root), 'utf8'));
+    return SHA_RE.test(String(v?.headBefore)) && Array.isArray(v.dirs)
+      ? { ...v, dirs: v.dirs.filter((d) => d === 'server' || d === 'web') }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `--ensure-started --unit U --root R`: what the transient unit runs as its
+ * ExecStopPost, however the script ended, so the board is never left stopped.
+ * A no-op on a board already active (`systemctl start`), and nothing at all
+ * while another live process holds the checkout's lock: that one is mid-update
+ * and starts the board itself. With an unfinished update marked, the checkout
+ * is put back (`repair`) before the board starts.
+ */
+const ENSURE = opts['ensure-started'];
+let repairing = null;
+if (ENSURE) {
   if (!UNIT_RE.test(String(opts.unit))) fatal(`invalid --unit: ${opts.unit}`);
   if (!opts.root || !path.isAbsolute(opts.root)) fatal(`invalid --root: ${opts.root}`);
   let holder = NaN;
@@ -109,8 +132,18 @@ if (opts['ensure-started']) {
     process.stderr.write(`upgrade-local: pid ${holder} holds the lock; leaving ${opts.unit} to it\n`);
     process.exit(0);
   }
-  const r = spawnSync('systemctl', ['--user', 'start', opts.unit], { stdio: 'inherit', timeout: 120_000 });
-  process.exit(r.status ?? 1);
+  repairing = readMarker(opts.root);
+  if (!repairing) {
+    if (opts['no-start']) process.exit(0);
+    const r = spawnSync('systemctl', ['--user', 'start', opts.unit], { stdio: 'inherit', timeout: 120_000 });
+    process.exit(r.status ?? 1);
+  }
+  // The rest of the run speaks of the job that was cut.
+  Object.assign(opts, {
+    job: repairing.jobId, data: repairing.dataDir, port: String(repairing.port ?? ''),
+    headless: Boolean(repairing.headless || opts['no-start']), restart: Boolean(repairing.restart),
+  });
+  if (!repairing.port) delete opts.port;
 }
 
 if (opts['runner-unit'] !== undefined && !UNIT_RE.test(opts['runner-unit'])) fatal(`invalid --runner-unit: ${opts['runner-unit']}`);
@@ -156,7 +189,7 @@ if (opts['restart-runner']) {
 
 const HEADLESS = opts.headless;
 const RESTART = opts.restart;
-if (HEADLESS && RESTART) fatal('--headless and --restart exclude each other');
+if (HEADLESS && RESTART && !ENSURE) fatal('--headless and --restart exclude each other');
 const JOB_ID = opts.job;
 const UNIT = opts.unit;
 const PORT = Number(opts.port);
@@ -188,6 +221,8 @@ const serverDir = path.join(ROOT, 'server');
 const webDir = path.join(ROOT, 'web');
 const nativeDir = path.join(serverDir, 'node_modules', '@anthropic-ai', `claude-agent-sdk-linux-${process.arch}`);
 const sdkBin = path.join(nativeDir, 'claude');
+/** An earlier update cut half way: this one reinstalls and rebuilds what it left. */
+const stale = ENSURE ? null : readMarker(ROOT);
 
 // git must never wait for a password nobody will type.
 process.env.GIT_TERMINAL_PROMPT = '0';
@@ -298,6 +333,18 @@ function setStep(name, stepState, detail = '') {
     try { saveJob(); } catch (e) { log(`upgrade.json write failed: ${e.message}`); }
   }
 }
+
+/** Written before each change to the checkout; see `markerFile`. */
+function writeMarker(step) {
+  const tmp = `${markerFile(ROOT)}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({
+    jobId: JOB_ID, dataDir: DATA_DIR, port: HEADLESS ? null : PORT, headless: HEADLESS, restart: RESTART, step,
+    headBefore: state.headBefore, origin: state.origin ?? null,
+    dirs: [...new Set([...(stale?.dirs ?? []), ...state.installed])],
+  }));
+  renameSync(tmp, markerFile(ROOT));
+}
+const clearMarker = () => rmSync(markerFile(ROOT), { force: true });
 
 /** The first failure names the job's failedStep; later ones only add to error. */
 function failStep(name, message) {
@@ -484,7 +531,7 @@ async function stepGuard() {
     const files = status.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.slice(3).trim());
     fail('laptop_guard', `tracked files are modified: ${files.join(', ')}`);
   }
-  const fetched = await git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 120_000 });
+  const fetched = await fetchRetry(() => git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 120_000 }));
   if (fetched.code !== 0) fail('laptop_guard', `git fetch origin main exited ${fetched.code}: ${lastLine(fetched)}`);
   const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   const origin = (await git(['rev-parse', '--verify', 'origin/main'])).stdout.trim();
@@ -516,6 +563,7 @@ async function stepPull() {
   }
   // From here a failure rolls back.
   state.touched = true;
+  writeMarker('laptop_pull');
   const r = await git(['merge', '--ff-only', state.origin], { quiet: false });
   if (r.code !== 0) fail('laptop_pull', `git merge --ff-only exited ${r.code}: ${lastLine(r)}`);
   setStep('laptop_pull', 'ok', `${short(state.headBefore)} → ${short(state.origin)}`);
@@ -550,6 +598,7 @@ async function stepInstall() {
   if (await changed(['server/package-lock.json']) || !existsSync(path.join(serverDir, 'node_modules'))
     || installedSdk() !== state.wantSdk) dirs.push('server');
   if (await changed(['web/package-lock.json'])) dirs.push('web');
+  for (const d of stale?.dirs ?? []) if (!dirs.includes(d)) dirs.push(d);
   if (!dirs.length) {
     setStep('laptop_install', 'skipped', 'no lockfile changed');
     return;
@@ -559,6 +608,7 @@ async function stepInstall() {
     const busy = checkoutBusy();
     if (busy) fail('laptop_install', `before npm ci in ${dir}/: ${busy}`);
     state.installed.push(dir);
+    writeMarker('laptop_install');
     const r = await npmCi(path.join(ROOT, dir));
     if (r.code === -2) fail('laptop_install', `npm ci in ${dir}/ timed out after ${Math.round(NPM_TIMEOUT_MS / 1000)} s`);
     if (r.code !== 0) fail('laptop_install', `npm ci in ${dir}/ exited ${r.code}: ${lastLine(r)}`);
@@ -590,7 +640,7 @@ async function stepVerify() {
 
 async function stepBuild() {
   setStep('laptop_build', 'running', 'web/');
-  const needed = await changed(['web/']) || !existsSync(path.join(webDir, 'dist', 'index.html'));
+  const needed = Boolean(stale) || await changed(['web/']) || !existsSync(path.join(webDir, 'dist', 'index.html'));
   if (!needed) {
     setStep('laptop_build', 'skipped', 'web/ did not change');
     return;
@@ -604,14 +654,17 @@ async function stepBuild() {
     if (ci.code !== 0) fail('laptop_build', `npm ci in web/ exited ${ci.code}: ${lastLine(ci)}`);
   }
   state.built = true;
+  writeMarker('laptop_build');
   const r = await sh('npm', ['run', 'build'], { cwd: webDir, timeoutMs: NPM_TIMEOUT_MS });
   if (r.code !== 0) fail('laptop_build', `npm run build exited ${r.code}: ${lastLine(r)}`);
   setStep('laptop_build', 'ok', 'web/dist rebuilt');
 }
 
 async function rollback() {
-  // The code goes back: there is no newer one for a runner to move to.
-  rmSync(path.join(DATA_DIR, 'restart-runner.json'), { force: true });
+  // The code goes back: there is no newer one for a runner to move to. A
+  // restart keeps its record: the board that comes up reads it to say that the
+  // new code did not arrive.
+  if (!RESTART) rmSync(path.join(DATA_DIR, 'restart-runner.json'), { force: true });
   if (!state.touched || state.rolledBack) return;
   state.rolledBack = true;
   setStep('laptop_rollback', 'running', `back to ${short(state.headBefore)}`);
@@ -644,6 +697,8 @@ async function rollback() {
     state.error = `${state.error ?? ''}; rollback: ${problems.join('; ')}`.replace(/^; /, '');
     setStep('laptop_rollback', 'failed', problems.join('; '));
   } else {
+    // An old `web/dist` left by an earlier cut update is not undone by this one.
+    if (!stale || state.built) clearMarker();
     setStep('laptop_rollback', 'ok', `${short(state.headBefore)}, SDK ${installedSdk() ?? '?'}`);
   }
 }
@@ -709,9 +764,15 @@ async function stepRunner() {
     rmSync(pendingRunnerFile, { force: true });
     return;
   }
-  // Busy, it stays with the board (`restart-runner.json`, written before the
-  // board came back): listed there, with «Force now».
-  if (r.status !== 'busy') rmSync(pendingRunnerFile, { force: true });
+  // The record (`restart-runner.json`, written before the board came back)
+  // stays until the board sees the runner on the new code: a restart that is
+  // only scheduled can still find it busy and not happen. Meanwhile the board
+  // gives the scheduled one some time before it acts.
+  if (r.status === 'scheduled') {
+    try {
+      writeFileSync(pendingRunnerFile, JSON.stringify({ target: state.origin ?? state.headBefore, holdUntil: Date.now() + 30_000 }));
+    } catch (e) { log(`could not record the scheduled runner restart: ${e.message}`); }
+  }
   state.runnerRestart = { status: r.status === 'busy' ? 'pending' : r.status, unit: r.unit, cut: r.cut, at: nowIso() };
   if (r.status === 'scheduled') setStep('runner_restart_sibling', 'ok', `${r.unit} restarts in a few seconds`);
   else if (r.status === 'busy') setStep('runner_restart_sibling', 'warn', `${r.unit} left running the previous code; a restart would cut ${cutSummary(r.cut)}`);
@@ -737,6 +798,35 @@ async function headlessJob() {
   writeJob(state.job);
   state.writable = true;
   return true;
+}
+
+/**
+ * The script of an update died with the checkout half changed: back to the
+ * commit it started from, reinstalled and rebuilt, and only then the board.
+ * The job says so; the update is offered again.
+ */
+async function repair() {
+  let j = null;
+  try { j = readJob(); } catch { /* unreadable: the log says what happened */ }
+  const own = j?.id === JOB_ID;
+  state.job = own ? j : { id: JOB_ID, kind: 'code', target: {}, steps: [] };
+  state.writable = own;
+  // A HEAD that is neither end of the cut update was moved by hand since: it
+  // stays, and only the install and the build are redone on it.
+  const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
+  state.headBefore = [repairing.headBefore, repairing.origin].includes(head) ? repairing.headBefore : head;
+  state.origin = repairing.origin;
+  state.installed = [...repairing.dirs];
+  state.built = true;
+  state.touched = true;
+  if (!HEADLESS) await systemctl(['stop', UNIT]);
+  failStep(repairing.step ?? 'laptop_install', 'the updater was killed in the middle of the update');
+  await rollback();
+  if (!HEADLESS && !opts['no-start'] && !(await startBoard())) failStep('laptop_start', `the board did not answer on port ${PORT}`);
+  state.final = 'failed';
+  state.endedAt = nowIso();
+  state.current = null;
+  if (own) saveJob();
 }
 
 // ---- main -------------------------------------------------------------------
@@ -773,6 +863,10 @@ try {
     }
   }
   lockWritten = true;
+  if (repairing) {
+    await repair();
+    throw new StepFailed('repaired');
+  }
   if (RESTART) {
     // The board closed its sessions and asked for this; the job is made here.
     state.job = { id: JOB_ID, state: 'laptop', mode: 'follow', kind: 'code', target: {}, startedAt: nowIso(), steps: [] };
@@ -829,6 +923,7 @@ if (state.job && stopTried) {
   if (state.failedStep && !RESTART) rmSync(pendingRunnerFile, { force: true });
   state.writable = true;
   state.final = state.failedStep ? 'failed' : 'done';
+  if (state.final === 'done') clearMarker();
   state.endedAt = nowIso();
   state.current = null;
   log(`upgrade ${state.final}`);

@@ -148,7 +148,7 @@ export function createRunnerRestart(hooks = runnerHooks) {
   const status = (machine, s, extra = {}) => ({ machine, status: s, cut: null, signature: null, ...extra });
 
   /** One runner: what it is now, after doing what can be done. */
-  async function one({ m, shared }, target, { force = false, signature = null } = {}) {
+  async function one({ m, shared }, target, { force = false, signature = null, holdUntil = 0 } = {}) {
     const asked = restarting.get(m.name);
     const deadline = asked?.deadline;
     let info;
@@ -159,6 +159,8 @@ export function createRunnerRestart(hooks = runnerHooks) {
       return status(m.name, 'offline', { error: e.message });
     }
     if (await isCurrent(info, target)) { restarting.delete(m.name); return status(m.name, 'done'); }
+    // The updater has a restart of its own scheduled: give it time.
+    if (!force && !deadline && hooks.now() < holdUntil) return status(m.name, 'restarting');
     let what = cutOf(info, hooks.reasons(m.name));
     if (deadline) {
       if (hooks.now() < deadline) return status(m.name, 'restarting');
@@ -200,7 +202,7 @@ export function createRunnerRestart(hooks = runnerHooks) {
         command = `"$(command -v node)" ${q(m.path.join(dir, 'server', 'restart-if-idle.mjs'))} --unit ${unit} --data ${q(m.path.join(dir, 'server', 'data'))}`;
       }
       const r = await sh(`${SYSTEMD_ENV}; systemd-run --user --collect --quiet --unit=hfsmon-restart-runner-${hooks.now().toString(36)} `
-        + `--on-active=2s ${command}`, { timeoutMs: 30_000 });
+        + `--timer-property=AccuracySec=1s --on-active=2s ${command}`, { timeoutMs: 30_000 });
       if (!r.ok) fail(`could not schedule the restart: ${tail(r)}`);
       restarting.set(m.name, { deadline: hooks.now() + hooks.restartMs, pid: info.pid });
       return status(m.name, 'restarting');
@@ -218,7 +220,7 @@ export function createRunnerRestart(hooks = runnerHooks) {
       // A failed one is left as it is until it is dismissed or forced.
       const last = statuses.get(r.m.name);
       if (last?.status === 'error' && !last.retry) continue;
-      statuses.set(r.m.name, await one(r, pending.target));
+      statuses.set(r.m.name, await one(r, pending.target, { holdUntil: Number(pending.holdUntil) || 0 }));
     }
     // All on the new code, or no runner to speak of: nothing left to wait for.
     if ([...statuses.values()].every((s) => s.status === 'done')) forget();

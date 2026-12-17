@@ -1198,6 +1198,17 @@ test('solo los runners: SDK al día con un runner atrasado, termina en done sin 
 
     r = await call('POST', '/api/upgrade', { target: CURRENT });
     assert.deepEqual(r, { status: 400, body: { error: 'nothing to update' } });
+
+    // With origin out of reach nothing is known to be up to date.
+    const url = git(['remote', 'get-url', 'origin'], repos.board).trim();
+    git(['remote', 'set-url', 'origin', `${url}-gone`], repos.board);
+    try {
+      r = await call('POST', '/api/upgrade', { target: CURRENT });
+      assert.equal(r.status, 409, JSON.stringify(r.body));
+      assert.match(r.body.error, /git fetch origin main failed/);
+    } finally {
+      git(['remote', 'set-url', 'origin', url], repos.board);
+    }
   } finally {
     registryState.latest = LATEST;
     fakeClaude(CLI_LATEST);
@@ -2031,6 +2042,29 @@ test('a local board on the runner\'s checkout does the update itself', { skip: S
     assert.equal(job.runners.box.commitAfter, after);
     assert.notEqual(before, after);
     assert.doesNotMatch(readFileSync(upgrade.logFile(job.id), 'utf8'), /git pull --ff-only|--unit=\S+-restart/, 'neither pulled nor restarted by msi');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('the local board\'s restart found the runner busy: a warning, not a failed job', { skip: SHELL_SKIP }, async () => {
+  const { job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => {
+    if (req.method === 'POST') {
+      // Scheduled, but its last look keeps the runner: no restart ever happens.
+      git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+      return [202, { job: { id: 'u-local', state: 'done', runnerRestart: { status: 'scheduled' } } }];
+    }
+    return [200, { idle: { reasons: [] } }];
+  });
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    const step = job.steps.find((x) => x.name === 'runner_restart');
+    assert.equal(step.state, 'warn');
+    assert.match(step.detail, /restarts it once it is free/);
   } finally {
     await fake.close();
   }

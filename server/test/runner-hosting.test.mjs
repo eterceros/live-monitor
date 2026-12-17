@@ -2,7 +2,8 @@ import './isolate.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { WebSocket } from 'ws';
 
 import { createRunner } from '../src/runner/app.js';
@@ -91,4 +92,21 @@ test('a claude that cannot be spawned leaves nothing behind', async (t) => {
   ws.send(JSON.stringify({ start: { args: [], cwd: root } }));
   t.after(() => ws.terminate());
   await until(async () => readHosting(await (await fetch(`http://127.0.0.1:${port}/info`, { headers })).json()).idle, 'idle');
+});
+
+test('a command with no cwd runs in the home folder, not inside the runner\'s checkout', async (t) => {
+  const root = tempDir('hfsmon-runner-cwd-');
+  const runner = createRunner({
+    token: TOKEN, repoPath: path.join(root, 'repo'), worktreeRoot: path.join(root, 'wt'),
+    attachmentsDir: path.join(root, 'att'), monitorDir: root,
+  });
+  const { port } = await runner.listen(0, '127.0.0.1');
+  t.after(() => runner.close());
+  const res = await fetch(`http://127.0.0.1:${port}/exec`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ file: process.execPath, args: ['-e', 'process.stdout.write(process.cwd())'] }),
+  });
+  const result = (await res.text()).trim().split('\n').map((l) => JSON.parse(l)).find((l) => l.result).result;
+  assert.equal(realpathSync(result.stdout), realpathSync(homedir()));
 });

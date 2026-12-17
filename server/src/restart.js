@@ -72,7 +72,7 @@ export const restartHooks = {
     if (unit) {
       // `--on-active`: the restart fires after this request has answered.
       const name = `hfsmon-restart-${Date.now().toString(36)}`;
-      await startTransient(name, `--on-active=2s systemctl --user restart ${unit}`);
+      await startTransient(name, `--timer-property=AccuracySec=1s --on-active=2s systemctl --user restart ${unit}`);
       return;
     }
     const child = spawn(

@@ -1,0 +1,14 @@
+// Two fetches of one checkout at the same instant (two clicks, a board and its
+// updater) race for the ref, and the loser says «cannot lock ref». That is not
+// an unreachable origin: it is tried once more. Builtins only, for
+// `upgrade-local.mjs`.
+const RACE_RE = /cannot lock ref|unable to update local ref|Unable to create '[^']*\.lock'/i;
+
+export async function fetchRetry(fetch, waitMs = 1000) {
+  let r = await fetch();
+  if ((r.ok === false || (r.ok === undefined && r.code !== 0)) && RACE_RE.test(String(r.stderr))) {
+    await new Promise((resolve) => { setTimeout(resolve, waitMs); });
+    r = await fetch();
+  }
+  return r;
+}
