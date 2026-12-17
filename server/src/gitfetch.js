@@ -12,3 +12,10 @@ export async function fetchRetry(fetch, waitMs = 1000) {
   }
   return r;
 }
+
+/** git's own «fatal:»/«error:» lines, which a plain tail can cut off behind its advice. */
+export function gitError(r) {
+  const lines = String(r.stderr || r.stdout || '').trim().split(/\r?\n/).filter((l) => l.trim());
+  const named = lines.filter((l) => /(^|\s)(fatal|error):/i.test(l));
+  return (named.length ? named.slice(0, 2) : lines.slice(-2)).join(' | ').slice(0, 200);
+}

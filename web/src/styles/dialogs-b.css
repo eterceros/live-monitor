@@ -85,7 +85,12 @@
 .upgrade-log {
   margin: 8px 0 0; max-height: 220px; overflow: auto; padding: 8px 10px;
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl);
-  font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.45; color: var(--text); white-space: pre;
+  font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* A phone has no room for three columns: the detail goes under its step. */
+@media (max-width: 520px) {
+  .upgrade-step { grid-template-columns: 18px minmax(0, 1fr); }
+  .upgrade-step-detail { grid-column: 2; }
 }
 .upgrade-result { margin: 0; padding-left: 18px; font-size: var(--fs-md); }
 .upgrade-result li { padding: 1px 0; overflow-wrap: anywhere; }

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { config, DATA_DIR, ROOT } from './config.js';
 import { run } from './exec.js';
-import { fetchRetry } from './gitfetch.js';
+import { fetchRetry, gitError } from './gitfetch.js';
 import { checkoutUse, checkoutUseProblems } from './procscan.js';
 import { startTransient } from './systemd.js';
 import { BOARD_TRUNK } from './upgrade.js';
@@ -43,14 +43,14 @@ export async function checkLatest({ root = ROOT } = {}) {
   const holder = lockHolder(root);
   if (holder) return no('locked', `pid ${holder}`);
   const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  if (!branch.ok) return no('git', tail(branch));
+  if (!branch.ok) return no('git', gitError(branch));
   if (branch.stdout.trim() !== 'main') return no('wrong_branch', branch.stdout.trim());
   const status = await git(['status', '--porcelain', '--untracked-files=no']);
-  if (!status.ok) return no('git', tail(status));
+  if (!status.ok) return no('git', gitError(status));
   const dirty = status.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.slice(3).trim());
   if (dirty.length) return no('dirty', dirty.join(', '));
   const fetched = await fetchRetry(() => git(['fetch', '--quiet', 'origin', 'main'], { timeoutMs: 90_000 }));
-  if (!fetched.ok) return no('offline', tail(fetched));
+  if (!fetched.ok) return no('offline', gitError(fetched));
   const head = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   const target = (await git(['rev-parse', '--verify', BOARD_TRUNK])).stdout.trim();
   if (!head || !target) return no('git', `could not read HEAD or ${BOARD_TRUNK}`);
@@ -62,8 +62,6 @@ export async function checkLatest({ root = ROOT } = {}) {
   }
   return { ok: true, head, target };
 }
-
-const tail = (r) => String(r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-2).join(' | ').slice(0, 200);
 
 export const restartJobFile = (dataDir = DATA_DIR) => path.join(dataDir, 'upgrade-restart.json');
 

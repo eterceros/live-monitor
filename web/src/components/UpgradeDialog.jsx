@@ -4,7 +4,7 @@ import Icon from './Icon.jsx';
 import { api } from '../api.js';
 import { useDialog } from '../useDialog.jsx';
 import { upgradeStepLabel } from '../status.js';
-import { installsNewSdk, localBlockers, selfUpdateMode } from '../upgradeOffer.js';
+import { blockerText, cleanLogLine, installsNewSdk, localBlockers, selfUpdateMode } from '../upgradeOffer.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, strings } from '../i18n/index.js';
 
@@ -83,16 +83,18 @@ export function upgradeChip(upgrade) {
   const { job, sdk } = upgrade;
   const runners = runnersOf(upgrade);
   const jobSdk = job?.target?.sdk ?? '?';
+  // A job that installs no SDK (code or runners only) never names one.
+  const noSdk = Boolean(job?.codeOnly || job?.runnerOnly);
   if (job && ['running', 'laptop', 'finishing'].includes(job.state)) {
-    return { tone: 'busy', spin: true, label: t.runningLabel, title: fill(t.runningTitle, { sdk: jobSdk, step: upgradeStepLabel(job.step, job.mode) }) };
+    return { tone: 'busy', spin: true, label: t.runningLabel, title: fill(noSdk ? t.codeRunningTitle : t.runningTitle, { sdk: jobSdk, step: upgradeStepLabel(job.step, job.mode) }) };
   }
   if (job?.state === 'waiting') {
     const n = upgrade.idle?.reasons?.length ?? 0;
-    return { tone: 'warn', icon: 'hourglass', label: fill(t.waitingLabel, { n }), title: fill(t.waitingTitle, { sdk: jobSdk }) };
+    return { tone: 'warn', icon: 'hourglass', label: fill(t.waitingLabel, { n }), title: fill(noSdk ? t.codeWaitingTitle : t.waitingTitle, { sdk: jobSdk }) };
   }
   if (job && FINISHED.has(job.state) && !job.acknowledged) {
     return job.state === 'done'
-      ? { tone: 'ok', icon: 'check-circle', label: t.doneLabel, title: fill(t.doneTitle, { sdk: jobSdk }) }
+      ? { tone: 'ok', icon: 'check-circle', label: t.doneLabel, title: fill(noSdk ? t.codeDoneTitle : t.doneTitle, { sdk: jobSdk }) }
       : {
         tone: 'error', icon: 'alert-triangle', label: t.failedLabel,
         title: fill(job.error ? t.failedTitleError : t.failedTitle, { step: upgradeStepLabel(job.failedStep, job.mode), error: job.error }),
@@ -101,7 +103,8 @@ export function upgradeChip(upgrade) {
   // Before the server's first check the cached state knows nothing about
   // versions or runners: only a job (always current) is worth a chip.
   if (!upgrade.checkedAt) return null;
-  if (sdk?.behind && sdk.latest) {
+  // With new code and no SDK this board could install, it is the code that is offered.
+  if (sdk?.behind && sdk.latest && (installsNewSdk(upgrade) || !upgrade.git?.codeBehind)) {
     return {
       tone: 'warn', icon: 'arrow-up', label: `SDK ${sdk.latest}`,
       title: fill(sdk.cli ? t.sdkTitleCli : t.sdkTitle, { current: sdk.current, latest: sdk.latest, cli: sdk.cli }),
@@ -139,7 +142,6 @@ export function upgradeChip(upgrade) {
   return null;
 }
 
-const blockerText = (b) => (typeof b === 'string' ? b : b?.text ?? b?.error ?? JSON.stringify(b));
 /** A precheck refusal that «Solo la portátil» lifts: a runner that cannot take part. */
 const onlyLaptopBlocker = (b) => b?.code === 'runner_offline' || b?.code === 'runner_diverged';
 
@@ -168,7 +170,7 @@ function StepList({ job }) {
         <li key={`${s.name}-${i}`} className={`upgrade-step upgrade-step-${s.state}`} data-step={s.name}>
           <span className="upgrade-step-icon"><StepIcon state={s.state} /></span>
           <span className="upgrade-step-label">{s.state === 'skipped' ? fill(t.stepSkipped, { label: upgradeStepLabel(s.name, job.mode) }) : upgradeStepLabel(s.name, job.mode)}</span>
-          {s.detail && <span className="upgrade-step-detail">{s.detail}</span>}
+          {s.detail && <span className="upgrade-step-detail">{cleanLogLine(s.detail)}</span>}
         </li>
       ))}
     </ul>
@@ -180,7 +182,7 @@ function LogTail({ lines }) {
   const count = lines?.length ?? 0;
   useEffect(() => { if (pre.current) pre.current.scrollTop = pre.current.scrollHeight; }, [count, lines?.[count - 1]]);
   if (!count) return null;
-  return <pre className="upgrade-log" ref={pre}>{lines.join('\n')}</pre>;
+  return <pre className="upgrade-log" ref={pre}>{lines.map(cleanLogLine).join('\n')}</pre>;
 }
 
 function IssueList({ items, className }) {
@@ -327,10 +329,10 @@ function ResultSummary({ job }) {
   const prev = job.previous ?? {};
   const target = job.target ?? {};
   const laptop = job.laptop ?? {};
-  const lines = [
-    { key: 'sdk', text: `SDK ${prev.sdk ?? '?'} → ${target.sdk ?? '?'}` },
-    { key: 'cli', text: `CLI ${prev.cli ?? '?'} → ${target.cli ?? '?'}` },
-  ];
+  const lines = [];
+  if (!job.codeOnly && !job.runnerOnly) lines.push({ key: 'sdk', text: `SDK ${prev.sdk ?? '?'} → ${target.sdk ?? '?'}` });
+  if (!job.codeOnly) lines.push({ key: 'cli', text: `CLI ${prev.cli ?? '?'} → ${target.cli ?? '?'}` });
+  else if (job.state === 'done' && !laptop.rolledBack) lines.push({ key: 'code', text: t.codeUpdated });
   for (const [name, r] of Object.entries(job.runners ?? {})) {
     lines.push({ key: `runner-${name}`, text: fill(t.code, { name, before: short(r.commitBefore), after: short(r.commitAfter), cliBefore: r.cliBefore ?? '?', cliAfter: r.cliAfter ?? '?' }) });
   }
@@ -373,6 +375,8 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   useEffect(() => {
     api.upgradeState({ fresh: true }).then((s) => { if (alive.current && s) onState(s); }).catch(() => {});
   }, []);
+  // A newer check says whether what was refused still stands.
+  useEffect(() => { setRefused(null); }, [upgrade?.checkedAt]);
 
   const job = upgrade?.job ?? null;
   const active = job && UNFINISHED.has(job.state) ? job : null;
@@ -423,6 +427,11 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   const cannotSelfUpdate = updatesBoard && self?.mode === 'none'
     ? (self.reason === 'no_unit' ? t.disabled.noUnit : fill(t.disabled.unsupportedPlatform, { platform: self.platform ?? '?' }))
     : null;
+  // Before the first POST, what git already shows; after a 409, the server's word.
+  const blockers = refused ?? localBlockers(upgrade, installsSdk);
+  // What stands in the way of this job: git's state only matters to one that
+  // updates the board, and «Solo la portátil» lifts a runner's refusal.
+  const standing = (refused || updatesBoard ? blockers : []).filter((b) => !(onlyLaptopBlocker(b) && skipRunners));
   const disabledReason = !upgrade ? t.loading
     : !upgrade.checkedAt ? t.checking
       : nothingToDo ? t.disabled.upToDate
@@ -433,10 +442,9 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
           : installsSdk && !sdk.installable ? t.disabled.notPublished
             : !target ? t.disabled.noVersion
               : gatedByRunner ? fill(t.disabled.runner, { trouble: runnerTrouble || t.runnerCannot, label: t.onlyLaptop })
-                : null;
+                : standing.length ? t.disabled.blocked
+                  : null;
   const canRequest = !disabledReason && !posting;
-  // Before the first POST, what git already shows; after a 409, the server's word.
-  const blockers = refused ?? localBlockers(upgrade, installsSdk);
 
   const setJob = (next) => { if (next && alive.current) onState((u) => (u ? { ...u, job: next } : u)); };
 
@@ -527,7 +535,9 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
     const waiting = active.state === 'waiting';
     return (
       <Dialog
-        title={fill(waiting ? t.jobWaitingTitle : t.jobRunningTitle, { sdk: active.target?.sdk ?? '?' })}
+        title={active.codeOnly || active.runnerOnly
+          ? (waiting ? t.codeJobWaitingTitle : t.codeJobRunningTitle)
+          : fill(waiting ? t.jobWaitingTitle : t.jobRunningTitle, { sdk: active.target?.sdk ?? '?' })}
         icon={waiting ? 'hourglass' : 'refresh'}
         wide className="upgrade-dialog upgrade-dialog-job"
         onDismiss={confirming ? null : onClose}
@@ -564,7 +574,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   const hasReasons = reasons.length > 0;
   return (
     <Dialog
-      title={t.planTitle} icon="arrow-up"
+      title={codeOnly ? t.codePlanTitle : !installsSdk && !nothingToDo ? t.runnersPlanTitle : t.planTitle} icon="arrow-up"
       wide className="upgrade-dialog upgrade-dialog-plan"
       onDismiss={confirming ? null : onClose}
       footer={(
@@ -603,7 +613,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
               <ul className="upgrade-blockers">
                 {failure && <li>{fill(t.requestFailed, { error: failure })}</li>}
                 {blockers.map((b, i) => (
-                  <li key={`${b?.code ?? 'b'}-${i}`} data-code={b?.code ?? ''} className={onlyLaptopBlocker(b) && skipRunners ? 'lifted' : ''}>{blockerText(b)}</li>
+                  <li key={`${b?.code ?? 'b'}-${i}`} data-code={b?.code ?? ''} className={onlyLaptopBlocker(b) && skipRunners ? 'lifted' : ''}>{blockerText(b, upgrade)}</li>
                 ))}
               </ul>
             </section>

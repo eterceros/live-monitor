@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  autoOfferBlocked, installsNewSdk, manualCheckOutcome, localBlockers, selfUpdateMode,
+  autoOfferBlocked, installsNewSdk, manualCheckOutcome, localBlockers, selfUpdateMode, blockerText, cleanLogLine,
 } from '../../web/src/upgradeOffer.js';
 
 const T0 = '2026-10-08T10:00:00.000Z';
@@ -110,7 +110,7 @@ test('localBlockers: a Linux board also shows local commits and an origin/main w
 test('finishing es un trabajo en marcha, y código nuevo con el mismo SDK se ofrece', () => {
   const sdk = { current: '0.3.1', latest: '0.3.1', behind: false, installable: true, manual: false };
   const next = { checkedAt: '2026-01-02T00:00:00Z', sdk, git: { codeBehind: true } };
-  assert.equal(manualCheckOutcome(null, next).kind, 'offer');
+  assert.equal(manualCheckOutcome(null, next).kind, 'code');
   assert.equal(manualCheckOutcome(null, { ...next, git: { codeBehind: false } }).kind, 'uptodate');
   assert.equal(manualCheckOutcome(null, { ...next, job: { state: 'finishing' } }).kind, 'job');
   assert.deepEqual(localBlockers({ ...next, git: { codeBehind: true, unpushed: 2 } }, false).map((b) => b.code), ['unpushed']);
@@ -124,4 +124,23 @@ test('a Linux board installs a newer SDK only once origin/main pins it; before t
   assert.equal(installsNewSdk(follow({ codeBehind: false, originSdk: '0.3.300' })), true);
   assert.equal(installsNewSdk(follow({ codeBehind: false, originSdk: '0.3.294' })), true, 'no new code: the bump blocker speaks');
   assert.equal(installsNewSdk(state({ git: { codeBehind: true } })), true, 'a Windows board installs it itself');
+});
+
+test('new code alone is reported as code, never as an SDK offer', () => {
+  const same = { ...sdkBehind, current: '0.3.300', behind: false };
+  assert.equal(manualCheckOutcome(null, state({ sdk: same, git: { codeBehind: true } })).kind, 'code');
+  const unpinned = state({ selfUpdate: { mode: 'follow' }, git: { codeBehind: true, originSdk: '0.3.294' } });
+  assert.equal(manualCheckOutcome(null, unpinned).kind, 'code');
+  assert.equal(manualCheckOutcome(null, state({ git: { codeBehind: true } })).kind, 'offer', 'a real SDK is still offered');
+});
+
+test('a precheck refusal is told by its code, and an unknown one keeps the server text', () => {
+  assert.equal(blockerText({ code: 'unpushed_commits', count: 1, text: '1 local commit(s)' }, {}).includes('commit(s)'), false);
+  assert.match(blockerText({ code: 'missing_tool', tool: 'npm', text: 'x' }, {}), /npm/);
+  assert.match(blockerText({ code: 'fetch_failed', text: 'git fetch origin main failed: fatal: no route' }, {}), /fatal: no route$/);
+  assert.equal(blockerText({ code: 'something_else', text: 'as the server says' }, {}), 'as the server says');
+});
+
+test('a log line loses its colour codes and earlier redraws', () => {
+  assert.equal(cleanLogLine('10%\r\u001b[32mdone\u001b[0m\r'), 'done');
 });

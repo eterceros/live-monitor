@@ -44,7 +44,8 @@ const machinesOf = (machines) => Object.entries(machines ?? {})
  * errors here.
  *
  * Returns `{ kind: 'error', message }`, `{ kind: 'job' }` (an upgrade is already
- * running), `{ kind: 'offer', sdk }`, `{ kind: 'manual', current, latest }`
+ * running), `{ kind: 'offer', sdk }` (a newer SDK), `{ kind: 'code' }` (new code
+ * only), `{ kind: 'manual', current, latest }`
  * (newer, but not installable from the board) or `{ kind: 'uptodate', versions }`.
  */
 export function manualCheckOutcome(prev, next) {
@@ -55,10 +56,11 @@ export function manualCheckOutcome(prev, next) {
   const sdk = next.sdk;
   if (!sdk?.latest) return { kind: 'error', message: strings().app.upgradeCheck.noLatest };
   if (next.job && RUNNING.has(next.job.state)) return { kind: 'job' };
-  if (sdk.behind && sdk.installable && !sdk.manual) return { kind: 'offer', sdk };
+  // New code with no SDK this board could install is never offered as an SDK update.
+  const codeOnly = Boolean(next.git?.codeBehind) && !installsNewSdk(next);
+  if (!codeOnly && sdk.behind && sdk.installable && !sdk.manual) return { kind: 'offer', sdk };
+  if (next.git?.codeBehind && (codeOnly || !sdk.behind)) return { kind: 'code' };
   if (sdk.behind) return { kind: 'manual', current: sdk.current, latest: sdk.latest };
-  // Same SDK, but origin/main has code this board does not.
-  if (next.git?.codeBehind) return { kind: 'offer', sdk };
   return {
     kind: 'uptodate',
     versions: { sdk: sdk.current ?? null, latest: sdk.latest, cli: sdk.cli ?? null, machines: machinesOf(next.machines) },
@@ -106,3 +108,43 @@ export function localBlockers(upgrade, installsSdk = true) {
   }
   return list;
 }
+
+/**
+ * A precheck refusal in the language in use, told by its code; the server's own
+ * text for a code this catalog does not know.
+ */
+export function blockerText(b, upgrade) {
+  if (typeof b === 'string') return b;
+  const fallback = b?.text ?? b?.error ?? JSON.stringify(b);
+  const t = strings().ops.upgrade.blockers;
+  const git = upgrade?.git ?? {};
+  // What the server's sentence says after its first colon: paths, processes, git's own words.
+  const detail = String(b?.text ?? '').replace(/^[^:]*:\s*/, '');
+  if (b?.code === 'unpushed_commits') return plural(b.count ?? git.unpushed ?? 1, t.unpushed);
+  const known = {
+    wrong_branch: [t.branch, { branch: git.branch ?? '?' }],
+    dirty_files: [t.dirty, { files: (b?.files ?? git.dirty ?? []).join(', ') }],
+    fetch_failed: [t.fetchFailed, { error: detail }],
+    bump_on_msi: [t.bumpFirst, { pinned: b?.pinned ?? '?', target: upgrade?.sdk?.latest ?? '?' }],
+    missing_tool: [t.missingTool, { tool: b?.tool }],
+    no_unit: [t.noUnit, {}],
+    unsupported_platform: [t.unsupportedPlatform, { platform: b?.platform ?? '?' }],
+    script_missing: [t.scriptMissing, {}],
+    unsafe_path: [t.unsafePath, { detail }],
+    no_systemd: [t.noSystemd, {}],
+    checkout_in_use: [t.checkoutInUse, { detail }],
+    runner_offline: [t.runnerOffline, { name: b?.machine ?? '?' }],
+    runner_diverged: [t.runnerDiverged, { name: b?.machine ?? '?' }],
+    manual: [t.manual, {}],
+    not_installable: [t.notInstallable, {}],
+  }[b?.code];
+  return known ? fill(known[0], known[1]) : fallback;
+}
+
+/** A log line as a terminal would leave it: no colour codes, only the last redraw of a `\r`. */
+export const cleanLogLine = (line) => String(line ?? '')
+  // eslint-disable-next-line no-control-regex
+  .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g, '')
+  .replace(/\r+$/, '')
+  .split('\r')
+  .pop();

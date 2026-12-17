@@ -361,7 +361,8 @@ export default function App() {
       setCheckingUpdates(false);
     }
     if (outcome.kind === 'offer') offerUpgrade(outcome.sdk);
-    else if (outcome.kind === 'job') setUpgradeDialog(true);
+    // New code is not an SDK offer: the dialog says what it does, with nothing to skip or snooze.
+    else if (outcome.kind === 'job' || outcome.kind === 'code') setUpgradeDialog(true);
     else if (outcome.kind === 'manual') {
       notice({ title: t.app.check.manualTitle, icon: 'arrow-up', text: fill(t.app.check.manualText, { current: outcome.current, latest: outcome.latest }) });
     } else if (outcome.kind === 'uptodate') {
