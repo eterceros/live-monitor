@@ -448,7 +448,7 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       assert.deepEqual(job.steps.map((s) => [s.name, s.state]), [
         ['runner_check', 'ok'], ['laptop_launch', 'ok'],
         ['laptop_stop', 'ok'], ['laptop_guard', 'ok'], ['laptop_pull', 'skipped'], ['laptop_install', 'ok'], ['laptop_verify', 'ok'],
-        ['laptop_bootstrap', 'ok'], ['laptop_commit', 'ok'], ['laptop_push', 'ok'], ['laptop_start', 'ok'],
+        ['laptop_bootstrap', 'ok'], ['laptop_commit', 'ok'], ['laptop_start', 'ok'], ['laptop_push', 'ok'],
       ]);
 
       const head = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
@@ -677,6 +677,58 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       assert.equal(originHead(ctx), remoteBefore);
       assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
       assert.ok(await answers(ctx.port));
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('con core.autocrlf=true, una compilación web rota vuelve de verdad al commit anterior y no dice rolledBack en falso', async () => {
+    const ctx = await makeSandbox('autocrlf');
+    try {
+      // Git for Windows' default: the fast-forward writes CRLF, and the rollback's reset --keep
+      // must not take those files for local edits (msi, 2026-12-17).
+      git(ctx.repo, ctx.env, 'config', 'core.autocrlf', 'true');
+      pushToOrigin(ctx, 'other-code', (dir) => fs.appendFileSync(path.join(dir, 'server', 'src', 'index.js'), '\n// pulled code\n'));
+      const before = headOf(ctx);
+      const file = path.join(ctx.tools, 'scenario.json');
+      writeJson(file, { ...JSON.parse(fs.readFileSync(file, 'utf8')), buildExit: 1 });
+      const { res } = await runUpgrade(ctx, { job: { codeOnly: true, target: { sdk: '0.3.272', cli: '2.1.272' } } });
+      const job = readJob(ctx);
+      assert.equal(res.code, 1, res.output);
+      assert.equal(job.failedStep, 'laptop_start');
+      assert.equal(job.laptop.rolledBack, true, res.output);
+      assert.equal(headOf(ctx), before, res.output);
+      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain'), '');
+      assert.equal(fs.existsSync(marker(ctx)), false, 'a rollback that worked clears the marker');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('si upgrade.ps1 muere con el tablero ya arrancado por su start.ps1, la marca se quita sola', async () => {
+    const ctx = await makeSandbox('marker-start');
+    try {
+      const doomed = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 60000)']);
+      const now = new Date().toISOString();
+      writeJson(path.join(ctx.repo, '.hfs-monitor.update-incomplete'), { jobId: 'u-x', startedAt: now, headBefore: headOf(ctx), dirtied: false, childPid: 0, childStartedAt: null, phase: 'start' });
+      writeJson(path.join(ctx.repo, '.hfs-monitor.upgrading'), { pid: doomed.pid, startedAt: now });
+      const r = await runPs(ctx, 'start.ps1', ['-Force', '-NoRepair']);
+      assert.equal(r.code, 0, r.output);
+      assert.ok(await answers(ctx.port));
+      assert.equal(fs.existsSync(marker(ctx)), false, 'a clean start in phase start proves the update complete');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('una marca en otra fase la sigue siendo de upgrade.ps1: start.ps1 -NoRepair no la quita', async () => {
+    const ctx = await makeSandbox('marker-rollback');
+    try {
+      const now = new Date().toISOString();
+      writeJson(path.join(ctx.repo, '.hfs-monitor.update-incomplete'), { jobId: 'u-x', startedAt: now, headBefore: headOf(ctx), dirtied: false, childPid: 0, childStartedAt: null, phase: 'rollback' });
+      const r = await runPs(ctx, 'start.ps1', ['-Force', '-NoRepair']);
+      assert.equal(r.code, 0, r.output);
+      assert.equal(fs.existsSync(marker(ctx)), true);
     } finally {
       await cleanup(ctx);
     }
