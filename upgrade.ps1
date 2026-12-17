@@ -1,8 +1,13 @@
 # Laptop half of the board's SDK/CLI upgrade: the board spawns this script,
-# exits, and the script stops what is left, fast-forwards the checkout to
-# origin/main, installs the new SDK, verifies its native binary, updates
-# remote/bootstrap.sh, commits, pushes and starts the board again. A job
-# marked codeOnly installs and commits nothing: it takes origin/main's code.
+# exits, and the script stops what is left, brings origin/main into the
+# checkout, installs the new SDK, verifies its native binary, updates
+# remote/bootstrap.sh, commits, starts the board again and pushes. Nothing is
+# published until the new board has answered, so a version that does not start
+# is undone completely. A job marked codeOnly installs and commits nothing: it
+# takes origin/main's code.
+# While it changes the checkout, .hfs-monitor.update-incomplete stays in the
+# root; if this script is cut, start.ps1 (which also watches its pid) repairs
+# the dependencies before starting the board.
 # The runners and the claude on PATH are the restarted board's work, not this
 # script's. Every step is reported in server\data\upgrade.json (the job) and
 # server\data\upgrade\<JobId>.log.
@@ -51,6 +56,7 @@ $logDir = Join-Path $dataDir 'upgrade'
 $logFile = Join-Path $logDir "$JobId.log"
 $lockFile = Join-Path $Root '.hfs-monitor.upgrading'
 $pidFile = Join-Path $Root '.hfs-monitor.pid'
+$markerFile = Join-Path $Root '.hfs-monitor.update-incomplete'
 $sdkBin = Join-Path $serverDir 'node_modules\@anthropic-ai\claude-agent-sdk-win32-x64\claude.exe'
 $bootstrapFile = Join-Path $Root 'remote\bootstrap.sh'
 $powershellExe = Join-Path $PSHOME 'powershell.exe'
@@ -85,10 +91,14 @@ $script:git = $null
 $script:headBefore = $null
 $script:installTouched = $false
 $script:pulled = $false
-# The commit the fast-forward reached: the parent of this job's commit, if any.
-$script:pulledTo = $null
+# What the marker file says while this job has the checkout half changed.
+$script:marker = $null
+# An earlier job was cut or could not undo itself: reinstall whatever moved.
+$script:wasIncomplete = Test-Path -LiteralPath $markerFile
 $script:bootstrapEdited = $false
 $script:rollbackDone = $false
+$script:rollbackFailed = $false
+$script:startCode = $null
 $script:startBegun = $false
 $script:lockWritten = $false
 # upgrade.json belongs to the board until its process is gone and the file
@@ -222,6 +232,30 @@ function Fail-Step([string]$name, [string]$message) {
   Set-Step $name 'failed' $message
 }
 
+# ---- the half-applied marker ------------------------------------------------
+
+function Save-Marker {
+  if (-not $script:marker) { return }
+  try {
+    [IO.File]::WriteAllText($markerFile, (ConvertTo-Json -InputObject ([pscustomobject]$script:marker) -Compress), $utf8)
+  } catch { Write-Log "could not write $markerFile`: $($_.Exception.Message)" }
+}
+
+# Before anything moves code or installs. dirtied: the package files carry this
+# job's own uncommitted edits, which start.ps1 may throw away.
+function Set-Marker([bool]$dirtied = $false) {
+  if (-not $script:marker) {
+    $script:marker = [ordered]@{ jobId = $JobId; startedAt = (Get-NowIso); headBefore = $script:headBefore; dirtied = $false; childPid = 0; childStartedAt = $null }
+  }
+  if ($dirtied) { $script:marker.dirtied = $true }
+  Save-Marker
+}
+
+function Clear-Marker {
+  $script:marker = $null
+  Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
+}
+
 # ---- native commands --------------------------------------------------------
 
 # Runs a native command in $Root with a time limit ($NativeTimeoutMs unless
@@ -241,6 +275,12 @@ function Invoke-Native([string]$exe, [string[]]$argv, [int]$timeoutMs = 0, [swit
   $p = Start-Process -FilePath $exe -ArgumentList $quoted -WorkingDirectory $Root `
     -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
   $null = $p.Handle   # keeps ExitCode readable after the exit
+  # npm outlives a script that is killed alone: start.ps1 waits for this pid.
+  if ($script:marker -and $exe -eq $script:npm) {
+    $script:marker.childPid = $p.Id
+    $script:marker.childStartedAt = (Get-NowIso)
+    Save-Marker
+  }
   $finished = $p.WaitForExit($timeoutMs)
   if (-not $finished) {
     Stop-OwnTree $p
@@ -504,10 +544,12 @@ function Test-Moved([string]$file) {
   return ($code -ne 0)
 }
 
-# Brings the checkout to origin/main before anything is installed, so that a
-# version commit lands on top of it. A code-only job is nothing but this, so
-# there every problem fails it. An SDK job can do without: with no remote to
-# reach, or with local commits of its own, it carries on and Step-Push merges.
+# Brings origin/main into the checkout before anything is installed, so that
+# what is installed, verified and started is the code that will be published. A
+# code-only job is nothing but a fast-forward, so there every problem fails it.
+# An SDK job can do without: with no remote to reach, or a merge that conflicts,
+# it carries on with the commit at hand. Local commits of its own are merged
+# here, never after the install.
 function Step-Pull {
   $codeOnly = Test-JobFlag 'codeOnly'
   Set-Step 'laptop_pull' 'running' 'origin main'
@@ -523,9 +565,23 @@ function Step-Pull {
     Set-Step 'laptop_pull' 'skipped' 'nothing to pull'
     return
   }
-  if ((Invoke-Native $script:git @('merge-base', '--is-ancestor', 'HEAD', 'origin/main') -Quiet) -ne 0) {
-    if ($codeOnly) { Fail-Step 'laptop_pull' 'the checkout has commits of its own: no fast-forward' }
-    else { Set-Step 'laptop_pull' 'skipped' 'local commits: origin/main is merged at push time' }
+  $diverged = ((Invoke-Native $script:git @('merge-base', '--is-ancestor', 'HEAD', 'origin/main') -Quiet) -ne 0)
+  if ($diverged -and $codeOnly) {
+    Fail-Step 'laptop_pull' 'the checkout has commits of its own: no fast-forward'
+    return
+  }
+  # From here a failure has to take the checkout back.
+  Set-Marker
+  $script:pulled = $true
+  $script:installTouched = $true
+  if ($diverged) {
+    $code = Invoke-Native $script:git @('merge', '--no-edit', 'origin/main')
+    if ($code -ne 0) {
+      [void](Invoke-Native $script:git @('merge', '--abort') -Quiet)
+      Set-Step 'laptop_pull' 'skipped' 'local commits and origin/main do not merge cleanly; installing on the commit at hand'
+      return
+    }
+    Set-Step 'laptop_pull' 'ok' 'merged origin/main into the local commits'
     return
   }
   $code = Invoke-Native $script:git @('merge', '--ff-only', 'origin/main')
@@ -533,17 +589,12 @@ function Step-Pull {
     Fail-Step 'laptop_pull' "git merge --ff-only origin/main exited $code"
     return
   }
-  # From here a failure has to take the checkout back.
-  $script:pulled = $true
-  $code = Invoke-Native $script:git @('rev-parse', 'origin/main')
-  if ($code -eq 0 -and $script:nativeOutput.Count) { $script:pulledTo = ([string]$script:nativeOutput[$script:nativeOutput.Count - 1]).Trim() }
-  $script:installTouched = $true
   Set-Step 'laptop_pull' 'ok' 'fast-forwarded to origin/main'
 }
 
 # npm ci in web/ when its lock moved: start.ps1 only installs a missing one.
 function Install-Web {
-  if (-not (Test-Moved 'web/package-lock.json')) { return $true }
+  if (-not $script:wasIncomplete -and -not (Test-Moved 'web/package-lock.json')) { return $true }
   $code = Invoke-Native $script:npm @('ci', '--prefix', 'web') $NpmTimeoutMs
   return ((-not $script:nativeTimedOut) -and $code -eq 0)
 }
@@ -552,10 +603,11 @@ function Step-Install {
   $sdk = [string]$script:job.target.sdk
   $codeOnly = Test-JobFlag 'codeOnly'
   $script:installTouched = $true
+  Set-Marker (-not $codeOnly)
   if ($codeOnly) {
     Set-Step 'laptop_install' 'running' 'dependencies of the new code'
     $did = 'unchanged'
-    if (Test-Moved 'server/package-lock.json') {
+    if ($script:wasIncomplete -or (Test-Moved 'server/package-lock.json')) {
       $code = Invoke-Native $script:npm @('ci', '--prefix', 'server') $NpmTimeoutMs
       if ($script:nativeTimedOut -or $code -ne 0) {
         Fail-Step 'laptop_install' "npm ci in server exited $code"
@@ -664,26 +716,34 @@ function Step-Commit {
 }
 
 # The push was rejected: origin/main may have moved while the board was being
-# upgraded (a PR merged, another machine's upgrade). Bring it in with a merge,
-# like a person would, so the push can be retried. Returns $null when the
-# branch now contains origin/main, else the reason it could not be done. A
-# conflicting merge is aborted, so the working tree is exactly as it was.
-function Sync-OriginMain {
+# upgraded. The board is already running from this checkout, so the merge is
+# made and pushed from a throwaway worktree: the checkout stays on what was
+# installed, and takes the rest with its next update. Returns $null when pushed,
+# else the reason.
+function Push-Merged {
   $code = Invoke-Native $script:git @('fetch', 'origin', 'main') $PushTimeoutMs
   if ($code -ne 0) { return 'could not fetch origin/main' }
-  # Already contains it: the rejection had another cause, a merge would not help.
+  # Already contains it: nothing moved, so a hook or a permission refused it.
   $code = Invoke-Native $script:git @('merge-base', '--is-ancestor', 'origin/main', 'HEAD') -Quiet
-  if ($code -eq 0) { return 'origin/main is already merged' }
-  $code = Invoke-Native $script:git @('merge', '--no-edit', 'origin/main')
-  if ($code -ne 0) {
-    [void](Invoke-Native $script:git @('merge', '--abort') -Quiet)
-    return 'origin/main moved and merging it did not apply cleanly (merge aborted, nothing changed); run git pull in the board checkout, resolve it and push'
+  if ($code -eq 0) { return 'the remote rejected it with nothing new on origin/main (a hook or a permission; see the log)' }
+  $tree = Join-Path $logDir "$JobId.merge"
+  $code = Invoke-Native $script:git @('worktree', 'add', '--detach', $tree, 'HEAD')
+  if ($code -ne 0) { return "origin/main moved and the merge worktree could not be made (git exited $code)" }
+  try {
+    $code = Invoke-Native $script:git @('-C', $tree, 'merge', '--no-edit', 'origin/main')
+    if ($code -ne 0) {
+      return 'origin/main moved and merging it did not apply cleanly (nothing changed); run git pull in the board checkout, resolve it and push'
+    }
+    $code = Invoke-Native $script:git @('-C', $tree, 'push', 'origin', 'HEAD:main') $PushTimeoutMs
+    if ($script:nativeTimedOut -or $code -ne 0) { return "merged origin/main, but the second push also failed ($code)" }
+    return $null
+  } finally {
+    [void](Invoke-Native $script:git @('worktree', 'remove', '--force', $tree) -Quiet)
   }
-  return $null
 }
 
-# Never throws: the commit already exists, and nothing about a push may roll
-# it back. Every problem here is a warning.
+# Never throws: the board already runs the commit, and nothing about a push may
+# roll it back. Every problem here is a warning.
 function Step-Push {
   Set-Step 'laptop_push' 'running' 'origin main'
   try {
@@ -699,21 +759,14 @@ function Step-Push {
     $detail = 'origin main'
     if ($code -ne 0) {
       $firstCode = $code
-      $reason = Sync-OriginMain
+      $reason = Push-Merged
       if ($reason) {
         $script:laptop.pushed = $false
         $script:laptop.pushError = "git push exited $firstCode; $reason"
         Set-Step 'laptop_push' 'warn' $script:laptop.pushError
         return
       }
-      $code = Invoke-Native $script:git @('push', 'origin', 'main') $PushTimeoutMs
-      if ($script:nativeTimedOut -or $code -ne 0) {
-        $script:laptop.pushed = $false
-        $script:laptop.pushError = "git push exited $firstCode; merged origin/main, but the second push also failed ($code)"
-        Set-Step 'laptop_push' 'warn' $script:laptop.pushError
-        return
-      }
-      $detail = 'origin main (merged origin/main first: it had moved)'
+      $detail = 'origin main (merged origin/main: it had moved; the next update brings it here)'
     }
     $script:laptop.pushed = $true
     Set-Step 'laptop_push' 'ok' $detail
@@ -724,46 +777,40 @@ function Step-Push {
   }
 }
 
+# Nothing has been pushed when this runs, so the checkout goes all the way back
+# to where the job started: the pulled code, a merge and this job's commit.
 function Invoke-Rollback {
   $script:rollbackDone = $true
   Set-Step 'laptop_rollback' 'running'
   $problems = @()
   $codeOnly = Test-JobFlag 'codeOnly'
-  # The pulled code goes back too, unless a commit of this job already sits on
-  # it (and may be pushed): rewinding past that would lose it.
-  $rewound = $false
-  $webMoved = $false
-  if ($script:pulled -and -not $script:laptop.commit -and $script:headBefore) {
-    $webMoved = Test-Moved 'web/package-lock.json'
-    $serverMoved = Test-Moved 'server/package-lock.json'
-    # npm install has edited the package files: `reset --keep` refuses to move
-    # over a local change in a file the pull also touched.
-    if (-not $codeOnly) {
-      $dirtied = @('server/package.json', 'server/package-lock.json')
-      if ($script:bootstrapEdited) { $dirtied += 'remote/bootstrap.sh' }
-      $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout', 'HEAD', '--') + $dirtied)
-      if ($code -ne 0) { $problems += "git checkout HEAD exited $code" }
-    }
-    $code = Invoke-Native $script:git @('reset', '--keep', $script:headBefore)
-    if ($code -ne 0) { $problems += "git reset --keep exited $code" }
-    else { $rewound = $true }
-  }
   $files = @('server/package.json', 'server/package-lock.json')
   if ($script:bootstrapEdited) { $files += 'remote/bootstrap.sh' }
-  # From the commit the code now stands on, so that the package files match it:
-  # where the upgrade started, or, when the pulled code stays, what was pulled
-  # (the parent of this job's commit, if it was made).
-  $from = @()
-  if ($script:pulledTo -and -not $rewound) { $from = @($script:pulledTo) }
-  elseif ($script:headBefore) { $from = @($script:headBefore) }
   # A code-only job edits no package file, and must not dirty the lock.
   $verb = 'ci'
   if (-not $codeOnly) {
     $verb = 'install'
-    $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout') + $from + @('--') + $files)
-    if ($code -ne 0) { $problems += "git checkout exited $code" }
+    # First the job's uncommitted edits: `reset --keep` refuses to move over a
+    # local change in a file the pull also touched. autocrlf off: LF stays LF.
+    $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout', 'HEAD', '--') + $files)
+    if ($code -ne 0) { $problems += "git checkout HEAD exited $code" }
   }
-  if ($rewound -and $webMoved) { [void](Invoke-Native $script:npm @('ci', '--prefix', 'web') $NpmTimeoutMs) }
+  $undone = ''
+  $webMoved = $false
+  $head = $null
+  $code = Invoke-Native $script:git @('rev-parse', 'HEAD')
+  if ($code -eq 0 -and $script:nativeOutput.Count) { $head = ([string]$script:nativeOutput[$script:nativeOutput.Count - 1]).Trim() }
+  if ($script:headBefore -and $head -ne $script:headBefore) {
+    $code = Invoke-Native $script:git @('diff', '--quiet', $script:headBefore, 'HEAD', '--', 'web/package-lock.json') -Quiet
+    $webMoved = ($code -ne 0)
+    $code = Invoke-Native $script:git @('-c', 'core.autocrlf=false', 'reset', '--keep', $script:headBefore)
+    if ($code -ne 0) { $problems += "git reset --keep exited $code" }
+    elseif ($script:laptop.commit) {
+      $undone = "; commit $($script:laptop.commit) undone (never pushed)"
+      $script:laptop.commit = $null
+    }
+  }
+  if ($webMoved) { [void](Invoke-Native $script:npm @('ci', '--prefix', 'web') $NpmTimeoutMs) }
 
   [void](Invoke-Native $script:npm @($verb, '--prefix', 'server') $NpmTimeoutMs)
   $problem = Test-SdkBinary ''
@@ -775,21 +822,16 @@ function Invoke-Rollback {
   if ($problem) { $problems += $problem }
   $script:laptop.rolledBack = $true
 
-  # After a commit the restored files differ from HEAD: say so, and whether the
-  # commit already left the machine.
-  $dirty = ''
-  if ($script:laptop.commit) {
-    $dirty = "; working tree left dirty against commit $($script:laptop.commit), pushed=$(([string]$script:laptop.pushed).ToLowerInvariant())"
-  }
   if ($problems.Count) {
     $msg = $problems -join '; '
     $script:jobError = "$($script:jobError); rollback: $msg"
-    Set-Step 'laptop_rollback' 'failed' "$msg$dirty"
+    $script:rollbackFailed = $true
+    Set-Step 'laptop_rollback' 'failed' "$msg$undone"
   } else {
     # Reported, never compared: 'previous' is the board's to fill in.
     $detail = "package files restored, claude.exe $(Get-ExeVersion $sdkBin)"
     if ($script:job.previous.cli) { $detail += " (previous $($script:job.previous.cli))" }
-    Set-Step 'laptop_rollback' 'ok' "$detail$dirty"
+    Set-Step 'laptop_rollback' 'ok' "$detail$undone"
   }
 }
 
@@ -802,13 +844,17 @@ function Test-BoardAnswers {
   }
 }
 
-# start.ps1 -Force, then poll the board. True when it answered.
+# start.ps1 -Force, then poll the board. True when it answered;
+# $script:startCode is start.ps1's exit code (2: up, but npm or the web build
+# failed). Once this script has installed, start.ps1 is told not to repair.
 function Start-Board([int]$round) {
+  $script:startCode = $null
   $out = Join-Path $logDir "$JobId.start$round.out.log"
   $err = Join-Path $logDir "$JobId.start$round.err.log"
   # Files, not a pipe: the board inherits these handles and outlives start.ps1,
   # so a pipe would never reach end-of-file. They stay until the board exits.
   $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Quote-Arg (Join-Path $Root 'start.ps1')), '-Force')
+  if ($script:installTouched) { $argv += '-NoRepair' }
   $p = Start-Process -FilePath $powershellExe -ArgumentList $argv -WorkingDirectory $Root `
     -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
   $null = $p.Handle
@@ -816,7 +862,8 @@ function Start-Board([int]$round) {
   if (-not $p.WaitForExit(600000)) { Write-Log 'start.ps1 did not finish in 10 minutes' }
   Write-Log (Read-SharedText $out)
   Write-Log (Read-SharedText $err)
-  if ($p.HasExited -and $p.ExitCode -ne 0) { Write-Log "start.ps1 exited $($p.ExitCode)" }
+  if ($p.HasExited) { $script:startCode = $p.ExitCode }
+  if ($script:startCode) { Write-Log "start.ps1 exited $($script:startCode)" }
 
   $deadline = (Get-Date).AddSeconds($StartWaitSec)
   while ((Get-Date) -lt $deadline) {
@@ -824,6 +871,21 @@ function Start-Board([int]$round) {
     Start-Sleep -Milliseconds 700
   }
   return (Test-BoardAnswers)
+}
+
+# Why the new code did not come up, kept before the next start overwrites the
+# board's err log: a copy next to the job log, and its first error line.
+function Save-BoardCrash {
+  $text = Read-SharedText (Join-Path $Root 'hfs-monitor.err.log')
+  if (-not $text.Trim()) { return '' }
+  try { [IO.File]::WriteAllText((Join-Path $logDir "$JobId.board1.err.log"), $text, $utf8) } catch { }
+  $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
+  foreach ($line in ($lines | Select-Object -Last 20)) { Write-Log "  board: $line" }
+  $cause = @($lines | Where-Object { $_ -match 'Error\b|ERR_' } | Select-Object -First 1)
+  if (-not $cause.Count) { $cause = @($lines | Select-Object -Last 1) }
+  $first = ([string]$cause[0]).Trim()
+  if ($first.Length -gt 300) { $first = $first.Substring(0, 300) }
+  return $first
 }
 
 function Stop-StartedBoard {
@@ -846,17 +908,30 @@ function Stop-StartedBoard {
 function Step-Start {
   $script:startBegun = $true
   Set-Step 'laptop_start' 'running' "start.ps1 -Force, port $Port"
-  if (Start-Board 1) {
+  $answered = Start-Board 1
+  # Up, but with the old web/dist or missing modules: not an update that worked.
+  $broken = ($answered -and $script:installTouched -and -not $script:rollbackDone -and $script:startCode -eq 2)
+  if ($answered -and -not $broken) {
+    if ($script:startCode -ne 2 -and -not ($script:rollbackDone -and $script:rollbackFailed)) { Clear-Marker }
     Set-Step 'laptop_start' 'ok' "the board answers on port $Port"
     return
   }
-  Write-Log "the board did not answer on port $Port within $StartWaitSec s"
+  if ($broken) {
+    $msg = "start.ps1 could not install or build the web (exit 2; see the log)"
+    Write-Log $msg
+  } else {
+    $msg = "the board did not answer on port $Port within $StartWaitSec s"
+    Write-Log $msg
+    $cause = Save-BoardCrash
+    if ($cause) { $msg += " ($cause)" }
+  }
   Stop-StartedBoard
   if ($script:installTouched -and -not $script:rollbackDone) { Invoke-Rollback }
   $second = Start-Board 2
-  $msg = "the board did not answer on port $Port within $StartWaitSec s"
-  if ($second) { $msg += '; it answered after a second start' }
-  else { $msg += ', not even after a second start' }
+  if ($second) {
+    $msg += '; it answered after a second start'
+    if ($script:startCode -ne 2 -and -not $script:rollbackFailed) { Clear-Marker }
+  } else { $msg += ', not even after a second start' }
   Fail-Step 'laptop_start' $msg
 }
 
@@ -874,8 +949,6 @@ function Invoke-Upgrade {
   Step-Bootstrap
   if ($script:failedStep) { return }
   Step-Commit
-  if ($script:failedStep) { return }
-  Step-Push
 }
 
 # ---- main -------------------------------------------------------------------
@@ -910,6 +983,12 @@ try {
   [IO.File]::WriteAllText($lockFile, (ConvertTo-Json -InputObject ([pscustomobject]$lock) -Compress), $utf8)
   $script:lockWritten = $true
   Write-Log "upgrade.ps1 pid $PID, job $JobId, root $Root, port $Port"
+  # A second process that brings the board back if this one is killed. No
+  # redirects (nothing inherited), and it detaches so a tree kill misses it.
+  try {
+    Start-Process -FilePath $powershellExe -WindowStyle Hidden -ArgumentList @(
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Quote-Arg (Join-Path $Root 'start.ps1')), '-Watch', "$PID", '-Detach')
+  } catch { Write-Log "could not start the watcher: $($_.Exception.Message)" }
 
   Wait-BoardExit
   if (-not (Open-Job)) {
@@ -927,6 +1006,8 @@ try {
   Invoke-Upgrade
   if ($script:failedStep -and $script:installTouched -and -not $script:rollbackDone) { Invoke-Rollback }
   Step-Start
+  # Published only once the board runs it.
+  if (-not $script:failedStep -and -not (Test-JobFlag 'codeOnly')) { Step-Push }
 } catch {
   $msg = "$($_.Exception.Message)"
   Write-Log "unexpected error: $msg"

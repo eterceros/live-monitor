@@ -7,6 +7,13 @@
 param(
   # Skips the upgrade lock: upgrade.ps1 starts the board while it holds it.
   [switch]$Force,
+  # upgrade.ps1 starts the board after installing by itself: no repair.
+  [switch]$NoRepair,
+  # Internal: waits for the upgrade.ps1 with this pid and, if it was killed
+  # (its lock is still there), starts the board. -Detach relaunches first, so a
+  # tree kill of upgrade.ps1 does not reach the watcher.
+  [int]$Watch = 0,
+  [switch]$Detach,
   # Internal: only launches the board and writes the pid file. The normal path
   # runs this in a hidden window that inherits no handles (see below).
   [switch]$Launch
@@ -74,6 +81,20 @@ function Test-BoardPidFile($file) {
 
 # upgrade.ps1 holds this lock while it stops, updates and restarts the board.
 $lockFile = Join-Path $root '.hfs-monitor.upgrading'
+if ($Watch -gt 0) {
+  if ($Detach) {
+    Start-Process (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -ArgumentList @(
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $PSCommandPath + '"'), '-Watch', "$Watch")
+    exit 0
+  }
+  $watched = Get-Process -Id $Watch -ErrorAction SilentlyContinue
+  if ($watched) { $null = $watched.Handle; $watched.WaitForExit() }
+  Start-Sleep -Seconds 3
+  # A script that ended by itself removed its lock: nothing to do.
+  $holder = 0
+  try { $holder = [int](([IO.File]::ReadAllText($lockFile) | ConvertFrom-Json).pid) } catch { }
+  if ($holder -ne $Watch) { exit 0 }
+}
 if (-not $Force -and (Test-Path -LiteralPath $lockFile)) {
   $lockPid = 0
   $lockAlive = $false
@@ -107,6 +128,30 @@ if (Test-Path -LiteralPath $pidFile) {
   Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
 }
 
+# A killed upgrade.ps1 can leave npm running: wait for it (10 minutes, then it
+# is stopped with its children) before touching node_modules.
+function Wait-LeftoverNpm($marker) {
+  $id = 0
+  try { $id = [int]$marker.childPid } catch { }
+  if ($id -le 0) { return }
+  $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if (-not $p) { return }
+  # A pid Windows handed out again started after it was recorded.
+  try { if ($p.StartTime.ToUniversalTime() -gt ([datetime]$marker.childStartedAt).ToUniversalTime().AddSeconds(5)) { return } } catch { return }
+  Write-Host "Esperando a que termine el npm de la actualizacion cortada (pid $id)..."
+  if (-not $p.WaitForExit(600000)) {
+    $ids = New-Object System.Collections.Generic.List[int]
+    $ids.Add($id)
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+      foreach ($c in $all) {
+        if ([int]$c.ParentProcessId -eq $ids[$i] -and -not $ids.Contains([int]$c.ProcessId)) { $ids.Add([int]$c.ProcessId) }
+      }
+    }
+    foreach ($one in $ids) { Stop-Process -Id $one -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 # A failing native command does not stop the script: check $LASTEXITCODE. Not
 # 'Stop' here, so npm's stderr can never turn into a terminating error.
 $warnings = @()
@@ -124,12 +169,34 @@ function Invoke-Npm($what, $consequence, [string[]]$npmArgs) {
   return $null
 }
 
-if (-not (Test-Path (Join-Path $root 'server\node_modules'))) {
+# An update was cut half way: reinstall before starting on those modules.
+$markerFile = Join-Path $root '.hfs-monitor.update-incomplete'
+$repair = (-not $NoRepair) -and (Test-Path -LiteralPath $markerFile)
+$repaired = $false
+if ($repair) {
+  Write-Host 'Una actualizacion quedo a medias: se reinstalan las dependencias.'
+  $marker = $null
+  try { $marker = [IO.File]::ReadAllText($markerFile) | ConvertFrom-Json } catch { }
+  if ($marker) {
+    Wait-LeftoverNpm $marker
+    # Its own uncommitted edits of the package files (they were clean before).
+    if ($marker.dirtied -and (Get-Command git -ErrorAction SilentlyContinue)) {
+      & git -C $root -c core.autocrlf=false checkout HEAD -- server/package.json server/package-lock.json remote/bootstrap.sh 2>&1 | Out-Host
+    }
+  }
+  $ws = Invoke-Npm 'npm ci del servidor' 'el tablero arranca igualmente' @('ci', '--prefix', (Join-Path $root 'server'))
+  $ww = Invoke-Npm 'npm ci del frontend' 'el tablero arranca igualmente' @('ci', '--prefix', (Join-Path $root 'web'))
+  if ($ws) { $warnings += $ws }
+  if ($ww) { $warnings += $ww }
+  $repaired = (-not $ws) -and (-not $ww)
+}
+
+if (-not $repair -and -not (Test-Path (Join-Path $root 'server\node_modules'))) {
   Write-Host 'Instalando dependencias del servidor...'
   $w = Invoke-Npm 'npm ci del servidor' 'el tablero arranca igualmente' @('ci', '--prefix', (Join-Path $root 'server'))
   if ($w) { $warnings += $w }
 }
-if (-not (Test-Path (Join-Path $root 'web\node_modules'))) {
+if (-not $repair -and -not (Test-Path (Join-Path $root 'web\node_modules'))) {
   Write-Host 'Instalando dependencias del frontend...'
   $w = Invoke-Npm 'npm ci del frontend' 'el tablero arranca igualmente' @('ci', '--prefix', (Join-Path $root 'web'))
   if ($w) { $warnings += $w }
@@ -138,6 +205,8 @@ if (-not (Test-Path (Join-Path $root 'web\node_modules'))) {
 Write-Host 'Compilando el frontend...'
 $w = Invoke-Npm 'la compilacion del frontend' 'el tablero arranca con el web/dist que hubiera' @('run', 'build', '--prefix', (Join-Path $root 'web'))
 if ($w) { $warnings += $w }
+# Repaired only if the install and the build both worked; else it stays marked.
+if ($repaired -and -not $w) { Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue }
 $ErrorActionPreference = 'Stop'
 foreach ($w in $warnings) { Write-Host $w }
 
@@ -177,7 +246,17 @@ if ($why) {
   exit 1
 }
 
-Write-Host "hfs-monitor iniciado (PID $($chk.Pid)) -> http://localhost:7420"
+# The port as the board reads it: config (HFSMON_CONFIG), then its .local file.
+$port = 7420
+$cfgFile = $env:HFSMON_CONFIG
+if (-not $cfgFile) { $cfgFile = Join-Path $root 'config.json' }
+foreach ($f in @($cfgFile, ([regex]::Replace($cfgFile, '\.json$', '.local.json')))) {
+  try {
+    $c = [IO.File]::ReadAllText($f) | ConvertFrom-Json
+    if ($c.port) { $port = [int]$c.port }
+  } catch { }
+}
+Write-Host "hfs-monitor iniciado (PID $($chk.Pid)) -> http://localhost:$port"
 if ($warnings.Count -gt 0) {
   foreach ($w in $warnings) { Write-Host $w }
   exit 2

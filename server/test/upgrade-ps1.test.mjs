@@ -244,7 +244,7 @@ async function makeSandbox(name, { binary = [true], versions = null, pushHang = 
 
   for (const f of ['upgrade.ps1', 'start.ps1', 'stop.ps1']) fs.copyFileSync(path.join(REPO, f), path.join(repo, f));
   writeJson(path.join(repo, 'config.json'), boardSilent ? { port, fakeBoardSilent: true } : { port });
-  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nserver/data/\n.hfs-monitor.pid\n.hfs-monitor.upgrading\n*.log\n');
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\nserver/data/\n.hfs-monitor.pid\n.hfs-monitor.upgrading\n.hfs-monitor.update-incomplete\n*.log\n');
   writeJson(path.join(repo, 'server', 'package.json'), { name: 'fake-server', version: '1.0.0', dependencies: { [SDK]: '^0.3.272' } });
   writeJson(path.join(repo, 'server', 'package-lock.json'), {
     name: 'fake-server', version: '1.0.0', lockfileVersion: 3, requires: true,
@@ -577,7 +577,11 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
     git(ctx.repo, ctx.env, 'commit', '-q', '-m', 'local work');
   }
 
-  test('un push rechazado porque origin/main avanzó: se integra con un merge y se reintenta', async () => {
+  const originHead = (ctx) => git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main');
+  const headOf = (ctx) => git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
+  const marker = (ctx) => path.join(ctx.repo, '.hfs-monitor.update-incomplete');
+
+  test('con commits locales, origin/main se integra antes de instalar y el push lo lleva', async () => {
     const ctx = await makeSandbox('pushdiverged');
     try {
       commitLocally(ctx);
@@ -586,37 +590,127 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
-      assert.equal(stepStates(job).laptop_push, 'ok');
+      assert.equal(stepStates(job).laptop_pull, 'ok');
       assert.equal(job.laptop.pushed, true);
-      assert.equal(job.laptop.pushError, null);
-      const head = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
-      assert.equal(git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main'), head);
-      assert.ok(fs.existsSync(path.join(ctx.repo, 'other.txt')), 'the other commit is now in the checkout');
-      assert.equal(git(ctx.repo, ctx.env, 'log', '-1', '--format=%P').split(' ').length, 2, 'HEAD is a merge');
+      assert.equal(originHead(ctx), headOf(ctx));
+      assert.ok(fs.existsSync(path.join(ctx.repo, 'other.txt')), 'the other commit is in the checkout');
+      assert.equal(git(ctx.repo, ctx.env, 'log', '-1', '--format=%P', 'HEAD~1').split(' ').length, 2, 'the bump sits on a merge');
+      assert.equal(fs.existsSync(marker(ctx)), false);
     } finally {
       await cleanup(ctx);
     }
   });
 
-  test('un push rechazado cuyo merge choca: aviso claro, merge abortado y el job termina en done', async () => {
+  test('origin/main avanza durante la actualización: se integra aparte y el checkout no cambia bajo el tablero', async () => {
+    const ctx = await makeSandbox('pushmoved');
+    try {
+      const other = path.join(ctx.dir, 'other-late');
+      pushToOrigin(ctx, 'other-late', (dir) => fs.writeFileSync(path.join(dir, 'first.txt'), '1'));
+      git(ctx.repo, ctx.env, 'pull', '-q', '--ff-only', 'origin', 'main');
+      fs.writeFileSync(path.join(other, 'late.txt'), 'late');
+      git(other, ctx.env, 'add', '-A');
+      git(other, ctx.env, 'commit', '-q', '-m', 'late work');
+      const posix = other.replaceAll('\\', '/');
+      fs.writeFileSync(path.join(ctx.repo, '.git', 'hooks', 'post-commit'), `#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C '${posix}' push -q origin main\n`);
+      const { res } = await runUpgrade(ctx);
+      const job = readJob(ctx);
+      assert.equal(res.code, 0, res.output);
+      assert.equal(job.state, 'done', res.output);
+      assert.equal(job.laptop.pushed, true, res.output);
+      assert.equal(headOf(ctx), job.laptop.commit, 'the checkout stays on what was installed');
+      assert.notEqual(originHead(ctx), job.laptop.commit);
+      assert.equal(fs.existsSync(path.join(ctx.repo, 'late.txt')), false);
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('un merge que choca: aviso claro, nada a medias y el job termina en done', async () => {
     const ctx = await makeSandbox('pushconflict');
     try {
-      commitLocally(ctx);
-      pushToOrigin(ctx, 'other-b', (dir) => {
-        const f = path.join(dir, 'remote', 'bootstrap.sh');
-        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('2.1.272', '9.9.9'));
-      });
-      const remoteBefore = git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main');
+      fs.writeFileSync(path.join(ctx.repo, 'clash.txt'), 'mine');
+      git(ctx.repo, ctx.env, 'add', 'clash.txt');
+      git(ctx.repo, ctx.env, 'commit', '-q', '-m', 'local work');
+      pushToOrigin(ctx, 'other-b', (dir) => fs.writeFileSync(path.join(dir, 'clash.txt'), 'theirs'));
+      const remoteBefore = originHead(ctx);
       const { res } = await runUpgrade(ctx);
       const job = readJob(ctx);
       assert.equal(res.code, 0, res.output);
       assert.equal(job.state, 'done', res.output);
       assert.equal(stepStates(job).laptop_push, 'warn');
       assert.equal(job.laptop.pushed, false);
-      assert.match(job.laptop.pushError, /merging it did not apply cleanly \(merge aborted/);
-      assert.equal(git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main'), remoteBefore);
-      assert.equal(job.laptop.commit, git(ctx.repo, ctx.env, 'rev-parse', 'HEAD'), 'the commit stays, no merge in progress');
+      assert.match(job.laptop.pushError, /merging it did not apply cleanly/);
+      assert.equal(originHead(ctx), remoteBefore);
+      assert.equal(job.laptop.commit, headOf(ctx));
       assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('un push rechazado por un hook lo dice así', async () => {
+    const ctx = await makeSandbox('pushhook');
+    try {
+      fs.writeFileSync(path.join(ctx.remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n');
+      const { res } = await runUpgrade(ctx);
+      const job = readJob(ctx);
+      assert.equal(res.code, 0, res.output);
+      assert.match(job.laptop.pushError, /a hook or a permission/);
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('una compilación web rota deshace la actualización y no publica nada', async () => {
+    const ctx = await makeSandbox('webbroken');
+    try {
+      const before = headOf(ctx);
+      const remoteBefore = originHead(ctx);
+      const file = path.join(ctx.tools, 'scenario.json');
+      writeJson(file, { ...JSON.parse(fs.readFileSync(file, 'utf8')), buildExit: 1 });
+      const { res } = await runUpgrade(ctx);
+      const job = readJob(ctx);
+      assert.equal(res.code, 1, res.output);
+      assert.equal(job.failedStep, 'laptop_start');
+      assert.equal(job.laptop.rolledBack, true);
+      assert.equal(headOf(ctx), before);
+      assert.equal(originHead(ctx), remoteBefore);
+      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
+      assert.ok(await answers(ctx.port));
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('start.ps1 repara una actualización cortada antes de arrancar y quita la marca', async () => {
+    const ctx = await makeSandbox('repair');
+    try {
+      const pkg = readRepo(ctx, 'server/package.json');
+      fs.writeFileSync(path.join(ctx.repo, 'server', 'package.json'), '{"half":true}\n');
+      writeJson(marker(ctx), { jobId: 'cut', dirtied: true, childPid: 0 });
+      const res = await runPs(ctx, 'start.ps1');
+      assert.equal(res.code, 0, res.output);
+      assert.deepEqual(readRepo(ctx, 'server/package.json').toString().replaceAll('\r', ''), pkg.toString());
+      const calls = fs.readFileSync(path.join(ctx.tools, 'npm-calls.log'), 'utf8');
+      assert.match(calls, /"ci","--prefix"/);
+      assert.equal(fs.existsSync(marker(ctx)), false);
+      assert.match(res.output, new RegExp(`localhost:${ctx.port}`));
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('si upgrade.ps1 muere a mitad, el vigilante arranca el tablero', async () => {
+    const ctx = await makeSandbox('watch');
+    try {
+      const doomed = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 60000)']);
+      writeJson(path.join(ctx.repo, '.hfs-monitor.upgrading'), { pid: doomed.pid, startedAt: new Date().toISOString() });
+      writeJson(marker(ctx), { jobId: 'cut', dirtied: false, childPid: 0 });
+      const launched = await runPs(ctx, 'start.ps1', ['-Watch', String(doomed.pid), '-Detach']);
+      assert.equal(launched.code, 0, launched.output);
+      doomed.kill();
+      assert.ok(await waitFor(() => answers(ctx.port), 90_000), 'the watcher started the board');
+      assert.ok(await waitFor(() => !fs.existsSync(marker(ctx)), 30_000));
     } finally {
       await cleanup(ctx);
     }
@@ -748,12 +842,14 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       const start = job.steps.find((s) => s.name === 'laptop_start');
       assert.equal(start.state, 'failed');
       assert.match(start.detail, /second start/);
-      const head = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
-      assert.equal(job.laptop.commit, head);
+      assert.equal(job.laptop.commit, null, 'the unpublished commit is undone');
+      assert.equal(headOf(ctx), originHead(ctx), 'nothing was published');
+      assert.equal(job.laptop.pushed, null);
       assert.equal(job.laptop.rolledBack, true);
       const rollback = job.steps.find((s) => s.name === 'laptop_rollback');
       assert.equal(rollback.state, 'ok');
-      assert.match(rollback.detail, new RegExp(`working tree left dirty against commit ${head}, pushed=true`));
+      assert.match(rollback.detail, /undone \(never pushed\)/);
+      assert.equal(git(ctx.repo, ctx.env, 'status', '--porcelain', '--', ...FILES), '');
       // Back at the files the upgrade started from, LF endings included.
       assert.equal(JSON.parse(readRepo(ctx, 'server/package.json')).dependencies[SDK], '^0.3.272');
       assert.deepEqual(readRepo(ctx, 'remote/bootstrap.sh'), Buffer.from(BOOTSTRAP, 'utf8'));

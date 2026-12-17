@@ -539,7 +539,8 @@ async function checkGit() {
   };
   // What `origin/main` pins: what a Linux board would install, and what tells
   // a code-only update (same SDK) from one that also moves the SDK.
-  const lock = originMain && (follow || behind > 0) ? await git(['show', `origin/main:${SERVER_LOCK}`]) : null;
+  const cut = existsSync(path.join(upgradeHooks.root, '.hfs-monitor.update-incomplete'));
+  const lock = originMain && (follow || behind > 0 || cut) ? await git(['show', `origin/main:${SERVER_LOCK}`]) : null;
   out.originSdk = lock?.ok ? pinnedSdk(lock.stdout) : null;
   return out;
 }
@@ -594,8 +595,9 @@ async function checkMachines(originMain) {
 async function runCheck() {
   const [sdk, git] = await Promise.all([checkSdk(), checkGit()]);
   // New code on origin/main that moves no SDK here: the board's own code.
-  // An update cut half way (`upgrade-local.mjs`'s marker) is offered again.
-  const unfinished = selfUpdate().mode === 'follow' && existsSync(path.join(upgradeHooks.root, '.hfs-monitor.update-incomplete'));
+  // An update cut half way (the marker of `upgrade-local.mjs` or upgrade.ps1)
+  // is offered again.
+  const unfinished = selfUpdate().mode !== 'none' && existsSync(path.join(upgradeHooks.root, '.hfs-monitor.update-incomplete'));
   git.codeBehind = Boolean((git.behind > 0 || unfinished) && sdk.current && git.originSdk === sdk.current);
   const found = await checkMachines(git.originMain);
   return { sdk, machines: found, git, checkedAt: iso() };
@@ -2295,6 +2297,9 @@ function watchLaptop() {
     job.state = 'failed';
     job.failedStep = job.step ?? 'laptop_launch';
     job.error = 'El script de actualización terminó sin dejar resultado';
+    if (existsSync(path.join(upgradeHooks.root, '.hfs-monitor.update-incomplete'))) {
+      job.error += '; la actualización quedó a medias: vuelve a pulsar Actualizar para repararla';
+    }
     job.endedAt = iso();
     logLine(job, `falló en ${job.failedStep}: ${job.error}`);
     endJobSpan(job.id, 'failed', { failedStep: job.failedStep });
