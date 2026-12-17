@@ -60,6 +60,17 @@ if (args[0] === 'api' && args[1] === 'graphql') {
     fail('no such thread');
   }
   if (q.includes('resolveReviewThread')) out({ data: {} });
+  if (q.includes('node(id:')) {
+    const thread = args.find((a) => a.startsWith('thread=')).slice(7);
+    for (const [pr, threads] of Object.entries(s.threads)) {
+      const t = threads.find((x) => x.id === thread);
+      if (!t) continue;
+      const nodes = (s.inline[pr] ?? []).filter((c) => t.commentIds.includes(c.id))
+        .map((c) => ({ body: c.body, url: c.html_url, viewerDidAuthor: c.user.login === s.me }));
+      out({ data: { node: { comments: { nodes } } } });
+    }
+    fail('no such thread');
+  }
   const pr = (q.match(/pullRequest\(number: (\d+)\)/) ?? [])[1];
   out({ data: { repository: { pullRequest: { reviewThreads: { nodes: (s.threads[pr] ?? []).map((t) => ({ id: t.id, isResolved: false, comments: { nodes: t.commentIds.map((d) => ({ databaseId: d })) } })) } } } } });
 }
@@ -233,7 +244,7 @@ export async function attend(task, reviewId, opts = {}) {
 export async function publish(task, reviewId, summary, minute) {
   const cr = requests(task).find((c) => c.reviewId === reviewId);
   cr.draftSummary = summary;
-  cr.draftReplies = (cr.comments ?? []).filter((c) => c.threadId).map((c) => ({ threadId: c.threadId, path: c.path, line: c.line, body: summary }));
+  cr.draftReplies = (cr.comments ?? []).filter((c) => c.threadId).map((c) => ({ threadId: c.threadId, path: c.path, line: c.line, body: summary, decision: 'publish' }));
   cr.draftedAt = new Date().toISOString();
   gh.s.clock = at(minute);
   gh.save();

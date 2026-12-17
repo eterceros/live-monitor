@@ -24,6 +24,7 @@ import './styles/noproject.css';
 import './styles/dialogs-a.css';
 import './styles/dialogs-b.css';
 import './styles/dialogs-c.css';
+import './styles/replies.css';
 import './styles/publish.css';
 import './styles/plugins.css';
 import './styles/topbar.css';

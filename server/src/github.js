@@ -1,5 +1,5 @@
 import { writeFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { withBoardMark } from './prfeedback.js';
+import { hasBoardMark, withBoardMark } from './prfeedback.js';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { run } from './exec.js';
@@ -1071,6 +1071,26 @@ export async function replyToReviewThread(threadId, body, projectId) {
 }
 
 /**
+ * The board's own reply with this text already on the thread, or null. Asked
+ * before a reply is sent again: the first try may have landed. It throws when
+ * the thread cannot be read, so nothing is sent blind.
+ */
+export async function findThreadReply(threadId, body, projectId) {
+  requireProject(projectId, 'findThreadReply');
+  registryEntry(projectId);
+  const r = await ghFor(projectId, run, [
+    'api', 'graphql',
+    '-f', 'query=query($thread: ID!) { node(id: $thread) { ... on PullRequestReviewThread { comments(last: 100) { nodes { body url viewerDidAuthor } } } } }',
+    '-f', `thread=${threadId}`,
+  ]);
+  if (!r.ok) throw new Error(`could not read thread ${threadId}: ${r.stderr.trim().split('\n').pop()}`);
+  const plain = (text) => String(text).replace(/\r\n/g, '\n').trim();
+  const wanted = plain(withBoardMark(body));
+  const nodes = JSON.parse(r.stdout).data.node.comments.nodes;
+  return nodes.find((c) => c.viewerDidAuthor && hasBoardMark(c.body) && plain(c.body) === wanted) ?? null;
+}
+
+/**
  * WRITE (5/8). A plain comment on the PR — used when a review left no inline
  * threads. `-R` names the repository the comment is published in.
  */
@@ -1108,10 +1128,13 @@ export async function requestReviewForChangeRequest(prNumber, changeRequest, pro
   }
 
   const reviewer = changeRequest.author;
-  const req = await ghFor(projectId, run, [
-    'pr', 'edit', String(prNumber), '-R', repo(projectId), '--add-reviewer', reviewer,
-  ]);
-  if (!req.ok) throw new Error(`could not request review again from ${reviewer}: ${req.stderr}`);
+  // `requestReview: false` resolves the threads and leaves the reviewer alone.
+  if (changeRequest.requestReview !== false && (changeRequest.stillOpen?.() ?? true)) {
+    const req = await ghFor(projectId, run, [
+      'pr', 'edit', String(prNumber), '-R', repo(projectId), '--add-reviewer', reviewer,
+    ]);
+    if (!req.ok) throw new Error(`could not request review again from ${reviewer}: ${req.stderr}`);
+  }
 
   return { reviewer, resolved: (changeRequest.threadIds ?? []).length - failures.length, failures };
 }
