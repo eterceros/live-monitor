@@ -39,7 +39,7 @@ export default {
     refresh: 'Aktualisieren',
     skip: 'Überspringen',
     skipTitle: 'Nichts wird veröffentlicht und der Thread bleibt offen',
-    publishThis: 'Diese veröffentlichen',
+    publishThis: 'Freigeben',
     publishThisTitle: 'Gibt diese Antwort frei; veröffentlicht wird aus der Zusammenfassung',
     approved: 'Freigegeben',
     failedBecause: 'Veröffentlichen fehlgeschlagen: {error}',

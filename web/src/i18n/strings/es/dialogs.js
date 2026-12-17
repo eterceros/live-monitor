@@ -39,7 +39,7 @@ export default {
     refresh: 'Actualizar',
     skip: 'Omitir',
     skipTitle: 'No se publica nada y el hilo queda abierto',
-    publishThis: 'Publicar esta',
+    publishThis: 'Aprobar',
     publishThisTitle: 'Aprueba esta respuesta; se publica desde el resumen',
     approved: 'Aprobada',
     failedBecause: 'No se pudo publicar: {error}',

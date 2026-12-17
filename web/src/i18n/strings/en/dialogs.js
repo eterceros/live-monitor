@@ -39,7 +39,7 @@ export default {
     refresh: 'Refresh',
     skip: 'Skip',
     skipTitle: 'Nothing is published and the thread stays open',
-    publishThis: 'Publish this',
+    publishThis: 'Approve',
     publishThisTitle: 'Approve this reply; it is published from the summary',
     approved: 'Approved',
     failedBecause: 'It could not be published: {error}',

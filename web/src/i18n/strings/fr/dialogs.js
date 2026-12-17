@@ -39,7 +39,7 @@ export default {
     refresh: 'Actualiser',
     skip: 'Ignorer',
     skipTitle: 'Rien n’est publié et le fil reste ouvert',
-    publishThis: 'Publier celle-ci',
+    publishThis: 'Approuver',
     publishThisTitle: 'Approuve cette réponse ; elle est publiée depuis le résumé',
     approved: 'Approuvée',
     failedBecause: 'Publication impossible : {error}',
