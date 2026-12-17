@@ -33,6 +33,7 @@ import {
 } from './projectchats.js';
 import { registerIssueDraftRoutes } from './issuedraft.js';
 import { registerDecideRoutes, handleLanguageMessage, draftsWaiting, reviewSummary } from './decide.js';
+import { registerReplyRoutes } from './reviewreplies.js';
 import { startPrWatch } from './prwatch.js';
 import { HOLDER_TAB } from './chattabs.js';
 import { machineOf, machines } from './machine.js';
@@ -1518,7 +1519,7 @@ app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/waiting'
 
 app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/draft-replies', withTask(async (task, req, res) => {
   try {
-    res.json(await draftReviewReplies(keyOf(task), Number(req.params.reviewId)));
+    res.json(await draftReviewReplies(keyOf(task), Number(req.params.reviewId), { language: req.body?.language }));
   } catch (e) {
     res.status(e.status ?? 400).json({ error: e.message });
   }
@@ -1551,6 +1552,7 @@ app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/discard-
 app.post('/api/projects/:project/tasks/:issue/change-requests/:reviewId/resolve', reviewAction((req) =>
   resolveChangeRequest(taskKey(req), Number(req.params.reviewId), {
     force: req.body?.force === true,
+    requestReview: req.body?.requestReview !== false,
   })));
 
 app.post('/api/projects/:project/tasks/:issue/change-requests/start', withTask((task, _req, res) => {
@@ -2032,6 +2034,7 @@ app.post(`${HB}/chats/:chatId/plan/continue`, withHolder(async (holder, req, res
 // Create-task from a project chat (draft and create) lives in its own module.
 registerIssueDraftRoutes(app, { withHolder });
 registerDecideRoutes(app, { withTask });
+registerReplyRoutes(app, { withTask });
 
 /**
  * The task a `/api/projects/:project/tasks/:issue/…` route is about, as a

@@ -2,15 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Icon from './Icon.jsx';
 import DecideProgress from './DecideProgress.jsx';
+import ViewSwitch, { useViewMode } from './ViewSwitch.jsx';
 import { api } from '../api.js';
-import { CHOICES, PER_PAGE, acceptAll, askedPoints, optionsFor, pageCount, pageOf, summaryOf } from '../decide.js';
+import { CHOICES, acceptAll, askedPoints, optionsFor, pageCount, pageOf, summaryOf } from '../decide.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, locale, plural } from '../i18n/index.js';
 
+
 /**
  * «The board proposes and asks»: one card per point of a review, with the
- * proposal's pick first, a few points per page, and a summary before anything
- * happens. Closing it decides nothing.
+ * proposal's pick first, one point per screen or all in one document, and a
+ * summary before anything happens. Closing it decides nothing.
  */
 export default function DecideDialog({ task, reviewId, onClose }) {
   const t = useStrings();
@@ -19,11 +21,14 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   const proposal = cr?.proposal ?? null;
   const [picked, setPicked] = useState({});
   const [page, setPage] = useState(0);
+  const [mode, setMode] = useViewMode();
   const [summary, setSummary] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const asked = useRef(false);
   const wasRunning = useRef(false);
+  const firstPoint = useRef(null);
+  const moved = useRef(false);
   const flagged = Boolean(cr?.risk && cr.risk.level !== 'safe' && !cr.riskAccepted);
 
   const propose = (acceptRisk = false, restart = false) => {
@@ -52,6 +57,13 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   // New points (proposed again): earlier picks belong to the old ones.
   useEffect(() => { setPicked({}); setPage(0); setSummary(false); }, [proposal?.status, proposal?.language]);
 
+  // The button that turned the page may now be disabled or gone: focus the new point.
+  useEffect(() => {
+    if (moved.current) firstPoint.current?.focus();
+    moved.current = false;
+  }, [page]);
+  const goTo = (i) => { moved.current = true; setPage(i); };
+
   if (!cr) return null;
   const points = proposal?.status === 'ready' ? askedPoints(cr) : [];
   const decided = Boolean(cr.decidedAt);
@@ -64,8 +76,11 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   const start = () => run(() => api.decideCr(task.project, task.issue, reviewId, picked));
   const attendAll = () => run(() => api.setActiveCr(task.project, task.issue, reviewId, true));
 
-  const shown = pageOf(points, page);
-  const pages = pageCount(points);
+  // One point per screen, or every point in one.
+  const per = mode === 'all' ? Math.max(points.length, 1) : 1;
+  const pages = pageCount(points, per);
+  const at = Math.min(page, Math.max(pages - 1, 0));
+  const shown = pageOf(points, at, per);
   const pageDone = shown.every((p) => picked[p.id]);
   const allDone = points.length > 0 && points.every((p) => picked[p.id]);
   const counts = summaryOf(points, picked);
@@ -132,10 +147,22 @@ export default function DecideDialog({ task, reviewId, onClose }) {
   } else {
     body = (
       <>
+        <div className="reply-toolbar">
+          <ViewSwitch mode={mode} onChange={(m) => { setMode(m); setPage(0); }} />
+          {pages > 1 && <span className="q-count">{fill(d.page, { n: at + 1, total: pages })}</span>}
+        </div>
         <p className="dlg-c-note">{d.intro}</p>
+        {pages > 1 && (
+          <nav className="reply-steps" aria-label={t.dialogs.replies.steps}>
+            {points.map((p, i) => (
+              <button type="button" key={p.id} className={`reply-dot ${picked[p.id] ? 'is-publish' : ''}`} aria-current={i === at ? 'step' : undefined}
+                aria-label={`${i + 1}. ${p.summary}`} title={`${i + 1}. ${p.summary}`} onClick={() => goTo(i)}><span aria-hidden="true" /></button>
+            ))}
+          </nav>
+        )}
         {shown.map((p, i) => (
-          <fieldset className="decide-point" key={p.id}>
-            <legend>{page * PER_PAGE + i + 1}. {p.summary}</legend>
+          <fieldset className="decide-point" key={p.id} tabIndex={-1} ref={i === 0 ? firstPoint : undefined}>
+            <legend>{at * per + i + 1}. {p.summary}</legend>
             {p.reason && <p className="muted">{p.reason}</p>}
             {p.quote && <details><summary>{d.original}</summary><blockquote>{p.quote}</blockquote></details>}
             <div className="decide-options" role="radiogroup" aria-label={p.summary}>
@@ -160,10 +187,9 @@ export default function DecideDialog({ task, reviewId, onClose }) {
           <Icon name="check-circle" /> {d.acceptAll}
         </button>
         <span className="modal-spacer" />
-        {pages > 1 && <span className="q-count">{fill(d.page, { n: page + 1, total: pages })}</span>}
-        {page > 0 && <button type="button" className="btn btn-ghost btn-md" onClick={() => setPage(page - 1)}>{t.chat.question.previous}</button>}
-        {page < pages - 1
-          ? <button type="button" className="btn btn-primary btn-md" disabled={!pageDone} onClick={() => setPage(page + 1)}>{t.chat.question.next} <Icon name="chevron-right" /></button>
+        {at > 0 && <button type="button" className="btn btn-ghost btn-md" onClick={() => goTo(at - 1)}>{t.chat.question.previous}</button>}
+        {at < pages - 1
+          ? <button type="button" className="btn btn-primary btn-md" disabled={!pageDone} onClick={() => goTo(at + 1)}>{t.chat.question.next} <Icon name="chevron-right" /></button>
           : <button type="button" className="btn btn-primary btn-md" disabled={!allDone} onClick={() => setSummary(true)}>{d.review}</button>}
       </>
     );

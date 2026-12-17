@@ -13,7 +13,7 @@ import { machineOf } from './machine.js';
 import { settings } from './settings.js';
 import { fenced, REQUEST_MAX } from './commentjudge.js';
 import { READ_ONLY, parseAnswer } from './answerdraft.js';
-import { publishProblems } from './language.js';
+import { publishProblems, LANGUAGE_NAMES as LANGUAGES } from './language.js';
 import { heldForRisk } from './riskscreen.js';
 import { assertNoQuotaHold } from './quota.js';
 import { assertNoUpgradeRunning } from './upgrade.js';
@@ -40,7 +40,6 @@ export const CHOICES = ['do', 'reply', 'issue', 'ignore'];
 const MAX_POINTS = 40;
 const MAX_PARALLEL = 2;
 const DIFF_MAX = 40_000;
-const LANGUAGES = { es: 'Spanish', en: 'English', de: 'German', fr: 'French' };
 
 export const uiLanguage = () => (Object.hasOwn(LANGUAGES, settings.values.uiLanguage) ? settings.values.uiLanguage : 'es');
 
@@ -157,7 +156,7 @@ const settled = new Set();
  * time the line moves. `drop()` takes it out of the line, or gives its slot back
  * at once: a session that was given up on may never end.
  */
-function inTurn(fn, onPlace = null) {
+export function inTurn(fn, onPlace = null) {
   const turn = { onPlace, started: false, released: false };
   turn.done = new Promise((resolve, reject) => {
     const release = () => {
@@ -228,7 +227,7 @@ export async function sessionsSettled() {
 const worktreeOk = (task) => (decideHooks.hasWorktree ?? ((t) => isProjectWorktree(machineOf(t), t.worktreePath)))(task);
 
 /** One read-only session over the worktree; resolves its text. */
-async function readOnlySession(task, prompt, maxTurns = 25, role = 'reply', onEvent = () => {}, extra = {}) {
+export async function readOnlySession(task, prompt, maxTurns = 25, role = 'reply', onEvent = () => {}, extra = {}) {
   const options = tunedSession(task, role, { stage: 'cr' });
   // The most capable model may not be there for this account: the next one is.
   if (role === 'decide') {

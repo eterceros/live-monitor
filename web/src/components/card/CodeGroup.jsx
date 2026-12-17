@@ -10,6 +10,7 @@ import { dirtyNoteCount, gitUnknown, needsWorktree } from './gitNote.js';
 
 // The PR picker's labels live here, with the only component that reads them
 // (kept in TaskCard they would make an import cycle).
+import { lateReplies } from '../../replies.js';
 /** The PR's state as a word (draft, open, merged, closed), or null for a PR whose state an
  * old record never carried (only `prUrl` survives from before `task.prs`). */
 function prStateLabel(state) {
@@ -91,12 +92,14 @@ export function ReadyButton({ task, m, h }) {
 export default function CodeGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
   const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, busy } = m;
-  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onCreateWorktree } = h;
+  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onCreateWorktree } = h;
   const [creating, setCreating] = useState(false);
   const showGit = Boolean(git) && !compact;
   const showReady = task.state === 'pr_draft' && Boolean(task.prNumber);
   const showReviewer = Boolean(task.prNumber && onReviewer);
-  const showStack = !compact && changeRequests.length > 0;
+  // A finished task keeps only the requests with replies still to be answered.
+  const stack = compact ? changeRequests.filter((c) => lateReplies(c).length > 0) : changeRequests;
+  const showStack = stack.length > 0;
   // Nothing here would exist for this task: no section, not an empty title.
   const unknown = gitUnknown(task, git, compact);
   const noTree = needsWorktree(task, git, compact) && Boolean(onCreateWorktree);
@@ -204,12 +207,13 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
       )}
       {showStack && (
         <div className="tcc-cr-stack">
-          {changeRequests.map((cr) => (
+          {stack.map((cr) => (
             <ChangeRequestCard
-              key={cr.reviewId} task={task} cr={cr}
+              key={cr.reviewId} task={task} cr={cr} finished={compact}
               onOpen={(reviewId) => onOpenCr(task.issue, reviewId)}
               onToggleActive={(reviewId, active) => onToggleActiveCr(task.issue, reviewId, active)}
               onDraft={(reviewId) => onDraftCr(task.issue, reviewId)}
+              onReview={(reviewId) => onReviewReplies(task.issue, reviewId)}
               onIgnore={(reviewId) => onIgnoreCr(task.issue, reviewId)}
               onStart={() => onStartCr(task.issue)}
             />
