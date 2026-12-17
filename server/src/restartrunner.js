@@ -73,6 +73,29 @@ export function readPending() {
   }
 }
 
+// How the restart went: restart.ps1 writes `restart-result.json`; on Linux it
+// is the finished job of `upgrade-local.mjs --restart`.
+const resultFile = () => path.join(DATA_DIR, 'restart-result.json');
+const jobResultFile = () => path.join(DATA_DIR, 'upgrade-restart.json');
+const readJson = (file) => {
+  try { return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
+};
+
+/** `{ ok, reason }` once the script has judged the restart, else null. */
+export function readVerdict() {
+  const script = readJson(resultFile());
+  if (typeof script?.ok === 'boolean') return { ok: script.ok, reason: String(script.reason ?? '') };
+  const j = readJson(jobResultFile());
+  if (j?.state === 'done') return { ok: true, reason: '' };
+  if (j?.state === 'failed') return { ok: false, reason: String(j.error ?? '') };
+  return null;
+}
+
+export function clearVerdict() {
+  rmSync(resultFile(), { force: true });
+  rmSync(jobResultFile(), { force: true });
+}
+
 /** Written by the old board right before it hands over; read by the new one. */
 export function writePending(value) {
   const tmp = `${pendingFile()}.${process.pid}.tmp`;
@@ -214,6 +237,8 @@ export function createRunnerRestart(hooks = runnerHooks) {
   async function sweep() {
     const pending = readPending();
     if (!pending) { stop(); return; }
+    // Not judged yet: the code may still be rolled back.
+    if (pending.awaits) return;
     if (hooks.upgrading() || hooks.loginBusy()) return;
     const runners = await hooks.runners();
     for (const r of runners) {
@@ -244,7 +269,7 @@ export function createRunnerRestart(hooks = runnerHooks) {
      */
     force: (machine, signature) => serial(async () => {
       const pending = readPending();
-      const runner = pending && (await hooks.runners()).find((r) => r.m.name === machine);
+      const runner = pending && !pending.awaits && (await hooks.runners()).find((r) => r.m.name === machine);
       if (!runner) return null;
       if (statuses.get(machine)?.status === 'error') restarting.delete(machine);
       const s = await one(runner, pending.target, { force: true, signature });

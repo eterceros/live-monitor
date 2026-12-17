@@ -388,3 +388,129 @@ test('bringing code: checked before the sessions close, the runner armed before 
   assert.equal(r.status, 202);
   assert.deepEqual(calls, ['check', 'close', 'arm b', 'flush', 'spawn b']);
 });
+
+// ---- an update and a restart exclude each other ---------------------------
+
+const { upgradeHooks, requestUpgrade } = await import('../src/upgrade.js');
+const { writePending, readPending } = await import('../src/restartrunner.js');
+const { codeHooks } = await import('../src/restartcode.js');
+
+test('POST answers 409 while an update is pending, and spawns nothing', async () => {
+  await fresh();
+  restartHooks.updatePending = () => true;
+  const r = await post('/api/restart', { force: true });
+  restartHooks.updatePending = original.updatePending;
+  assert.equal(r.status, 409);
+  assert.match(r.body.error, /update is pending/);
+  assert.deepEqual(calls, []);
+});
+
+test('an update is refused while a restart waits or is under way, and accepted to be asked again after', async () => {
+  const refused = async () => assert.rejects(requestUpgrade({ target: '0.3.999' }), (e) => e.status === 409 && /restart/.test(e.message));
+  await fresh({ busyNow: [{ id: 'hfs#1', title: 'x', kind: 'task' }] });
+  assert.equal(upgradeHooks.restartActive(), false);
+  await post('/api/restart', { force: false });
+  await refused();
+  await post('/api/restart/cancel');
+  assert.equal(upgradeHooks.restartActive(), false);
+  await post('/api/restart', { force: true });
+  await refused();
+  await post('/api/restart/cancel');
+});
+
+test('a restart is taken before its first await, so an update asked meanwhile is refused', async () => {
+  await fresh({ busyNow: [{ id: 'hfs#1', title: 'x', kind: 'task' }] });
+  let release;
+  restartHooks.checkCode = () => new Promise((r) => { release = r; });
+  const posting = post('/api/restart', { pull: true });
+  while (!release) await new Promise((r) => setImmediate(r));
+  assert.equal(restartPending(), false);
+  assert.equal(upgradeHooks.restartActive(), true);
+  release({ ok: true, head: 'a', target: 'a' });
+  await posting;
+  await post('/api/restart/cancel');
+  restartHooks.checkCode = original.checkCode;
+});
+
+// ---- what the board that comes up says of a restart that brought code -------
+
+const TARGET = 'b'.repeat(40);
+
+/** Boots a second router over a record left by «the old board». */
+async function boot({ arrived, verdict = null, verdictMs = 60_000, file = 'restart-result.json' }) {
+  const { rmSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  for (const f of ['restart-result.json', 'upgrade-restart.json', 'restart-runner.json']) rmSync(join(dataDir, f), { force: true });
+  await fresh();
+  const git = codeHooks.git;
+  codeHooks.git = async () => ({ ok: arrived, code: arrived ? 0 : 1, stdout: '', stderr: '' });
+  const started = [];
+  Object.assign(restartHooks, {
+    runner: { start: () => started.push(1), list: () => [] }, verdictMs, verdictPollMs: 5,
+  });
+  writePending({ target: TARGET, awaits: true });
+  const give = (v) => writeFileSync(join(dataDir, file), JSON.stringify(v));
+  if (verdict) give(verdict);
+  const app = express();
+  app.use(restartRouter());
+  const s = app.listen(0);
+  await new Promise((r) => s.once('listening', r));
+  const look = async () => {
+    const r = await fetch(`http://127.0.0.1:${s.address().port}/api/restart`);
+    return { status: r.status, body: await r.json() };
+  };
+  const settled = async () => {
+    for (;;) {
+      const r = await look();
+      if (r.status === 200) return r.body;
+      await new Promise((res) => setTimeout(res, 5));
+    }
+  };
+  const close = async () => {
+    codeHooks.git = git;
+    Object.assign(restartHooks, { runner: original.runner, verdictMs: original.verdictMs, verdictPollMs: original.verdictPollMs });
+    s.closeAllConnections();
+    await new Promise((r) => s.close(r));
+  };
+  return { started, give, look, settled, close };
+}
+
+test('new code not judged yet: no answer, the record stays and the runner is not touched', async () => {
+  const b = await boot({ arrived: true });
+  assert.equal((await b.look()).status, 503);
+  assert.equal(readPending().awaits, true);
+  assert.deepEqual(b.started, []);
+  b.give({ ok: true, reason: '' });
+  assert.equal((await b.settled()).lastFailure, null);
+  assert.deepEqual(b.started, [1]);
+  assert.equal(readPending().awaits, false);
+  await b.close();
+});
+
+test('a rolled back restart is said with the script\'s reason, or one of its own, never an empty one', async () => {
+  for (const [verdict, file, expected] of [
+    [{ ok: false, reason: 'the web build failed with the new code' }, undefined, /web build failed/],
+    [{ ok: false, reason: '' }, undefined, /not kept/],
+    [{ state: 'failed', error: 'npm run build exited 1' }, 'upgrade-restart.json', /npm run build/],
+  ]) {
+    const b = await boot({ arrived: false, verdict, file });
+    const { lastFailure } = await b.settled();
+    assert.equal(lastFailure.reason, 'code');
+    assert.match(lastFailure.message, expected);
+    assert.equal(readPending(), null);
+    assert.deepEqual(b.started, []);
+    await b.close();
+  }
+});
+
+test('a script that leaves no verdict ends the wait without restarting the runner', async () => {
+  for (const arrived of [true, false]) {
+    const b = await boot({ arrived, verdictMs: 30 });
+    const { lastFailure } = await b.settled();
+    assert.equal(lastFailure.reason, arrived ? 'error' : 'code');
+    assert.ok(lastFailure.message);
+    assert.equal(readPending(), null);
+    assert.deepEqual(b.started, []);
+    await b.close();
+  }
+});

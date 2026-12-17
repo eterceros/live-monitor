@@ -48,7 +48,9 @@ test('the check says why the code cannot be brought', async () => {
   assert.deepEqual(await checkLatest({ root: dataDir }), { ok: true, head: HEAD, target: TARGET });
 });
 
-test('the Linux hand-over starts upgrade-local --restart with its safety net', async () => {
+const linuxOnly = { skip: process.platform === 'win32' && 'the hand-over is Linux only; Windows uses restart.ps1' };
+
+test('the Linux hand-over starts upgrade-local --restart with its safety net', linuxOnly, async () => {
   const root = path.resolve(import.meta.dirname, '..', '..');
   const calls = [];
   await spawnCodeRestart({ root, unit: 'b.service', port: 7420, dataDir: '/d', jobId: 'u-abc', start: async (...a) => calls.push(a) });
@@ -138,5 +140,15 @@ test('a restart the updater scheduled is given time before the board acts', asyn
   w.info = info(HEAD, session);
   await w.restart.check();
   assert.equal(w.restart.list()[0].status, 'busy');
+  await w.restart.dismiss();
+});
+
+test('a runner is not touched while the restart is not judged', async () => {
+  const w = world(info(HEAD));
+  writePending({ target: TARGET, awaits: true });
+  await w.restart.check();
+  assert.equal(await w.restart.force('box', 'x'), null);
+  assert.deepEqual(w.shell, []);
+  assert.equal(readPending().awaits, true);
   await w.restart.dismiss();
 });

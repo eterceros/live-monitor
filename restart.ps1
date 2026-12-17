@@ -137,7 +137,25 @@ function Say([string]$text) {
   try { [IO.File]::AppendAllText($logFile, $text + "`r`n", $utf8) } catch { }
 }
 
+# What the board that comes up reads to tell how a restart with new code went.
+# Written before the old code is started again, so it is there when it boots.
+$script:judged = $false
+function Write-Verdict([bool]$ok, [string]$reason) {
+  if (-not $PullTarget -or $script:judged) { return }
+  try {
+    $dataDir = Join-Path $root 'server\data'
+    if ($env:HFSMON_DATA_DIR) { $dataDir = [IO.Path]::GetFullPath($env:HFSMON_DATA_DIR) }
+    $file = Join-Path $dataDir 'restart-result.json'
+    $json = @{ ok = $ok; reason = $reason } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($file + '.tmp', $json, $utf8)
+    Move-Item -LiteralPath ($file + '.tmp') -Destination $file -Force
+    $script:judged = $true
+  } catch { Say ("No se pudo anotar el resultado del reinicio: " + $_.Exception.Message) }
+}
+
 function Finish([int]$code) {
+  # Any way out that judged nothing is a restart that did not work.
+  Write-Verdict $false "the restart script failed (code $code); see hfs-monitor.restart.log"
   # Atomic: the front must never read a half-written (empty) result.
   try {
     $tmp = $resultFile + '.tmp'
@@ -248,8 +266,10 @@ try {
     $before = [string](& git -C $root rev-parse HEAD)
     if ((Invoke-Tool 'git' @('-C', $root, 'merge', '--ff-only', $PullTarget)) -ne 0) {
       Say 'No se pudo traer el codigo; el tablero arranca con el que habia.'
+      Write-Verdict $false 'git merge --ff-only failed; see hfs-monitor.restart.log'
       $before = ''
     } elseif (-not (Install-Changed $before $PullTarget)) {
+      Write-Verdict $false 'npm ci failed with the new code'
       Undo-Pull $before
       $before = ''
     }
@@ -259,7 +279,10 @@ try {
   if ($before -and $startCode -ne 0) {
     # Exit 2 is a failed web build: new server code over an old web is not kept.
     if ($startCode -eq 2) { $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60) }
+    $what = "start.ps1 failed (code $startCode) with the new code; see hfs-monitor.restart.log"
+    if ($startCode -eq 2) { $what = 'the web build failed with the new code' }
     Undo-Pull $before
+    Write-Verdict $false $what
     $before = ''
     $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
   }
@@ -283,8 +306,9 @@ try {
     Say 'El codigo nuevo no responde.'
     $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60)
     Undo-Pull $before
+    Write-Verdict $false "the new code did not answer: $why"
     $null = Invoke-Script 'start.ps1' @() ($FollowSeconds)
-    # The new board reports the rollback itself; this run still failed.
+    # The board on the old code reads the verdict; this run still failed.
     Finish 1
   }
   if (-not $ok) {
@@ -294,9 +318,11 @@ try {
     Finish 1
   }
   Say "El tablero responde en http://localhost:$Port (PID $boardPid)."
+  Write-Verdict $true ''
   if ($startCode -eq 2) { Finish 2 }
   Finish 0
 } catch {
   Say ("Fallo inesperado en el reinicio: " + $_.Exception.Message)
+  Write-Verdict $false ("the restart script failed: " + $_.Exception.Message)
   Finish 1
 }
