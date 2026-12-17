@@ -1,5 +1,6 @@
 import { machines, machineFor, ensureHome } from './machine.js';
 import { projectOf } from './projects.js';
+import { detectPackageManager, installCommand } from './pkgmanager.js';
 import {
   ensureCheckout, checkoutStatus, checkoutsBusy, checkoutHooks, projectRepo, resetCheckouts, assertArrivalAllowed,
 } from './checkout.js';
@@ -18,13 +19,13 @@ import {
  * is built here and in `checkout.js` from the registry: the repository is the
  * project's `repo` (`owner/name`, validated), the paths come from `machineFor`
  * (the runner's `~/src` convention or an explicit declaration), the install
- * command is one of a few fixed strings picked by which lockfile the checkout
- * has, and the arguments go through `exec`, never through a shell string.
+ * command is one of a few fixed strings picked by `packageManager` and the
+ * lockfile, and the arguments go through `exec`, never through a shell string.
  *
  * Safe to repeat: what already exists is never repeated. An existing checkout is
  * checked and fetched, not cloned again, and where there is a `node_modules` no
  * installer runs, on any machine, so an install the person made is never
- * touched. The one exception is a run that failed there: pnpm runs again in
+ * touched. The one exception is a run that failed there: pnpm, yarn and bun run again in
  * place, while npm (whose `npm ci` removes the folder) fails with
  * `partial_install`. How a run ended is forgotten by a board restart, so an
  * install a restart cut off counts as present.
@@ -49,39 +50,17 @@ export const prepareHooks = {
   installTimeoutMs: 20 * 60_000,
 };
 
-const NPM = { file: 'package-lock.json', label: 'npm', command: 'npm ci --no-audit --no-fund' };
-
-/** The install command for each lockfile, in order of preference. Fixed text, never built from input. */
-const POSIX_INSTALLERS = [
-  {
-    file: 'pnpm-lock.yaml',
-    label: 'pnpm',
-    // Where pnpm is missing this relies on corepack, which newer Node releases no
-    // longer ship; it reads `packageManager`, and the user-level dir needs no sudo.
-    // corepack does not create that dir, so on a fresh machine it is made first.
-    command: 'command -v pnpm >/dev/null 2>&1 || { mkdir -p "$HOME/.local/bin" && corepack enable --install-directory "$HOME/.local/bin"; }; '
-      + 'export PATH="$HOME/.local/bin:$PATH"; pnpm install --frozen-lockfile',
-  },
-  NPM,
-];
-
 /**
- * The same on Windows, where the shell is cmd.exe. pnpm has to be installed
- * already (`needs`): newer Node releases no longer ship corepack.
+ * The installer of the checkout's root lockfile, or null without one. npm keeps
+ * `npm ci`: here there is never a `node_modules` to lose. pnpm on Windows has to
+ * be installed already (`needs`), and so does any manager corepack cannot bring.
  */
-const WINDOWS_INSTALLERS = [
-  { file: 'pnpm-lock.yaml', label: 'pnpm', needs: 'pnpm', command: 'pnpm install --frozen-lockfile' },
-  NPM,
-];
-
-const installersFor = (platform) => (platform === 'win32' ? WINDOWS_INSTALLERS : POSIX_INSTALLERS);
-
-/** The installer of the first lockfile at the checkout's root, or null. */
 async function installerOf(machine) {
-  for (const candidate of installersFor(machine.platform)) {
-    if (await machine.fs.exists(machine.path.join(machine.repoPath, candidate.file))) return candidate;
-  }
-  return null;
+  const pm = await detectPackageManager(machine, machine.repoPath);
+  if (!pm.lockfile) return null;
+  if (pm.name === 'npm') return { label: 'npm', command: 'npm ci --no-audit --no-fund' };
+  const needs = machine.platform === 'win32' || pm.name === 'bun' ? pm.name : undefined;
+  return { label: pm.name, command: installCommand(pm, machine.platform), ...(needs ? { needs } : {}) };
 }
 
 /**
@@ -94,7 +73,7 @@ export function prepareStatus(machineName, projectId) {
 
 const hasNodeModules = (machine) => machine.fs.exists(machine.path.join(machine.repoPath, 'node_modules'));
 
-/** `npm`, `pnpm`, or null when the checkout has no lockfile. */
+/** `npm`, `pnpm`, `yarn`, `bun`, or null when the checkout has no lockfile. */
 export async function installerLabel(machine) {
   return (await installerOf(machine))?.label ?? null;
 }
@@ -186,10 +165,11 @@ async function install(machine, { push, setStep, started, lastOutcome }) {
   };
   if (there && (!retrying || !installer)) return present();
   if (!installer) {
-    push('no pnpm-lock.yaml or package-lock.json: nothing to install');
+    push('no lockfile: nothing to install');
     return 'nothing';
   }
-  if (installer.needs && !(await machine.exec('where', [installer.needs], { timeoutMs: checkoutHooks.probeTimeoutMs })).ok) {
+  const probe = machine.platform === 'win32' ? ['where', [installer.needs]] : ['which', [installer.needs]];
+  if (installer.needs && !(await machine.exec(...probe, { timeoutMs: checkoutHooks.probeTimeoutMs })).ok) {
     throw new PrepareError(
       `This project installs with ${installer.needs}, which is not installed on ${machine.name}: install it (npm install -g ${installer.needs}) and retry`,
       400,
