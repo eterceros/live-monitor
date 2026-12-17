@@ -900,7 +900,7 @@ export function requestUpgrade(body = {}, { loopback = false } = {}) {
 }
 
 function assertNoRestart() {
-  if (upgradeHooks.restartActive()) throw httpError(409, 'A board restart is under way or waiting: cancel it or let it finish');
+  if (upgradeHooks.restartActive()) throw httpError(409, 'A board restart is under way or waiting: cancel it or let it finish', { code: 'restart_active' });
 }
 
 async function createJob({
@@ -2297,6 +2297,13 @@ function watchLaptop() {
     job.state = 'failed';
     job.failedStep = job.step ?? 'laptop_launch';
     job.error = 'El script de actualización terminó sin dejar resultado';
+    // Cut between the commit and the push: the board runs it, origin does not have it.
+    const push = job.steps?.find((s) => s.name === 'laptop_push');
+    if (job.laptop?.commit && push?.state === 'running') {
+      push.state = 'warn';
+      job.laptop.pushed = false;
+      job.error += `; el commit ${short(job.laptop.commit)} quedó sin publicar: haz «git push» en la carpeta del tablero`;
+    }
     if (existsSync(path.join(upgradeHooks.root, '.hfs-monitor.update-incomplete'))) {
       job.error += '; la actualización quedó a medias: vuelve a pulsar Actualizar para repararla';
     }
@@ -2321,6 +2328,7 @@ const sendError = (res, e) => res.status(e.status ?? 500).json({
   error: e.message,
   ...(e.job !== undefined ? { job: e.job } : {}),
   ...(e.blockers ? { blockers: e.blockers } : {}),
+  ...(e.code ? { code: e.code } : {}),
 });
 
 /** `GET/POST /api/upgrade`, `/now`, `/cancel`, `/ack`. Mounted after the JSON body parser. */

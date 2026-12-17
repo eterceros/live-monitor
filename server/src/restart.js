@@ -281,7 +281,7 @@ export function restartRouter() {
     await looked;
     // A board on code not yet judged may be rolled back in a moment: the page
     // must go on waiting instead of taking it for the restarted board.
-    if (judging) return res.status(503).json({ error: 'The restart is still being checked' });
+    if (judging) return res.status(503).json({ error: 'The restart is still being checked', code: 'restart_checking' });
     res.json({
       state,
       busy: restartHooks.busy(),
@@ -326,7 +326,7 @@ export function restartRouter() {
       return res.status(409).json({ error: LOGIN_BUSY_MESSAGE, busy });
     }
     if (restartHooks.updatePending()) {
-      return res.status(409).json({ error: 'An update is pending: cancel it or let it finish', busy });
+      return res.status(409).json({ error: 'An update is pending: cancel it or let it finish', code: 'update_pending', busy });
     }
     // A new request starts clean, whether it waits or restarts now.
     lastFailure = null;

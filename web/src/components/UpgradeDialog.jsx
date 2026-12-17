@@ -274,6 +274,7 @@ function planItems(upgrade, onlyLaptop) {
       `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
       `${upgradeStepLabel('laptop_verify')}${sdk.cli ? ` (${sdk.cli})` : ''}`,
       upgradeStepLabel('laptop_bootstrap'),
+      upgradeStepLabel('laptop_commit'),
     ];
   items.push({ key: 'laptop', head: t.laptopHead, steps: laptopSteps });
   items.push({ key: 'restart', head: t.restartBoard });
@@ -483,7 +484,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
       if (!alive.current) return;
       if (e.status === 409 && e.data?.job) setJob(e.data.job);
       else if (Array.isArray(e.data?.blockers) && e.data.blockers.length) setRefused(e.data.blockers);
-      else setFailure(e.message);
+      else setFailure(e.data?.code === 'restart_active' ? t.restartActive : e.message);
     } finally {
       if (alive.current) setPosting(false);
     }

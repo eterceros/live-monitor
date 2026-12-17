@@ -92,8 +92,26 @@ if ($Watch -gt 0) {
   Start-Sleep -Seconds 3
   # A script that ended by itself removed its lock: nothing to do.
   $holder = 0
-  try { $holder = [int](([IO.File]::ReadAllText($lockFile) | ConvertFrom-Json).pid) } catch { }
+  $held = $null
+  try { $held = [IO.File]::ReadAllText($lockFile) | ConvertFrom-Json; $holder = [int]$held.pid } catch { }
   if ($holder -ne $Watch) { exit 0 }
+  # The start.ps1 the script had launched can outlive it, still installing,
+  # building or launching: let it finish before judging or repairing.
+  $starter = 0
+  try { $starter = [int]$held.startPid } catch { }
+  $s = $null
+  if ($starter -gt 0) { $s = Get-Process -Id $starter -ErrorAction SilentlyContinue }
+  if ($s) {
+    # A pid Windows handed out again started after it was recorded.
+    $reused = $false
+    try { $reused = ($s.StartTime.ToUniversalTime() -gt ([datetime]$held.startStartedAt).ToUniversalTime().AddSeconds(5)) } catch { }
+    if (-not $reused) { [void]$s.WaitForExit(660000) }
+  }
+  # The board the script was stopping may still be saving on its way out.
+  $deadline = (Get-Date).AddSeconds(90)
+  while ((Test-Path -LiteralPath $pidFile) -and (Test-BoardPidFile $pidFile).Ok -and ((Get-Date) -lt $deadline)) {
+    Start-Sleep -Seconds 2
+  }
 }
 if (-not $Force -and (Test-Path -LiteralPath $lockFile)) {
   $lockPid = 0

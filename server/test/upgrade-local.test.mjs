@@ -198,7 +198,7 @@ function runScript(s, extraArgs = [], { handOver = true } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [
       SCRIPT, '--job', s.id, '--unit', UNIT, '--port', String(port), '--root', s.board, '--data', s.data,
-      '--board-save-ms', handOver ? '10000' : '300', '--port-free-ms', '5000', '--guard-wait-ms', '0', '--start-wait-ms', '8000', ...extraArgs,
+      '--board-save-ms', handOver ? '10000' : '300', '--port-free-ms', '5000', '--guard-wait-ms', '0', '--start-wait-ms', '15000', ...extraArgs,
     ], { env: s.env, stdio: ['ignore', 'pipe', 'pipe'] });
     if (handOver && s.data) {
       const file = path.join(s.data, 'upgrade.json');

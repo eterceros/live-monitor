@@ -1110,6 +1110,16 @@ test('resumeOnBoot: waiting sigue, running falla en su paso, laptop espera al sc
   assert.equal(job.logTail.length, 40);
   assert.equal(job.logTail.at(-1).split(' ').slice(1).join(' '), 'falló en laptop_install: El script de actualización terminó sin dejar resultado');
 
+  // cut between the commit and the push: the message names the unpublished commit
+  job = await jobWith('laptop', {
+    id: `u-push${n}`, scriptPid: dead, step: 'laptop_push',
+    laptop: { commit: 'abcdef1234567', pushed: null }, steps: [{ name: 'laptop_push', state: 'running' }],
+  });
+  assert.equal(job.state, 'failed');
+  assert.match(job.error, /abcdef1 quedó sin publicar/);
+  assert.equal(job.laptop.pushed, false);
+  assert.equal(job.steps[0].state, 'warn');
+
   // done and failed stay until acknowledged
   job = await jobWith('done', { id: 'u-hecho1', endedAt: new Date().toISOString() });
   assert.equal(job.state, 'done');

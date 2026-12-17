@@ -716,6 +716,25 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
     }
   });
 
+  test('el vigilante espera al start.ps1 que el script muerto dejó en marcha', async () => {
+    const ctx = await makeSandbox('watch-start');
+    try {
+      const doomed = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 60000)']);
+      const starter = spawnNode(ctx, ['-e', 'setTimeout(() => {}, 120000)']);
+      const now = new Date().toISOString();
+      writeJson(path.join(ctx.repo, '.hfs-monitor.upgrading'), { pid: doomed.pid, startedAt: now, startPid: starter.pid, startStartedAt: now });
+      const launched = await runPs(ctx, 'start.ps1', ['-Watch', String(doomed.pid), '-Detach']);
+      assert.equal(launched.code, 0, launched.output);
+      doomed.kill();
+      await new Promise((r) => setTimeout(r, 15_000));
+      assert.equal(await answers(ctx.port), false, 'nothing starts while the other start.ps1 runs');
+      starter.kill();
+      assert.ok(await waitFor(() => answers(ctx.port), 90_000), 'then the watcher starts the board');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
   test('un push que se cuelga se corta: aviso, y el job termina en done', async () => {
     const ctx = await makeSandbox('pushhang', { pushHang: true });
     try {

@@ -721,7 +721,17 @@ function Step-Commit {
 # installed, and takes the rest with its next update. Returns $null when pushed,
 # else the reason.
 function Push-Merged {
+  # A run killed while merging left its worktree behind.
+  foreach ($old in @(Get-ChildItem -LiteralPath $logDir -Directory -Filter '*.merge' -ErrorAction SilentlyContinue)) {
+    [void](Invoke-Native $script:git @('worktree', 'remove', '--force', $old.FullName) -Quiet)
+  }
+  [void](Invoke-Native $script:git @('worktree', 'prune') -Quiet)
   $code = Invoke-Native $script:git @('fetch', 'origin', 'main') $PushTimeoutMs
+  if ($code -ne 0 -and -not $script:nativeTimedOut) {
+    # The board is live by now: its own fetch can hold the ref for a moment.
+    Start-Sleep -Seconds 3
+    $code = Invoke-Native $script:git @('fetch', 'origin', 'main') $PushTimeoutMs
+  }
   if ($code -ne 0) { return 'could not fetch origin/main' }
   # Already contains it: nothing moved, so a hook or a permission refused it.
   $code = Invoke-Native $script:git @('merge-base', '--is-ancestor', 'origin/main', 'HEAD') -Quiet
@@ -858,6 +868,11 @@ function Start-Board([int]$round) {
   $p = Start-Process -FilePath $powershellExe -ArgumentList $argv -WorkingDirectory $Root `
     -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
   $null = $p.Handle
+  # If this script is killed now, the watcher waits for that start.ps1.
+  try {
+    $held = [ordered]@{ pid = $PID; startedAt = $script:lockStartedAt; startPid = $p.Id; startStartedAt = (Get-NowIso) }
+    [IO.File]::WriteAllText($lockFile, (ConvertTo-Json -InputObject ([pscustomobject]$held) -Compress), $utf8)
+  } catch { Write-Log "could not record start.ps1 in the lock: $($_.Exception.Message)" }
   # start.ps1 builds the web first; that is minutes at worst, never forever.
   if (-not $p.WaitForExit(600000)) { Write-Log 'start.ps1 did not finish in 10 minutes' }
   Write-Log (Read-SharedText $out)
@@ -979,7 +994,8 @@ try {
       }
     } catch { }
   }
-  $lock = [ordered]@{ pid = $PID; startedAt = (Get-NowIso) }
+  $script:lockStartedAt = Get-NowIso
+  $lock = [ordered]@{ pid = $PID; startedAt = $script:lockStartedAt }
   [IO.File]::WriteAllText($lockFile, (ConvertTo-Json -InputObject ([pscustomobject]$lock) -Compress), $utf8)
   $script:lockWritten = $true
   Write-Log "upgrade.ps1 pid $PID, job $JobId, root $Root, port $Port"

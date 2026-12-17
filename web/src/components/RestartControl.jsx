@@ -36,6 +36,9 @@ const sayOf = (t, n) => {
   return fill(t[n.key], n.vars);
 };
 const said = (raw) => ({ raw });
+/** A refusal the server names by code is said in the reader's language. */
+const REFUSALS = { update_pending: 'updatePending', restart_checking: 'stillChecking' };
+const why = (e) => (REFUSALS[e.data?.code] ? { key: REFUSALS[e.data.code] } : said(e.message));
 
 /** A sentence that opens with a bold lead: `{lead}` is the hole the <strong> goes in. */
 const leadSentence = (template, lead) => splitAround(template, { lead }).map((p) => (
@@ -211,14 +214,14 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
       // What it is doing changed: the confirmation is asked again over the new list.
       setRunnerOpen(e.data?.changed
         ? { confirm: r.machine, failure: { key: 'runnerChanged' } }
-        : { confirm: null, failure: said(e.message) });
+        : { confirm: null, failure: why(e) });
     } finally {
       if (alive.current) setPosting(false);
     }
   };
 
   const dismissRunner = async () => {
-    try { await api.dismissRunnerRestart(); } catch (e) { if (alive.current) setNotice(said(e.message)); return; }
+    try { await api.dismissRunnerRestart(); } catch (e) { if (alive.current) setNotice(why(e)); return; }
     if (alive.current) { setRunners([]); setRunnerOpen(null); }
   };
 
@@ -231,7 +234,7 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
       if (!alive.current) return;
       // No answer at all: the board is already going down, so follow it back.
       if (e.status === undefined) setPhase('restarting');
-      else setNotice(said(e.message));
+      else setNotice(why(e));
       return;
     }
     if (!alive.current) return;
@@ -270,7 +273,7 @@ export default function RestartControl({ variant = 'chip', slot = null, onPicked
         setDialog(null);
         setPhase('restarting');
       } else {
-        const failure = e.status === 501 ? { key: 'notSupported' } : said(e.message);
+        const failure = e.status === 501 ? { key: 'notSupported' } : why(e);
         setDialog((d) => ({ busy: d?.busy ?? [], failure }));
       }
     } finally {
