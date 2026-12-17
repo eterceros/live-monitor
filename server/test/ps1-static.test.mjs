@@ -33,4 +33,18 @@ describe('windows scripts (static guards)', () => {
     for (const ok of ['Error: boom', 'TypeError [ERR_X]: bad', 'Error [ERR_MODULE_NOT_FOUND]: nope']) assert.match(ok, re);
     assert.doesNotMatch('throw new Error(zzWhy);', re);
   });
+  test('restart.ps1 clears its own marker whenever the code is back to what it was', () => {
+    const r = read('restart.ps1');
+    assert.match(r, /function Clear-OwnMarker/);
+    // failed fast-forward, failed npm ci, failed start, board that does not answer, and the good end
+    assert.ok((r.match(/^\s*Clear-OwnMarker\s*$/gm) ?? []).length >= 5, 'Clear-OwnMarker after every outcome');
+    assert.match(r, /\$script:ownMarker -and -not \$script:undoFailed/);
+  });
+
+  test('the start.ps1 watcher does not leave a marker silently when the board is already up', () => {
+    const s = read('start.ps1');
+    assert.match(s, /\$Watch -gt 0 -and \(Test-Path -LiteralPath \(Join-Path \$root '\.hfs-monitor\.update-incomplete'\)\)/);
+    assert.match(s, /update-incomplete\.note/);
+    assert.match(s, /Remove-Item -LiteralPath \$markerFile, "\$markerFile\.note"/);
+  });
 });

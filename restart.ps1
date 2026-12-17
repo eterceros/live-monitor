@@ -237,6 +237,15 @@ function Set-Marker([string]$before) {
   } catch { Say ("No se pudo escribir la marca de actualizacion: " + $_.Exception.Message) }
 }
 
+# The marker is this script's own and the code is back to what it was (or never
+# moved): nothing is left half applied, so it must not stay and offer a repair.
+function Clear-OwnMarker {
+  if ($script:ownMarker -and -not $script:undoFailed) {
+    Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
+    $script:ownMarker = $false
+  }
+}
+
 function Undo-Pull([string]$before) {
   Say "Se vuelve al codigo anterior ($before)."
   $after = [string](& git -C $root rev-parse HEAD)
@@ -286,10 +295,13 @@ try {
       Say 'No se pudo traer el codigo; el tablero arranca con el que habia.'
       Write-Verdict $false 'git merge --ff-only failed; see hfs-monitor.restart.log'
       $before = ''
+      # A failed fast-forward changes nothing: no marker to leave behind.
+      Clear-OwnMarker
     } elseif (-not (Install-Changed $before $PullTarget)) {
       Write-Verdict $false 'npm ci failed with the new code'
       Undo-Pull $before
       $before = ''
+      Clear-OwnMarker
     }
   }
 
@@ -306,6 +318,7 @@ try {
     Undo-Pull $before
     Write-Verdict $false $what
     $before = ''
+    Clear-OwnMarker
     $startCode = Invoke-Script 'start.ps1' $startArgs ($FollowSeconds)
   }
   if ($startCode -ne 0 -and $startCode -ne 2) { Say "start.ps1 fallo (codigo $startCode)."; Show-ErrTail; Finish 1 }
@@ -330,6 +343,7 @@ try {
     $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60)
     Undo-Pull $before
     Write-Verdict $false "the new code did not answer: $why"
+    Clear-OwnMarker
     $null = Invoke-Script 'start.ps1' $startArgs ($FollowSeconds)
     # The board on the old code reads the verdict; this run still failed.
     Finish 1
@@ -341,7 +355,7 @@ try {
   }
   Say "El tablero responde en http://localhost:$Port (PID $boardPid)."
   # Judged good (the new code, or the old one after a rollback that worked).
-  if ($script:ownMarker -and -not $script:undoFailed) { Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue }
+  Clear-OwnMarker
   Write-Verdict $true ''
   if ($startCode -eq 2) { Finish 2 }
   Finish 0

@@ -143,6 +143,17 @@ if (-not $Force -and (Test-Path -LiteralPath $lockFile)) {
 if (Test-Path -LiteralPath $pidFile) {
   $chk = Test-BoardPidFile $pidFile
   if ($chk.Ok) {
+    # The watcher found the new board already running while the marker is still
+    # there (the cut script had launched start.ps1, which ended with warnings:
+    # a failed web build leaves a board on a stale web/dist). It cannot repair
+    # under a running board, so it says so where the next person looks: the
+    # marker stays (the board keeps offering the update) and a note explains.
+    if ($Watch -gt 0 -and (Test-Path -LiteralPath (Join-Path $root '.hfs-monitor.update-incomplete'))) {
+      $note = 'The update was cut and the board is running on a web build or dependencies that may be stale; run stop.ps1 then start.ps1 (it repairs from the marker) or press Update again.'
+      Write-Host $note
+      try { [IO.File]::WriteAllText((Join-Path $root '.hfs-monitor.update-incomplete.note'), $note, (New-Object Text.UTF8Encoding($false))) } catch { }
+      exit 0
+    }
     Write-Host "hfs-monitor ya esta corriendo (PID $($chk.Pid)). Usa stop.ps1 primero."
     exit 1
   }
@@ -228,7 +239,7 @@ Write-Host 'Compilando el frontend...'
 $w = Invoke-Npm 'la compilacion del frontend' 'el tablero arranca con el web/dist que hubiera' @('run', 'build', '--prefix', (Join-Path $root 'web'))
 if ($w) { $warnings += $w }
 # Repaired only if the install and the build both worked; else it stays marked.
-if ($repaired -and -not $w) { Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue }
+if ($repaired -and -not $w) { Remove-Item -LiteralPath $markerFile, "$markerFile.note" -Force -ErrorAction SilentlyContinue }
 $ErrorActionPreference = 'Stop'
 foreach ($w in $warnings) { Write-Host $w }
 
@@ -285,7 +296,7 @@ Write-Host "hfs-monitor iniciado (PID $($chk.Pid)) -> http://localhost:$port"
 if ($NoRepair -and $warnings.Count -eq 0 -and (Test-Path -LiteralPath $markerFile)) {
   try {
     $m = [IO.File]::ReadAllText($markerFile) | ConvertFrom-Json
-    if ($m.phase -eq 'start') { Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue }
+    if ($m.phase -eq 'start') { Remove-Item -LiteralPath $markerFile, "$markerFile.note" -Force -ErrorAction SilentlyContinue }
   } catch { }
 }
 if ($warnings.Count -gt 0) {
