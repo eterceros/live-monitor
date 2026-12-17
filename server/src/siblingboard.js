@@ -95,3 +95,22 @@ export async function driveBoard(m, port, { target, seen = null, pollMs, waitMs,
     if (r?.status === 200 && r.body?.job?.id === job.id) job = r.body.job;
   }
 }
+
+/**
+ * Asks the local board to update and does not wait: for a caller that looks
+ * again later (a restart's runner sweep). The target is what the board itself
+ * would offer: the newer SDK when origin pins it, else the installed one (a
+ * code-only update). `{ outcome: 'asked' | 'current' | 'refused', detail }`.
+ */
+export async function askBoardToUpdate(m, port) {
+  const state = await boardApi(m, port, 'GET', '/api/upgrade');
+  if (state?.status !== 200) return { outcome: 'refused', detail: said(state) };
+  const { sdk, git } = state.body ?? {};
+  const target = sdk?.behind && git?.originSdk === sdk.latest ? sdk.latest : sdk?.current;
+  if (typeof target !== 'string') return { outcome: 'refused', detail: 'the local board does not say its SDK version' };
+  const asked = await boardApi(m, port, 'POST', '/api/upgrade', { target });
+  if (asked?.status === 400 && /nothing to update/.test(asked.body?.error ?? '')) return { outcome: 'current', detail: 'nothing to update' };
+  const job = asked?.body?.job;
+  if ((asked?.status === 202 && job) || (asked?.status === 409 && job && !FINISHED.includes(job.state))) return { outcome: 'asked', detail: job.id };
+  return { outcome: 'refused', detail: said(asked) };
+}

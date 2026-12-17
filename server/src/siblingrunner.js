@@ -120,14 +120,24 @@ export async function restartSibling({ root, boardUnit, units, run, force = fals
 
 /**
  * The last look, from the transient unit, before an unforced restart fires: a
- * session or server started since the decision keeps the runner as it is.
- * Short `exec` calls do not. Returns `restarted`, `busy` or `error`.
+ * session or server started since the decision keeps the runner as it is, and
+ * so does a command that outlives `execWaitMs` (an install, a build, tests).
+ * A command that ends within it is waited for. Returns `restarted`, `busy` or
+ * `error`.
  */
-export async function restartIfIdle({ unit, dataDir, run, procRoot = '/proc' }) {
+export async function restartIfIdle({
+  unit, dataDir, run, procRoot = '/proc', execWaitMs = 15_000, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+}) {
   const pid = await mainPid(run, unit);
   if (pid) {
-    const report = hostedReport({ unit, pid }, { dataDir, procRoot });
-    if (!report || report.items.some((c) => c.kind !== 'exec')) return 'busy';
+    const until = Date.now() + execWaitMs;
+    for (;;) {
+      const report = hostedReport({ unit, pid }, { dataDir, procRoot });
+      if (!report || report.items.some((c) => c.kind !== 'exec')) return 'busy';
+      if (!report.items.length) break;
+      if (Date.now() >= until) return 'busy';
+      await sleep(500);
+    }
   }
   return (await run('systemctl', ['--user', 'restart', unit])).code === 0 ? 'restarted' : 'error';
 }

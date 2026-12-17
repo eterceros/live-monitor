@@ -19,7 +19,7 @@ import { store } from './store.js';
 import { keyOf } from './keys.js';
 import { allHolders } from './projectchats.js';
 import { closeTaskSessions } from './pipeline.js';
-import { getUpgradeJob, idleReasons, upgradeHooks, upgradeRunning } from './upgrade.js';
+import { getUpgradeJob, idleReasons, upgradeHooks, upgradeRequesting, upgradeRunning } from './upgrade.js';
 import { ownUnit, startTransient, systemdUsable } from './systemd.js';
 import { checkLatest, codeHooks, spawnCodeRestart } from './restartcode.js';
 import { clearPending, clearVerdict, readPending, readVerdict, runnerHooks, runnerRestart, writePending } from './restartrunner.js';
@@ -39,7 +39,7 @@ export const restartHooks = {
   root: ROOT,
   upgrading: () => upgradeRunning(),
   // An update asked for and not finished, a waiting one included.
-  updatePending: () => ['waiting', 'running', 'laptop', 'finishing'].includes(getUpgradeJob()?.state),
+  updatePending: () => upgradeRequesting() || ['waiting', 'running', 'laptop', 'finishing'].includes(getUpgradeJob()?.state),
   // How long the new board waits for the restart script to say how it went.
   verdictMs: 300_000,
   verdictPollMs: 1_000,
