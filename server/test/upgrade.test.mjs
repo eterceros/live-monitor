@@ -789,6 +789,35 @@ test('un reinicio aceptado mientras se prepara el job lo rechaza: nunca quedan l
   }
 });
 
+test('el primero que llega gana: mientras se prepara el job, un reinicio espera y un reinicio ya activo rechaza al instante', async () => {
+  await noJob();
+  holdBoard();
+  const saved = { versions: upgrade.upgradeHooks.laptopVersions, restart: upgrade.upgradeHooks.restartActive };
+  try {
+    // An update asked first: while its check runs there is no job yet, but the slot is taken.
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    upgrade.upgradeHooks.laptopVersions = async () => { await gate; return saved.versions(); };
+    const first = upgrade.requestUpgrade({ target: LATEST });
+    assert.equal(upgrade.upgradeRequesting(), true, 'a restart must see the request');
+    release();
+    await first;
+    assert.equal(upgrade.upgradeRequesting(), false, 'the job holds the slot from here');
+    assert.equal(upgrade.getUpgradeJob().state, 'waiting');
+    upgrade.cancelUpgrade();
+    // A restart asked first: the update is refused at once, before any check.
+    upgrade.upgradeHooks.restartActive = () => true;
+    let looked = false;
+    upgrade.upgradeHooks.laptopVersions = async () => { looked = true; return saved.versions(); };
+    await assert.rejects(() => upgrade.requestUpgrade({ target: LATEST }), (e) => e.status === 409 && e.code === 'restart_active');
+    assert.equal(looked, false);
+    assert.equal(upgrade.upgradeRequesting(), false);
+  } finally {
+    Object.assign(upgrade.upgradeHooks, { laptopVersions: saved.versions, restartActive: saved.restart });
+    dropTasks();
+  }
+});
+
 test('mientras espera, tick y startChangeRequest no empiezan nada nuevo', async () => {
   await noJob();
   holdBoard();
@@ -1119,6 +1148,22 @@ test('resumeOnBoot: waiting sigue, running falla en su paso, laptop espera al sc
   assert.match(job.error, /abcdef1 quedó sin publicar/);
   assert.equal(job.laptop.pushed, false);
   assert.equal(job.steps[0].state, 'warn');
+
+  // cut earlier, in laptop_start, with the commit made and the push still to come
+  job = await jobWith('laptop', {
+    id: `u-start${n}`, scriptPid: dead, step: 'laptop_start',
+    laptop: { commit: 'fedcba9876543', pushed: null }, steps: [{ name: 'laptop_start', state: 'running' }],
+  });
+  assert.equal(job.state, 'failed');
+  assert.match(job.error, /fedcba9 quedó sin publicar/);
+  assert.equal(job.laptop.pushed, false);
+
+  // a push that did end is not announced as unpublished
+  job = await jobWith('laptop', {
+    id: `u-pushed${n}`, scriptPid: dead, step: 'laptop_start',
+    laptop: { commit: 'fedcba9876543', pushed: true }, steps: [{ name: 'laptop_push', state: 'ok' }],
+  });
+  assert.doesNotMatch(job.error, /sin publicar/);
 
   // done and failed stay until acknowledged
   job = await jobWith('done', { id: 'u-hecho1', endedAt: new Date().toISOString() });
@@ -2110,6 +2155,29 @@ test('the local board\'s restart found the runner busy: a warning, not a failed 
     const step = job.steps.find((x) => x.name === 'runner_restart');
     assert.equal(step.state, 'warn');
     assert.match(step.detail, /restarts it once it is free/);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('the local board left the runner restart pending (busy): msi does not restart it either', { skip: SHELL_SKIP }, async () => {
+  const { job: over } = await aheadOfBox();
+  const fake = await localBoard((req) => {
+    if (req.method === 'POST') {
+      git(['pull', '--ff-only', '--quiet', 'origin', 'main'], repos.box);
+      return [202, { job: { id: 'u-local', state: 'done', runnerRestart: { status: 'pending' } } }];
+    }
+    return [200, { idle: { reasons: [] } }];
+  });
+  try {
+    await jobWith('done', over);
+    await upgrade.upgradeRun();
+    const job = upgrade.getUpgradeJob();
+    assert.equal(job.state, 'done', job.error);
+    const step = job.steps.find((x) => x.name === 'runner_restart');
+    assert.equal(step.state, 'warn');
+    assert.match(step.detail, /restarts it once it is free/);
+    assert.doesNotMatch(readFileSync(upgrade.logFile(job.id), 'utf8'), /--unit=\S+-restart/, 'no restart scheduled from msi');
   } finally {
     await fake.close();
   }

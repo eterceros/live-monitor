@@ -102,7 +102,7 @@ test('hostedReport believes the runner\'s own file only for its own pid', () => 
   assert.equal(hostedReport({ pid: 78, unit: 'r.service' }, { dataDir: dir, procRoot: dir }), null, 'no such process: unknown');
 });
 
-test('restartIfIdle: a session started since keeps the runner; exec calls do not', async () => {
+test('restartIfIdle: a session started since keeps the runner; a short command is waited for, a long one keeps it', async () => {
   const dir = tempDir('hfsmon-guard-');
   const calls = [];
   const run = async (file, args) => { calls.push(args.join(' ')); return { code: 0, stdout: '77' }; };
@@ -110,7 +110,14 @@ test('restartIfIdle: a session started since keeps the runner; exec calls do not
   put({ claude: [{ pid: 5, cwd: '/w' }], daemons: [], exec: [] });
   assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run }), 'busy');
   assert.ok(!calls.some((c) => c.includes('restart')));
+  // A command that never ends within the wait keeps the runner.
   put({ claude: [], daemons: [], exec: [{ cwd: '/w' }] });
-  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run }), 'restarted');
+  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run, execWaitMs: 30, sleep: async () => { await new Promise((r) => { setTimeout(r, 10); }); } }), 'busy');
+  assert.ok(!calls.some((c) => c.includes('restart')));
+  // One that ends while it waits does not.
+  let looks = 0;
+  const sleep = async () => { looks += 1; if (looks === 2) put({ claude: [], daemons: [], exec: [] }); };
+  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run, execWaitMs: 60_000, sleep }), 'restarted');
+  assert.ok(looks >= 2);
   assert.ok(calls.includes('--user restart r.service'));
 });
