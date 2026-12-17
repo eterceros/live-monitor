@@ -789,6 +789,27 @@ test('un reinicio aceptado mientras se prepara el job lo rechaza: nunca quedan l
   }
 });
 
+test('una comprobación colgada no retiene el turno: la petición falla a su tiempo y un reinicio vuelve a poder pasar', async () => {
+  await noJob();
+  holdBoard();
+  const saved = { fetch: upgrade.upgradeHooks.fetchRegistry, ms: upgrade.upgradeHooks.timing.requestCheckMs };
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  try {
+    upgrade.upgradeHooks.timing.requestCheckMs = 80;
+    upgrade.upgradeHooks.fetchRegistry = async (...a) => { await gate; return saved.fetch(...a); };
+    await assert.rejects(() => upgrade.requestUpgrade({ target: LATEST }), /did not respond/);
+    assert.equal(upgrade.upgradeRequesting(), false, 'the slot is released when the check gives up');
+    assert.equal(upgrade.getUpgradeJob(), null);
+  } finally {
+    release();
+    Object.assign(upgrade.upgradeHooks, { fetchRegistry: saved.fetch });
+    upgrade.upgradeHooks.timing.requestCheckMs = saved.ms;
+    await upgrade.checkUpgrade({ fresh: true }).catch(() => {});
+    dropTasks();
+  }
+});
+
 test('el primero que llega gana: mientras se prepara el job, un reinicio espera y un reinicio ya activo rechaza al instante', async () => {
   await noJob();
   holdBoard();

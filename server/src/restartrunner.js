@@ -165,10 +165,11 @@ export function createRunnerRestart(hooks = runnerHooks) {
   let chain = Promise.resolve();
   const restarting = new Map(); // machine → { deadline, pid before }
   const askedBoard = new Map(); // machine → when the local board was asked to update
+  const waitingBoard = new Map(); // machine → when it first had to wait for that board (asked or not)
   const serial = (fn) => { const next = chain.then(fn); chain = next.catch(() => {}); return next; };
 
   const stop = () => { if (timer) clearInterval(timer); timer = null; };
-  const forget = () => { stop(); clearPending(); statuses = new Map(); restarting.clear(); askedBoard.clear(); };
+  const forget = () => { stop(); clearPending(); statuses = new Map(); restarting.clear(); askedBoard.clear(); waitingBoard.clear(); };
 
   const isCurrent = async (info, target) => {
     if (info?.commit === target) return true;
@@ -219,13 +220,15 @@ export function createRunnerRestart(hooks = runnerHooks) {
           // Looked at again on every sweep: that board brings it, asked once.
           const byHand = (error) => status(m.name, 'error', { error });
           if (!board) return byHand(`a local board runs from ${dir} and cannot be asked: update it by hand on dev-worker1`);
+          if (!waitingBoard.has(m.name)) waitingBoard.set(m.name, hooks.now());
           if (!askedBoard.has(m.name)) {
             const r = await hooks.askBoard(m, board.port);
             if (r.outcome === 'refused') return byHand(`the local board on ${dir} did not take the update (${r.detail}): update it by hand`);
             if (r.outcome === 'current') return byHand(`the local board on ${dir} says it is up to date but the folder lacks the new code: check it by hand`);
-            askedBoard.set(m.name, hooks.now());
+            // A board that did not answer, or is restarting, is asked again on the next sweep.
+            if (r.outcome === 'asked') askedBoard.set(m.name, hooks.now());
           }
-          if (hooks.now() - askedBoard.get(m.name) > hooks.boardWaitMs) {
+          if (hooks.now() - waitingBoard.get(m.name) > hooks.boardWaitMs) {
             return byHand(`the local board on ${dir} did not update in ${Math.round(hooks.boardWaitMs / 60_000)} min: update it by hand`);
           }
           return status(m.name, 'error', { retry: true, error: 'waiting for the dev-worker1 board to update its folder; it restarts this runner once that is done' });

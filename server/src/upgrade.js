@@ -134,6 +134,9 @@ export const upgradeHooks = {
     // that is merely slow to answer must be given the chance to answer, not
     // aborted by this ceiling in the middle of its own retrying.
     infoTimeoutMs: 20_000,
+    // The fresh check a request makes before it has a job: while it runs the slot
+    // is taken, so a hung one must not hold every restart off.
+    requestCheckMs: 60_000,
     donePollMs: 5000,
     // Longer than the `timeout 900` around `claude install`, so its own exit
     // code is what gets read.
@@ -929,7 +932,7 @@ async function createJob({
   if (upgradeHooks.loginRunning()) throw httpError(409, LOGIN_RUNNING_MESSAGE);
   assertNoRestart();
 
-  const state = await checkUpgrade({ fresh: true });
+  const state = await withTimeout(checkUpgrade({ fresh: true }), upgradeHooks.timing.requestCheckMs, 'the update check');
   let cli;
   let installable;
   let runnerOnly = false;

@@ -104,13 +104,18 @@ export async function driveBoard(m, port, { target, seen = null, pollMs, waitMs,
  */
 export async function askBoardToUpdate(m, port) {
   const state = await boardApi(m, port, 'GET', '/api/upgrade');
-  if (state?.status !== 200) return { outcome: 'refused', detail: said(state) };
+  // Nothing answered: the board may be restarting. Asked again on the next sweep.
+  if (!state) return { outcome: 'unreachable', detail: said(state) };
+  if (state.status !== 200) return { outcome: 'refused', detail: said(state) };
   const { sdk, git } = state.body ?? {};
   const target = sdk?.behind && git?.originSdk === sdk.latest ? sdk.latest : sdk?.current;
   if (typeof target !== 'string') return { outcome: 'refused', detail: 'the local board does not say its SDK version' };
   const asked = await boardApi(m, port, 'POST', '/api/upgrade', { target });
-  if (asked?.status === 400 && /nothing to update/.test(asked.body?.error ?? '')) return { outcome: 'current', detail: 'nothing to update' };
-  const job = asked?.body?.job;
-  if ((asked?.status === 202 && job) || (asked?.status === 409 && job && !FINISHED.includes(job.state))) return { outcome: 'asked', detail: job.id };
+  if (!asked) return { outcome: 'unreachable', detail: said(asked) };
+  if (asked.status === 400 && /nothing to update/.test(asked.body?.error ?? '')) return { outcome: 'current', detail: 'nothing to update' };
+  const job = asked.body?.job;
+  if ((asked.status === 202 && job) || (asked.status === 409 && job && !FINISHED.includes(job.state))) return { outcome: 'asked', detail: job.id };
+  // A restart under way on that board: it will answer again in a moment.
+  if (asked.status === 409 && asked.body?.code === 'restart_active') return { outcome: 'unreachable', detail: said(asked) };
   return { outcome: 'refused', detail: said(asked) };
 }
