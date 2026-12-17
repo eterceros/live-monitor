@@ -106,3 +106,12 @@ test('localBlockers: a Linux board also shows local commits and an origin/main w
   assert.deepEqual(codes(state({ git: { ...git, unpushed: 0, originSdk: '0.3.300' }, selfUpdate: { mode: 'follow' } })), []);
   assert.deepEqual(codes(state({ git: { ...git, branch: 'dev', dirty: ['x'] }, selfUpdate: { mode: 'follow' } })), ['branch', 'dirty', 'unpushed', 'bump']);
 });
+
+test('finishing es un trabajo en marcha, y código nuevo con el mismo SDK se ofrece', () => {
+  const sdk = { current: '0.3.1', latest: '0.3.1', behind: false, installable: true, manual: false };
+  const next = { checkedAt: '2026-01-02T00:00:00Z', sdk, git: { codeBehind: true } };
+  assert.equal(manualCheckOutcome(null, next).kind, 'offer');
+  assert.equal(manualCheckOutcome(null, { ...next, git: { codeBehind: false } }).kind, 'uptodate');
+  assert.equal(manualCheckOutcome(null, { ...next, job: { state: 'finishing' } }).kind, 'job');
+  assert.deepEqual(localBlockers({ ...next, git: { codeBehind: true, unpushed: 2 } }, false).map((b) => b.code), ['unpushed']);
+});

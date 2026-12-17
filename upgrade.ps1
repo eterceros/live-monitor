@@ -1,8 +1,10 @@
 # Laptop half of the board's SDK/CLI upgrade: the board spawns this script,
-# exits, and the script stops what is left, installs the new SDK, verifies its
-# native binary, updates remote/bootstrap.sh (and the PATH claude, only when
-# the job asks for it), commits, pushes and starts the board again. Every
-# step is reported in server\data\upgrade.json (the job) and
+# exits, and the script stops what is left, fast-forwards the checkout to
+# origin/main, installs the new SDK, verifies its native binary, updates
+# remote/bootstrap.sh, commits, pushes and starts the board again. A job
+# marked codeOnly installs and commits nothing: it takes origin/main's code.
+# The runners and the claude on PATH are the restarted board's work, not this
+# script's. Every step is reported in server\data\upgrade.json (the job) and
 # server\data\upgrade\<JobId>.log.
 #
 # ASCII only, deliberately. Windows PowerShell reads a BOM-less .ps1 as
@@ -19,8 +21,6 @@ param(
   [int]$PortFreeSec = 30,
   [int]$GuardWaitSec = 15,
   [int]$PushTimeoutMs = 60000,
-  # claude install, only when a job asks for the PATH claude.
-  [int]$ClaudeInstallTimeoutMs = 600000,
   [int]$StartWaitSec = 60,
   # Passed through to stop.ps1: the range of the port sweep.
   [int]$SweepPortFrom = 18080,
@@ -82,9 +82,9 @@ $script:endedAt = $null
 $script:job = $null
 $script:npm = $null
 $script:git = $null
-$script:claude = $null
 $script:headBefore = $null
 $script:installTouched = $false
+$script:pulled = $false
 $script:bootstrapEdited = $false
 $script:rollbackDone = $false
 $script:startBegun = $false
@@ -100,8 +100,6 @@ $script:nativeSeq = 0
 $NativeTimeoutMs = 600000          # git, stop.ps1
 $NpmTimeoutMs = 1200000            # each npm install; a timeout is a failure
 $VersionTimeoutMs = 20000          # claude.exe --version; a timeout is "no version"
-# claude install is a parameter: see $ClaudeInstallTimeoutMs above. A timeout
-# there is a warning, never a failure.
 
 function Get-NowIso { [DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'") }
 
@@ -285,14 +283,6 @@ function Resolve-Tool([string]$name) {
   return $null
 }
 
-function Resolve-Claude {
-  $c = Resolve-Tool 'claude'
-  if ($c) { return $c }
-  $fallback = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
-  if (Test-Path -LiteralPath $fallback) { return $fallback }
-  return $null
-}
-
 function Test-PortListening([int]$p) {
   return [bool](Get-NetTCPConnection -State Listen -LocalPort $p -ErrorAction SilentlyContinue)
 }
@@ -463,8 +453,7 @@ function Step-Guard {
 
   $script:npm = Resolve-Tool 'npm.cmd'
   $script:git = Resolve-Tool 'git.exe'
-  $script:claude = Resolve-Claude
-  Write-Log "npm: $($script:npm); git: $($script:git); claude: $($script:claude)"
+  Write-Log "npm: $($script:npm); git: $($script:git)"
   $missing = @()
   if (-not $script:npm) { $missing += 'npm.cmd' }
   if (-not $script:git) { $missing += 'git.exe' }
@@ -506,31 +495,102 @@ function Step-Guard {
   Set-Step 'laptop_guard' 'ok' "nothing runs from $serverDir"
 }
 
+# Whether a file differs between the commit the job started on and HEAD.
+function Test-Moved([string]$file) {
+  if (-not $script:pulled -or -not $script:headBefore) { return $false }
+  $code = Invoke-Native $script:git @('diff', '--quiet', $script:headBefore, 'HEAD', '--', $file) -Quiet
+  return ($code -ne 0)
+}
+
+# Brings the checkout to origin/main before anything is installed, so that a
+# version commit lands on top of it. A code-only job is nothing but this, so
+# there every problem fails it. An SDK job can do without: with no remote to
+# reach, or with local commits of its own, it carries on and Step-Push merges.
+function Step-Pull {
+  $codeOnly = Test-JobFlag 'codeOnly'
+  Set-Step 'laptop_pull' 'running' 'origin main'
+  $env:GIT_TERMINAL_PROMPT = '0'
+  $env:GCM_INTERACTIVE = 'never'
+  $code = Invoke-Native $script:git @('fetch', 'origin', 'main') $PushTimeoutMs
+  if ($script:nativeTimedOut -or $code -ne 0) {
+    if ($codeOnly) { Fail-Step 'laptop_pull' 'git fetch origin main failed' }
+    else { Set-Step 'laptop_pull' 'skipped' 'git fetch origin main failed; installing on the commit at hand' }
+    return
+  }
+  if ((Invoke-Native $script:git @('merge-base', '--is-ancestor', 'origin/main', 'HEAD') -Quiet) -eq 0) {
+    Set-Step 'laptop_pull' 'skipped' 'nothing to pull'
+    return
+  }
+  if ((Invoke-Native $script:git @('merge-base', '--is-ancestor', 'HEAD', 'origin/main') -Quiet) -ne 0) {
+    if ($codeOnly) { Fail-Step 'laptop_pull' 'the checkout has commits of its own: no fast-forward' }
+    else { Set-Step 'laptop_pull' 'skipped' 'local commits: origin/main is merged at push time' }
+    return
+  }
+  $code = Invoke-Native $script:git @('merge', '--ff-only', 'origin/main')
+  if ($code -ne 0) {
+    Fail-Step 'laptop_pull' "git merge --ff-only origin/main exited $code"
+    return
+  }
+  # From here a failure has to take the checkout back.
+  $script:pulled = $true
+  $script:installTouched = $true
+  Set-Step 'laptop_pull' 'ok' 'fast-forwarded to origin/main'
+}
+
+# npm ci in web/ when its lock moved: start.ps1 only installs a missing one.
+function Install-Web {
+  if (-not (Test-Moved 'web/package-lock.json')) { return $true }
+  $code = Invoke-Native $script:npm @('ci', '--prefix', 'web') $NpmTimeoutMs
+  return ((-not $script:nativeTimedOut) -and $code -eq 0)
+}
+
 function Step-Install {
   $sdk = [string]$script:job.target.sdk
-  Set-Step 'laptop_install' 'running' "@anthropic-ai/claude-agent-sdk@$sdk"
+  $codeOnly = Test-JobFlag 'codeOnly'
   $script:installTouched = $true
-  $code = Invoke-Native $script:npm @('install', "@anthropic-ai/claude-agent-sdk@$sdk", '--prefix', 'server') $NpmTimeoutMs
-  if ($script:nativeTimedOut) {
-    Fail-Step 'laptop_install' "npm install timed out after $([int]($NpmTimeoutMs / 1000)) s"
+  if ($codeOnly) {
+    Set-Step 'laptop_install' 'running' 'dependencies of the new code'
+    $did = 'unchanged'
+    if (Test-Moved 'server/package-lock.json') {
+      $code = Invoke-Native $script:npm @('ci', '--prefix', 'server') $NpmTimeoutMs
+      if ($script:nativeTimedOut -or $code -ne 0) {
+        Fail-Step 'laptop_install' "npm ci in server exited $code"
+        return
+      }
+      $did = 'npm ci'
+    }
+  } else {
+    Set-Step 'laptop_install' 'running' "@anthropic-ai/claude-agent-sdk@$sdk"
+    $code = Invoke-Native $script:npm @('install', "@anthropic-ai/claude-agent-sdk@$sdk", '--prefix', 'server') $NpmTimeoutMs
+    if ($script:nativeTimedOut) {
+      Fail-Step 'laptop_install' "npm install timed out after $([int]($NpmTimeoutMs / 1000)) s"
+      return
+    }
+    if ($code -ne 0) {
+      Fail-Step 'laptop_install' "npm install exited $code"
+      return
+    }
+    $did = "@anthropic-ai/claude-agent-sdk@$sdk"
+  }
+  if (-not (Install-Web)) {
+    Fail-Step 'laptop_install' 'npm ci in web failed'
     return
   }
-  if ($code -ne 0) {
-    Fail-Step 'laptop_install' "npm install exited $code"
-    return
-  }
-  Set-Step 'laptop_install' 'ok' "@anthropic-ai/claude-agent-sdk@$sdk"
+  Set-Step 'laptop_install' 'ok' $did
 }
 
 function Step-Verify {
   $sdk = [string]$script:job.target.sdk
   $cli = [string]$script:job.target.cli
+  if (Test-JobFlag 'codeOnly') { $cli = '' }
   Set-Step 'laptop_verify' 'running' "claude.exe $cli"
   $problem = Test-SdkBinary $cli
   $attempt = 1
   if ($problem) {
     Write-Log "attempt 1: $problem; npm install again"
-    [void](Invoke-Native $script:npm @('install', '--prefix', 'server') $NpmTimeoutMs)
+    $verb = 'install'
+    if (Test-JobFlag 'codeOnly') { $verb = 'ci' }
+    [void](Invoke-Native $script:npm @($verb, '--prefix', 'server') $NpmTimeoutMs)
     $attempt = 2
     $problem = Test-SdkBinary $cli
   }
@@ -545,78 +605,6 @@ function Step-Verify {
     return
   }
   Set-Step 'laptop_verify' 'ok' "claude.exe $cli (attempt $attempt)"
-}
-
-# A `claude install` that dies halfway leaves the file it was still writing in
-# the CLI's version folder behind, and the next run of the CLI trusts that
-# file. Looks at that one path - the version this job asked for, in the folder
-# the native installer keeps its binaries in (the sibling of the
-# .local\bin\claude.exe Resolve-Claude falls back to) - removes it when it is
-# an empty real file, and returns the sentence to add to the step's detail.
-# Empty, so the detail stays as it was, when there is nothing to say. A file
-# with bytes in it is named, never removed: only a person can tell a finished
-# binary from a truncated one. A link is left alone as well: .NET reports a
-# symlink's own length as 0, and removing it would remove a name the installer
-# did not write. Another version and the claude.exe on PATH are never touched.
-function Get-CliLeftoverNote([string]$version) {
-  if ($version -notmatch '^\d{1,4}\.\d{1,4}\.\d{1,6}$') { return '' }
-  if (-not $env:USERPROFILE) { return '' }
-  $path = Join-Path $env:USERPROFILE ".local\share\claude\versions\$version"
-  $item = $null
-  try { $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop } catch { return '' }
-  if ($item.PSIsContainer) { return '' }
-  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-    Write-Log "$path is a link, not a file the installer wrote: left alone"
-    return ''
-  }
-  if ($item.Length -ne 0) { return "; left the $($item.Length)-byte $path behind, check it by hand" }
-  try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } catch {
-    Write-Log "could not remove the 0-byte $path : $($_.Exception.Message)"
-    return ''
-  }
-  Write-Log "removed the 0-byte $path the dead install left behind"
-  return "; removed the 0-byte $path it left behind"
-}
-
-function Step-Cli {
-  $cli = [string]$script:job.target.cli
-  # The board never runs the claude on PATH: its sessions use the CLI inside
-  # the SDK, and the runner's CLAUDE_VERSION_WANTED is Step-Bootstrap's job.
-  # Installing over the PATH claude only disturbs the CLI a person has open -
-  # it shares the credentials file with live sessions - so it happens only when
-  # the job explicitly asks for it. A job without the field asks for nothing.
-  if (-not (Test-JobFlag 'updatePathCli')) {
-    Set-Step 'laptop_cli' 'skipped' "the job did not ask for the PATH claude to move to $cli; the board runs the SDK's own CLI"
-    return
-  }
-  Set-Step 'laptop_cli' 'running' "PATH claude to $cli if older"
-  $have = $null
-  if ($script:claude) { $have = Get-ExeVersion $script:claude }
-  if ($have -and ([version]$have -ge [version]$cli)) {
-    Set-Step 'laptop_cli' 'skipped' "PATH claude is already $have"
-    return
-  }
-  # A missing or broken PATH claude is installed by the SDK's own binary,
-  # which is the same CLI and was just verified.
-  $installer = $sdkBin
-  if ($have) { $installer = $script:claude }
-  $code = Invoke-Native $installer @('install', $cli) $ClaudeInstallTimeoutMs
-  if ($script:nativeTimedOut) {
-    $detail = "claude install $cli timed out after $([int]($ClaudeInstallTimeoutMs / 1000)) s; the PATH claude stays at $have"
-    Set-Step 'laptop_cli' 'warn' ($detail + (Get-CliLeftoverNote $cli))
-    return
-  }
-  if ($code -ne 0) {
-    $detail = "claude install $cli exited $code; the PATH claude stays at $have"
-    Set-Step 'laptop_cli' 'warn' ($detail + (Get-CliLeftoverNote $cli))
-    return
-  }
-  $after = Get-ExeVersion (Resolve-Claude)
-  if (-not $after -or ([version]$after -lt [version]$cli)) {
-    Set-Step 'laptop_cli' 'warn' "claude install $cli finished, but the PATH claude reports '$after'"
-    return
-  }
-  Set-Step 'laptop_cli' 'ok' "PATH claude $have -> $after"
 }
 
 function Step-Bootstrap {
@@ -736,20 +724,38 @@ function Invoke-Rollback {
   $script:rollbackDone = $true
   Set-Step 'laptop_rollback' 'running'
   $problems = @()
+  $codeOnly = Test-JobFlag 'codeOnly'
+  # The pulled code goes back too, unless a commit of this job already sits on
+  # it (and may be pushed): rewinding past that would lose it.
+  $rewound = $false
+  $webMoved = $false
+  if ($script:pulled -and -not $script:laptop.commit -and $script:headBefore) {
+    $webMoved = Test-Moved 'web/package-lock.json'
+    $serverMoved = Test-Moved 'server/package-lock.json'
+    $code = Invoke-Native $script:git @('reset', '--keep', $script:headBefore)
+    if ($code -ne 0) { $problems += "git reset --keep exited $code" }
+    else { $rewound = $true }
+  }
   $files = @('server/package.json', 'server/package-lock.json')
   if ($script:bootstrapEdited) { $files += 'remote/bootstrap.sh' }
   # From the commit the upgrade started on: identical to the index before the
   # commit step, and still right if the commit already happened.
   $from = @()
   if ($script:headBefore) { $from = @($script:headBefore) }
-  $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout') + $from + @('--') + $files)
-  if ($code -ne 0) { $problems += "git checkout exited $code" }
+  # A code-only job edits no package file, and must not dirty the lock.
+  $verb = 'ci'
+  if (-not $codeOnly) {
+    $verb = 'install'
+    $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout') + $from + @('--') + $files)
+    if ($code -ne 0) { $problems += "git checkout exited $code" }
+  }
+  if ($rewound -and $webMoved) { [void](Invoke-Native $script:npm @('ci', '--prefix', 'web') $NpmTimeoutMs) }
 
-  [void](Invoke-Native $script:npm @('install', '--prefix', 'server') $NpmTimeoutMs)
+  [void](Invoke-Native $script:npm @($verb, '--prefix', 'server') $NpmTimeoutMs)
   $problem = Test-SdkBinary ''
   if ($problem) {
-    Write-Log "after rollback: $problem; npm install again"
-    [void](Invoke-Native $script:npm @('install', '--prefix', 'server') $NpmTimeoutMs)
+    Write-Log "after rollback: $problem; npm $verb again"
+    [void](Invoke-Native $script:npm @($verb, '--prefix', 'server') $NpmTimeoutMs)
     $problem = Test-SdkBinary ''
   }
   if ($problem) { $problems += $problem }
@@ -845,11 +851,12 @@ function Invoke-Upgrade {
   if ($script:failedStep) { return }
   Step-Guard
   if ($script:failedStep) { return }
+  Step-Pull
+  if ($script:failedStep) { return }
   Step-Install
   if ($script:failedStep) { return }
   Step-Verify
-  if ($script:failedStep) { return }
-  Step-Cli
+  if ($script:failedStep -or (Test-JobFlag 'codeOnly')) { return }
   Step-Bootstrap
   if ($script:failedStep) { return }
   Step-Commit

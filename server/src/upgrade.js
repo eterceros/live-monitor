@@ -5,9 +5,10 @@ import express from 'express';
 import { isDirectLoopback } from './access.js';
 import { createRequire } from 'node:module';
 import {
-  existsSync, readFileSync, mkdirSync, rmSync, appendFileSync,
+  existsSync, readFileSync, mkdirSync, rmSync, appendFileSync, lstatSync,
 } from 'node:fs';
 import { writeDurableSync } from './durable.js';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { ROOT, DATA_DIR, config } from './config.js';
 import { store } from './store.js';
@@ -33,12 +34,15 @@ import { checkoutUse, checkoutUseProblems } from './procscan.js';
  * Upgrading the Claude Agent SDK, the CLI and the runner from the board.
  *
  * The board cannot restart itself — `stop.ps1` kills its whole process tree —
- * so the work is split in two. What can be done with the board alive happens
- * here: detection, the prechecks, waiting until nothing is running, and the
- * runners (CLI install outside the runner's cgroup, pull, restart through
- * systemd). Then the board closes its sessions, hands over to `upgrade.ps1`
- * and exits; the script replaces the SDK on the laptop and starts the board
- * again, which picks the result up in `resumeOnBoot`.
+ * so the work is split. The board does the detection, the prechecks and the
+ * wait until nothing is running; then it closes its sessions, hands over to
+ * `upgrade.ps1` and exits. The script brings the checkout to `origin/main`,
+ * replaces the SDK on the laptop, commits and pushes, and starts the board
+ * again. That new board picks the job up in `resumeOnBoot` and finishes it
+ * (`finishing`): the runners (CLI install outside the runner's cgroup, pull,
+ * restart through systemd) and then the `claude` on the laptop's PATH. The
+ * runners go last so that they get the commit this very job pushed. A
+ * runner-only job does that part without any handover.
  *
  * A board on Linux under a systemd user unit (`selfUpdate().mode` `follow`)
  * hands over to `upgrade-local.mjs` in a transient unit instead. It never
@@ -49,7 +53,7 @@ import { checkoutUse, checkoutUseProblems } from './procscan.js';
  * other platform cannot update itself, and says so before a job exists.
  *
  * The job lives in `server/data/upgrade.json`, shared with the script:
- * `waiting → running → laptop → done | failed`.
+ * `waiting → running → laptop → done → finishing → done | failed`.
  */
 
 const REGISTRY = 'https://registry.npmjs.org';
@@ -57,7 +61,7 @@ const NOTES_URL = 'https://github.com/anthropics/claude-agent-sdk-typescript/blo
 const TARGET_RE = /^0\.3\.\d{1,6}$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const JOB_ID_RE = /^u-[0-9a-z]+$/;
-const UNFINISHED = ['waiting', 'running', 'laptop'];
+const UNFINISHED = ['waiting', 'running', 'laptop', 'finishing'];
 const TERMINAL = ['done', 'failed'];
 const MAX_LOG_TAIL = 40;
 const CHECK_TTL_MS = 30_000;
@@ -67,13 +71,6 @@ const WAIT_RECHECK_MS = 15_000;
 // source carries no invisible character.
 const LEADING_BOM = new RegExp(`^${String.fromCharCode(0xfeff)}`);
 
-/** Files whose change between two commits means the runner's code changed. */
-export const RUNNER_PATHS = [
-  'server/runner.js', 'server/src/runner/', 'server/src/machine.js', 'server/src/runner-client.js',
-  'server/src/exec.js', 'server/src/config.js', 'server/src/systemd.js', 'remote/hfsmon-runner.service',
-  // The board plugin is loaded from the runner's own checkout, so a change there must reach it.
-  'plugins/',
-];
 /** What the laptop script commits; they must be clean before it starts. */
 export const LAPTOP_FILES = ['server/package.json', 'server/package-lock.json', 'remote/bootstrap.sh'];
 
@@ -114,6 +111,8 @@ export const upgradeHooks = {
   checkoutUse: () => checkoutUse(upgradeHooks.root),
   /** The port the board listens on: the Linux script health-checks it. */
   port: () => config.port,
+  /** Moves the `claude` on the laptop's PATH to `cli`; resolves with `{ ok, timedOut, detail }`. */
+  installPathCli: (cli, have) => installPathCli(cli, have),
   /** Linux: starts `upgrade-local.mjs` in a transient unit; resolves with its PID. */
   spawnLocalUpgrade: (opts) => spawnLocalUpgrade(opts),
   /**
@@ -250,7 +249,7 @@ checkoutHooks.holdsNewWork = upgradeHoldsNewWork;
 
 /** The runners or the laptop are being replaced right now. */
 export function upgradeRunning() {
-  return ['running', 'laptop'].includes(currentJob()?.state);
+  return ['running', 'laptop', 'finishing'].includes(currentJob()?.state);
 }
 
 /** Refuses with 409 while the upgrade runs. */
@@ -510,7 +509,10 @@ async function checkGit() {
   const main = await git(['rev-parse', '--verify', 'origin/main']);
   const originMain = main.ok && SHA_RE.test(main.stdout.trim()) ? main.stdout.trim() : null;
   let unpushed = null;
+  let behind = null;
   if (originMain) {
+    const missing = await git(['rev-list', '--count', 'HEAD..origin/main']);
+    if (missing.ok) behind = Number(missing.stdout.trim()) || 0;
     const count = await git(['rev-list', '--count', 'origin/main..HEAD']);
     if (count.ok) unpushed = Number(count.stdout.trim()) || 0;
   }
@@ -520,21 +522,22 @@ async function checkGit() {
       ? status.stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.slice(3).trim())
       : ['(git status falló)'],
     unpushed,
+    behind,
     originMain,
     fetchError: fetched.ok ? null : (lastLines(fetched.stderr) || 'git fetch falló'),
   };
-  if (follow) {
-    // What a Linux board would install: whatever `origin/main` pins.
-    const lock = originMain ? await git(['show', `origin/main:${SERVER_LOCK}`]) : null;
-    out.originSdk = lock?.ok ? pinnedSdk(lock.stdout) : null;
-  }
+  // What `origin/main` pins: what a Linux board would install, and what tells
+  // a code-only update (same SDK) from one that also moves the SDK.
+  const lock = originMain && (follow || behind > 0) ? await git(['show', `origin/main:${SERVER_LOCK}`]) : null;
+  out.originSdk = lock?.ok ? pinnedSdk(lock.stdout) : null;
   return out;
 }
 
 /**
  * How a runner's commit stands against the laptop's `origin/main`:
- * `current`, `behind` (an ancestor, with runner code changed in between),
- * `diverged` (not an ancestor: never pulled) or `unknown`.
+ * `current`, `behind` (an ancestor of it), `diverged` (not an ancestor: never
+ * pulled) or `unknown`. Any commit counts: a list of «runner files» left the
+ * box one SDK bump behind without ever saying so.
  */
 export async function compareRunnerCommit(sha, target) {
   if (!SHA_RE.test(String(sha ?? '')) || !SHA_RE.test(String(target ?? ''))) return 'unknown';
@@ -542,9 +545,7 @@ export async function compareRunnerCommit(sha, target) {
   if (!(await git(['cat-file', '-e', `${sha}^{commit}`])).ok) return 'unknown';
   if (sha === target) return 'current';
   if (!(await git(['merge-base', '--is-ancestor', sha, target])).ok) return 'diverged';
-  const diff = await git(['diff', '--name-only', sha, target, '--', ...RUNNER_PATHS]);
-  if (!diff.ok) return 'unknown';
-  return diff.stdout.trim() ? 'behind' : 'current';
+  return 'behind';
 }
 
 /** `runner` block of a machine: the running commit decides; null is unknown. */
@@ -578,6 +579,8 @@ async function checkMachines(originMain) {
 
 async function runCheck() {
   const [sdk, git] = await Promise.all([checkSdk(), checkGit()]);
+  // New code on origin/main that moves no SDK here: the board's own code.
+  git.codeBehind = Boolean(git.behind > 0 && sdk.current && git.originSdk === sdk.current);
   const found = await checkMachines(git.originMain);
   return { sdk, machines: found, git, checkedAt: iso() };
 }
@@ -795,7 +798,7 @@ async function followBlockers(git, target) {
   return blockers;
 }
 
-async function prechecks(state, { onlyLaptop, runnerOnly, target }) {
+async function prechecks(state, { onlyLaptop, runnerOnly, codeOnly = false, target }) {
   const blockers = [];
   const git = state.git ?? {};
   const self = selfUpdate();
@@ -813,8 +816,15 @@ async function prechecks(state, { onlyLaptop, runnerOnly, target }) {
     }
     const tools = process.platform === 'win32' ? ['npm.cmd', 'git', 'claude'] : ['npm', 'git', 'claude'];
     for (const tool of tools) {
+      // `claude` is only asked for by the SDK's own steps.
+      if (codeOnly && tool === 'claude') continue;
       if (!(await upgradeHooks.resolveTool(tool))) blockers.push({ code: 'missing_tool', tool, text: `no se encuentra ${tool} en el PATH` });
     }
+    // Code alone arrives by fast-forward, which local commits rule out.
+    if (codeOnly && git.unpushed > 0) {
+      blockers.push({ code: 'unpushed_commits', count: git.unpushed, text: `${git.unpushed} local commit(s) are not on origin/main: push or drop them first` });
+    }
+    if (codeOnly && git.fetchError) blockers.push({ code: 'fetch_failed', text: `git fetch origin main failed: ${git.fetchError}` });
   }
   if (!onlyLaptop) {
     for (const [name, m] of Object.entries(state.machines ?? {})) {
@@ -845,7 +855,7 @@ export function requestUpgrade(body = {}, { loopback = false } = {}) {
 }
 
 async function createJob({
-  target, onlyLaptop = false, force = false, updatePathCli = false,
+  target, onlyLaptop = false, force = false,
 }, { loopback }) {
   if (typeof target !== 'string' || !TARGET_RE.test(target)) {
     throw httpError(400, 'target must be a 0.3.N version');
@@ -864,6 +874,7 @@ async function createJob({
   let cli;
   let installable;
   let runnerOnly = false;
+  let codeOnly = false;
   if (forced) {
     if (target !== state.sdk.current) {
       throw httpError(400, `with force the target is the installed version (${state.sdk.current}), not ${target}`);
@@ -872,9 +883,11 @@ async function createJob({
   } else if (target === state.sdk.latest && state.sdk.behind) {
     ({ cli, installable } = state.sdk);
   } else if (target === state.sdk.current) {
-    // The SDK stays; only runners behind on code or CLI are brought up to it.
-    if (onlyLaptop === true || !runnersNeedingUpdate(state).length) throw httpError(400, 'nothing to update');
-    runnerOnly = true;
+    // The SDK stays: the board's code if origin/main moved, else only the
+    // runners behind on code or CLI.
+    codeOnly = Boolean(state.git?.codeBehind);
+    if (!codeOnly && (onlyLaptop === true || !runnersNeedingUpdate(state).length)) throw httpError(400, 'nothing to update');
+    runnerOnly = !codeOnly;
     // The fresh check above already described the installed version: three
     // registry requests not worth making twice. Unless it described a newer
     // one — `behind` means `state.sdk` speaks of `latest`, not of this target.
@@ -889,8 +902,8 @@ async function createJob({
   // installed version — whose Windows native package npm published by
   // definition — and the `npm ci` of `runner_code` runs with the box's own
   // reach: here `installable: false` only means this laptop cannot get to npm.
-  else if (!installable && !runnerOnly) blockers.push({ code: 'not_installable', text: `npm todavía no sirve ${target} para ${upgradeHooks.platform() === 'linux' ? 'Linux' : 'Windows'} o claude-code ${cli}` });
-  blockers.push(...await prechecks(state, { onlyLaptop: onlyLaptop === true, runnerOnly, target }));
+  else if (!installable && !runnerOnly && !codeOnly) blockers.push({ code: 'not_installable', text: `npm todavía no sirve ${target} para ${upgradeHooks.platform() === 'linux' ? 'Linux' : 'Windows'} o claude-code ${cli}` });
+  blockers.push(...await prechecks(state, { onlyLaptop: onlyLaptop === true, runnerOnly, codeOnly, target }));
   if (blockers.length) throw httpError(409, blockers.map((b) => b.text).join('; '), { blockers });
 
   const previous = await upgradeHooks.laptopVersions();
@@ -919,23 +932,10 @@ async function createJob({
      * not by a fresh look, so it does what the prechecks approved.
      */
     mode: runnerOnly ? null : selfUpdate().mode,
-    /**
-     * Whether `upgrade.ps1` also runs `claude install` over the `claude` on the
-     * laptop's PATH — Edson's interactive CLI. Off unless asked for, and never
-     * on by default, because that install does nothing for the board: the
-     * board's own sessions run the CLI bundled inside the SDK, and the
-     * `CLAUDE_VERSION_WANTED` the runner checks is written by `laptop_bootstrap`.
-     * What it does do is take up to ten minutes and share the credentials file
-     * with the sessions that are open while it runs (2026-09-24: it blew its
-     * 600 s deadline, was killed mid-install leaving a 0-byte binary in the
-     * versions folder, and very likely took a live session down with
-     * `OAuth session expired and could not be refreshed`).
-     *
-     * A runner-only job never starts `upgrade.ps1` at all, so the flag would be
-     * an announcement of something that cannot happen: it stays false there
-     * whatever was asked for.
-     */
-    updatePathCli: updatePathCli === true && !runnerOnly,
+    /** The board's code alone: `upgrade.ps1` installs and commits no SDK. */
+    codeOnly,
+    /** The runners and the PATH claude, done by the board that comes back (`finishing`). */
+    postLaptop: runnerOnly ? null : 'pending',
     force: forced,
     requestedAt: iso(),
     startedAt: null,
@@ -955,7 +955,9 @@ async function createJob({
   frozen = false;
   logLine(job, runnerOnly
     ? `pedida: solo los runners (${Object.keys(runners).join(', ')}), CLI ${cli}`
-    : `pedida: SDK ${previous.sdk} → ${target}, CLI ${cli}${job.onlyLaptop ? ', solo la portátil' : ''}${job.updatePathCli ? ', con el claude del PATH' : ''}${forced ? ', force' : ''}; ${state.git?.unpushed ?? 0} commit(s) sin push viajarán`);
+    : codeOnly
+      ? `pedida: solo código (${state.git.behind} commit(s) de origin/main), SDK ${target}${job.onlyLaptop ? ', solo la portátil' : ''}`
+      : `pedida: SDK ${previous.sdk} → ${target}, CLI ${cli}${job.onlyLaptop ? ', solo la portátil' : ''}${forced ? ', force' : ''}; ${state.git?.unpushed ?? 0} commit(s) sin push viajarán`);
   save();
   armWaiting();
   evaluateWaiting();
@@ -1061,42 +1063,134 @@ export const upgradeRun = () => runInFlight?.done ?? Promise.resolve();
 
 async function runJob(j) {
   try {
-    const names = j.onlyLaptop ? [] : Object.keys(j.runners ?? {});
-    if (j.onlyLaptop) {
-      const skipped = Object.values(machines()).filter((m) => m.kind === 'runner').map((m) => m.name);
-      if (skipped.length) {
-        const step = stepStart(j, 'runner_check', skipped.join(', '));
-        stepEnd(j, step, 'skipped', `solo la portátil: ${skipped.join(', ')} no se toca`);
-      }
-    }
-    for (const name of names) {
-      const m = machines()[name];
-      if (!m || m.kind !== 'runner') continue;
-      await upgradeRunner(j, m);
-    }
-    if (j.runnerOnly) {
-      // Nothing to hand over: the board keeps running, the job is over.
-      j.state = 'done';
-      j.step = null;
-      j.endedAt = iso();
-      logLine(j, 'runners al día; la portátil no se toca');
-      endJobSpan(j.id, 'ok');
-      save();
-      releaseGates();
+    // A board job hands over first: the runners follow from the board that
+    // comes back, once this job's commit is on origin/main.
+    if (!j.runnerOnly) {
+      await handover(j);
       return;
     }
-    await handover(j);
+    await afterLaptop(j);
   } catch (e) {
-    if (frozen) return;
-    j.state = 'failed';
-    j.failedStep = e.step ?? j.step ?? null;
-    j.error = e.message;
-    j.endedAt = iso();
-    logLine(j, `falló en ${j.failedStep}: ${e.message}`);
-    endJobSpan(j.id, 'failed', { failedStep: j.failedStep });
-    save();
-    releaseGates();
+    failJob(j, e);
   }
+}
+
+function failJob(j, e) {
+  if (frozen) return;
+  j.state = 'failed';
+  j.failedStep = e.step ?? j.step ?? null;
+  j.error = e.message;
+  j.endedAt = iso();
+  logLine(j, `falló en ${j.failedStep}: ${e.message}`);
+  endJobSpan(j.id, 'failed', { failedStep: j.failedStep });
+  save();
+  releaseGates();
+}
+
+/**
+ * The runners, then the PATH claude: what is left once the laptop is as it
+ * should be (or was never to be touched). Safe to run again after a restart:
+ * every step looks before it acts.
+ */
+async function afterLaptop(j) {
+  const names = j.onlyLaptop ? [] : Object.keys(j.runners ?? {});
+  if (j.onlyLaptop) {
+    const skipped = Object.values(machines()).filter((m) => m.kind === 'runner').map((m) => m.name);
+    if (skipped.length) {
+      const step = stepStart(j, 'runner_check', skipped.join(', '));
+      stepEnd(j, step, 'skipped', `solo la portátil: ${skipped.join(', ')} no se toca`);
+    }
+  }
+  // A commit that never left this machine cannot reach a box: its code would
+  // be pulled without the SDK bump it belongs to.
+  const noCode = j.laptop?.pushed === false;
+  for (const name of names) {
+    const m = machines()[name];
+    if (!m || m.kind !== 'runner') continue;
+    await upgradeRunner(j, m, { noCode });
+  }
+  await stepPathCli(j);
+  j.state = 'done';
+  j.step = null;
+  j.endedAt = iso();
+  if (j.postLaptop) j.postLaptop = 'done';
+  logLine(j, j.runnerOnly ? 'runners al día; la portátil no se toca' : 'actualización completa');
+  endJobSpan(j.id, 'ok');
+  save();
+  releaseGates();
+}
+
+/**
+ * The `claude` on the laptop's PATH, the person's own CLI. Last on purpose and
+ * with the gates still held: it shares the credentials file with the board's
+ * sessions (2026-09-24, a hung install took a live session down). Only a
+ * Windows board does it, and nothing that goes wrong here fails the job.
+ */
+async function stepPathCli(j) {
+  const cli = j.target?.cli;
+  if (upgradeHooks.platform() !== 'win32' || !isStrictVersion(cli)) return;
+  let have = null;
+  try { have = (await upgradeHooks.laptopVersions()).laptopCli ?? null; } catch { /* unreadable: install */ }
+  if (have && versionAtLeast(have, cli)) return;
+  const step = stepStart(j, 'laptop_cli', `claude ${have ?? '?'} → ${cli}`);
+  try {
+    const out = await upgradeHooks.installPathCli(cli, have);
+    if (out.ok) stepEnd(j, step, 'ok', `PATH claude ${have ?? '?'} → ${cli}`);
+    else stepEnd(j, step, 'warn', `${out.detail}; the PATH claude stays at ${have ?? '?'}`);
+  } catch (e) {
+    stepEnd(j, step, 'warn', `claude install ${cli} failed: ${e.message}`);
+  }
+}
+
+const PATH_CLI_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * A `claude install` that dies halfway can leave an empty binary in the
+ * versions folder, which the CLI then trusts. Only that: a file with bytes, or
+ * a link, is named and left for a person.
+ */
+export function cliLeftoverNote(version, home = homedir()) {
+  if (!isStrictVersion(version)) return '';
+  const file = path.join(home, '.local', 'share', 'claude', 'versions', version);
+  let stat;
+  try { stat = lstatSync(file); } catch { return ''; }
+  if (!stat.isFile()) return '';
+  if (stat.size !== 0) return `; left the ${stat.size}-byte ${file} behind, check it by hand`;
+  try { rmSync(file, { force: true }); } catch { return ''; }
+  return `; removed the 0-byte ${file} it left behind`;
+}
+
+/** `claude install <cli>`, killed with its whole tree after ten minutes. */
+export function installPathCli(cli, have, { command, timeoutMs = PATH_CLI_TIMEOUT_MS, home } = {}) {
+  // A missing or broken PATH claude is installed by the SDK's own binary.
+  const [file, ...first] = command ?? [have ? 'claude' : (bundledCliPath() ?? 'claude')];
+  const windows = process.platform === 'win32';
+  return new Promise((resolve) => {
+    let output = '';
+    let timedOut = false;
+    let settled = false;
+    const done = (ok, detail) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok, timedOut, detail: ok ? detail : `${detail}${cliLeftoverNote(cli, home)}` });
+    };
+    const child = spawn(file, [...first, 'install', cli], {
+      env: scriptEnv(), windowsHide: true, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (windows) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        else process.kill(-child.pid, 'SIGKILL');
+      } catch { child.kill('SIGKILL'); }
+      done(false, `claude install ${cli} timed out after ${Math.round(timeoutMs / 1000)} s`);
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { output = (output + d).slice(-4000); });
+    child.stderr.on('data', (d) => { output = (output + d).slice(-4000); });
+    child.on('error', (e) => done(false, `claude install ${cli} could not start: ${e.message}`));
+    child.on('close', (code) => done(code === 0, code === 0 ? lastLines(output) : `claude install ${cli} exited ${code}: ${lastLines(output)}`));
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,6 +1213,10 @@ function runnerShell(j, m) {
 const RUNNER_LOCK_CHECK = 'f=.hfs-monitor.upgrading; [ -f "$f" ] || exit 0; '
   + 'p=$(sed -n \'s/.*"pid":[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' "$f" | head -n 1); '
   + '[ -n "$p" ] && kill -0 "$p" 2>/dev/null && { echo "$p"; exit 3; }; exit 0';
+
+/** Prints the PIDs of a board (`node src/index.js`) running from this checkout. */
+const RUNNER_BOARD_CHECK = 'for p in /proc/[0-9]*; do [ "$(readlink "$p/cwd" 2>/dev/null)" = "$(pwd -P)/server" ] '
+  + '&& tr "\\0" " " < "$p/cmdline" 2>/dev/null | grep -q "src/index\\.js" && echo "${p#/proc/}"; done; exit 0';
 
 const FALLBACK_RUNNER_UNIT = 'hfsmon-runner.service';
 const UNIT_NAME_RE = /^[A-Za-z0-9@_.:-]+$/;
@@ -1373,7 +1471,7 @@ export async function awaitCliInstall(j, m, { cli, done, log }) {
   throw new Error(`${m.name} did not answer /info after installing claude ${cli}: it was unreachable for ${Math.round(restartTimeoutMs / 1000)} s (${watch.state.last})`);
 }
 
-async function upgradeRunner(j, m) {
+async function upgradeRunner(j, m, { noCode = false } = {}) {
   if (!JOB_ID_RE.test(j.id)) throw Object.assign(new Error(`invalid update id: ${j.id}`), { step: 'runner_check' });
   const rec = j.runners[m.name] ?? (j.runners[m.name] = { commitBefore: null, commitAfter: null, cliBefore: null, cliAfter: null });
   const sh = runnerShell(j, m);
@@ -1405,9 +1503,7 @@ async function upgradeRunner(j, m) {
     if (!(await sh('git merge-base --is-ancestor HEAD origin/main', { cwd: dir })).ok) {
       throw new Error(`HEAD ${short(head)} has diverged from origin/main ${short(target)}: not pulling`);
     }
-    const diff = await sh(`git diff --name-only HEAD origin/main -- ${RUNNER_PATHS.map(shq).join(' ')}`, { cwd: dir });
-    if (!diff.ok) throw new Error(`git diff failed: ${lastLines(diff.stderr)}`);
-    ctx.codeBehind = head !== target && diff.stdout.trim() !== '';
+    ctx.codeBehind = !noCode && head !== target;
     // Null is unknown, never "differs": only a known running commit that is
     // not the one on disk asks for a restart by itself.
     const running = typeof info.commit === 'string' && SHA_RE.test(info.commit) ? info.commit : null;
@@ -1461,6 +1557,10 @@ async function upgradeRunner(j, m) {
   let restarted = false;
   try {
     await withStep(j, 'runner_code', m.name, async (step) => {
+      if (noCode) {
+        stepEnd(j, step, 'warn', `${m.name}: el push falló, así que el código del runner no se toca; súbelo y vuelve a actualizar`);
+        return;
+      }
       if (!ctx.codeBehind) {
         stepEnd(j, step, 'skipped', `${m.name}: el código del runner está al día`);
         return;
@@ -1471,6 +1571,10 @@ async function upgradeRunner(j, m) {
       if (held.code === 3) {
         throw new Error(`a local board update holds .hfs-monitor.upgrading in ${ctx.dir} (pid ${held.stdout.trim()}): retry when it ends`);
       }
+      // A local board may be running from this very checkout (dev-worker1):
+      // the pull moves its files under it, and nothing here restarts it.
+      const boards = await sh(RUNNER_BOARD_CHECK, { cwd: ctx.dir, timeoutMs: 15_000 });
+      const localBoard = boards.ok ? boards.stdout.trim().split(/\s+/).filter(Boolean) : [];
       ctx.touched = true;
       const pulled = await sh('timeout 120 git pull --ff-only --quiet origin main', { cwd: ctx.dir, timeoutMs: 150_000 });
       if (!pulled.ok) throw new Error(`git pull --ff-only failed: ${lastLines(pulled.stderr) || `code ${pulled.code}`}`);
@@ -1483,7 +1587,12 @@ async function upgradeRunner(j, m) {
         const ci = await sh('npm ci --omit=dev', { cwd: m.path.join(ctx.dir, 'server'), timeoutMs: 900_000 });
         if (!ci.ok) throw new Error(`npm ci failed: ${lastLines(ci.stderr) || `code ${ci.code}`}`);
       }
-      stepEnd(j, step, 'ok', `${m.name}: ${short(ctx.head)} → ${short(head)}${lockChanged ? ' · npm ci' : ''}`);
+      const moved = `${m.name}: ${short(ctx.head)} → ${short(head)}${lockChanged ? ' · npm ci' : ''}`;
+      if (localBoard.length) {
+        stepEnd(j, step, 'warn', `${moved} · a local board also runs from ${ctx.dir} (pid ${localBoard.join(', ')}): restart it (and rebuild its web) by hand`);
+      } else {
+        stepEnd(j, step, 'ok', moved);
+      }
     });
 
     await withStep(j, 'runner_restart', m.name, async (step) => {
@@ -1830,10 +1939,29 @@ export function acknowledgeUpgrade(id) {
 let laptopTimer = null;
 let bootRetries = 0;
 
+/** The script did its part and the runners are still to be done. */
+const needsFinishing = (j) => j?.state === 'done' && j.postLaptop === 'pending';
+
+/** `done` from the script (or a `finishing` cut by a restart) → the rest of the job. */
+function startFinishing() {
+  const j = job;
+  j.state = 'finishing';
+  j.endedAt = null;
+  save();
+  const entry = { job: j, done: null };
+  runInFlight = entry;
+  entry.done = afterLaptop(j)
+    .catch((e) => failJob(j, e))
+    .finally(() => { if (runInFlight === entry) runInFlight = null; })
+    .catch((e) => console.error(`[upgrade] el trabajo ${j.id} murió: ${e.stack ?? e.message}`));
+}
+
 /**
  * What a board starting up does with the job it finds: a waiting one keeps
- * waiting; one cut in the runner steps failed there; one handed to the laptop
- * is watched until the script writes its result or is gone without one.
+ * waiting; a runner-only one cut in the runner steps failed there; one handed
+ * to the laptop is watched until the script writes its result or is gone
+ * without one; one the script finished, or cut while `finishing`, goes on with
+ * the runners.
  */
 export async function resumeOnBoot() {
   frozen = false;
@@ -1884,6 +2012,16 @@ export async function resumeOnBoot() {
     releaseGates();
   } else if (job.state === 'laptop') {
     watchLaptop();
+  } else if (job.state === 'finishing') {
+    for (const cut of (job.steps ?? []).filter((s) => s.state === 'running')) {
+      cut.state = 'warn';
+      cut.endedAt = iso();
+      cut.detail = `${cut.detail}: cut by a board restart, run again`;
+      closeOpenBoardSpans(undefined, { name: `upgrade:${cut.name}`, outcome: 'interrupted' });
+    }
+    startFinishing();
+  } else if (needsFinishing(job)) {
+    startFinishing();
   } else if (TERMINAL.includes(job.state)) {
     // The script (or an earlier board) already wrote the result: a span left
     // open by the handover ends at the job's real end, not at this boot.
@@ -1931,10 +2069,12 @@ function watchLaptop() {
     // handover (the script failed before stopping it) may write again.
     frozen = false;
     job = onDisk;
+    if (onDisk.id === id && needsFinishing(onDisk)) return startFinishing();
     if (onDisk.id === id && TERMINAL.includes(onDisk.state)) closeFinishedJobSpans(onDisk);
     else endJobSpan(id, 'interrupted');
     emitState();
     releaseGates();
+    return undefined;
   };
   const look = () => {
     const read = readJobFile();

@@ -6,7 +6,7 @@ import { useDialog } from '../useDialog.jsx';
 import { upgradeStepLabel } from '../status.js';
 import { localBlockers, selfUpdateMode } from '../upgradeOffer.js';
 import { useStrings } from '../i18n/useStrings.js';
-import { fill, plural, splitAround, strings } from '../i18n/index.js';
+import { fill, plural, strings } from '../i18n/index.js';
 
 /**
  * Upgrading the Claude SDK, the CLI on every machine and the runners' code,
@@ -22,7 +22,7 @@ import { fill, plural, splitAround, strings } from '../i18n/index.js';
  * window from a key press, and a repeat of that key must not start anything.
  */
 
-export const UNFINISHED = new Set(['waiting', 'running', 'laptop']);
+export const UNFINISHED = new Set(['waiting', 'running', 'laptop', 'finishing']);
 const FINISHED = new Set(['done', 'failed']);
 
 const short = (sha) => (sha ? String(sha).slice(0, 7) : '—');
@@ -83,7 +83,7 @@ export function upgradeChip(upgrade) {
   const { job, sdk } = upgrade;
   const runners = runnersOf(upgrade);
   const jobSdk = job?.target?.sdk ?? '?';
-  if (job && (job.state === 'running' || job.state === 'laptop')) {
+  if (job && ['running', 'laptop', 'finishing'].includes(job.state)) {
     return { tone: 'busy', spin: true, label: t.runningLabel, title: fill(t.runningTitle, { sdk: jobSdk, step: upgradeStepLabel(job.step, job.mode) }) };
   }
   if (job?.state === 'waiting') {
@@ -107,6 +107,7 @@ export function upgradeChip(upgrade) {
       title: fill(sdk.cli ? t.sdkTitleCli : t.sdkTitle, { current: sdk.current, latest: sdk.latest, cli: sdk.cli }),
     };
   }
+  if (upgrade.git?.codeBehind) return { tone: 'warn', icon: 'arrow-up', label: t.codeLabel, title: t.codeTitle };
   const behind = runners.filter((r) => r.runner?.status === 'behind');
   if (behind.length) return { tone: 'warn', icon: 'arrow-up', label: 'runner', title: fill(t.runnerBehindTitle, { names: behind.map((r) => r.name).join(', ') }) }; // i18n-ok: technical name
   // The blind spot this closes: the chip asked whether the runner's *code* was
@@ -191,43 +192,55 @@ function IssueList({ items, className }) {
 }
 
 /**
- * «Qué pasará», in the order the job does it. `pathCli` is the opt-in for
- * `laptop_cli`: the step is listed only when it was asked for, because the job
- * only runs it then.
+ * «Qué pasará», in the order the job does it: the board, then the runners,
+ * then the PATH claude.
  */
-function planItems(upgrade, onlyLaptop, pathCli) {
+function planItems(upgrade, onlyLaptop) {
   const t = strings().ops.upgrade.plan;
   const sdk = upgrade.sdk ?? {};
   const target = sdk.latest ?? sdk.current;
-  // With the SDK already current the server makes a runner-only job: the
-  // laptop is not touched, the board does not restart and nothing is committed.
-  const runnerOnly = !sdk.behind;
+  // With the SDK current and no new code the server makes a runner-only job:
+  // the board is not touched, does not restart and nothing is committed.
+  const codeOnly = !sdk.behind && Boolean(upgrade.git?.codeBehind);
+  const runnerOnly = !sdk.behind && !codeOnly;
   const follow = selfUpdateMode(upgrade) === 'follow';
   const items = [];
+  const runnerItems = [];
   for (const r of runnersOf(upgrade)) {
     // The same target the table paints and the gate counts: the pair of the
     // version that would be installed, or the machine's own `wanted` when the
     // check could not reach npm.
     const want = sdk.cli ?? r.wanted;
     const needsCli = Boolean(want) && !cliOk(r.claude, want);
-    const needsCode = r.runner?.status === 'behind';
+    // A version commit (or new code) leaves every runner behind, even one
+    // that is current right now.
+    const needsCode = r.runner?.status === 'behind' || (!runnerOnly && r.runner?.status !== 'diverged');
     const diverged = r.runner?.status === 'diverged';
     if (!needsCli && !needsCode && !diverged) continue;
     if (onlyLaptop) {
-      items.push({ key: `runner-${r.name}`, head: fill(t.onlyLaptopSkip, { name: r.name }), warn: true });
+      runnerItems.push({ key: `runner-${r.name}`, head: fill(t.onlyLaptopSkip, { name: r.name }), warn: true });
       continue;
     }
     const steps = [upgradeStepLabel('runner_check')];
     if (needsCli) steps.push(`${upgradeStepLabel('runner_cli')}: claude ${want}`);
-    if (needsCode) steps.push(`${upgradeStepLabel('runner_code')} (${short(r.runner?.commit)} → ${short(r.runner?.target)})`, upgradeStepLabel('runner_restart'));
-    items.push({
+    if (needsCode) {
+      const range = r.runner?.status === 'behind' ? ` (${short(r.runner?.commit)} → ${short(r.runner?.target)})` : '';
+      steps.push(`${upgradeStepLabel('runner_code')}${range}`, upgradeStepLabel('runner_restart'));
+    }
+    runnerItems.push({
       key: `runner-${r.name}`, head: `${r.name}:`, steps,
       note: diverged ? t.divergedNote : null,
     });
   }
+  // Only a Windows board updates the claude on its PATH, and only if older.
+  const want = sdk.cli ?? null;
+  const local = upgrade.machines?.local?.claude ?? null;
+  const pathCli = !follow && want
+    ? [{ key: 'path-cli', head: local ? fill(t.laptopOnlyIfOlder, { step: upgradeStepLabel('laptop_cli'), cli: want }) : upgradeStepLabel('laptop_cli') }]
+    : [];
   if (runnerOnly) {
-    if (!items.length) items.push({ key: 'nothing', head: t.nothing });
-    return items;
+    if (!runnerItems.length) return [{ key: 'nothing', head: t.nothing }];
+    return [...runnerItems, ...pathCli];
   }
   if (follow) {
     // Linux: the board takes what origin/main pins and commits nothing.
@@ -243,23 +256,27 @@ function planItems(upgrade, onlyLaptop, pathCli) {
     });
     items.push({ key: 'restart', head: t.restartBoard });
     items.push({ key: 'commit', head: t.followNote });
-    return items;
+    return [...items, ...runnerItems];
   }
-  const laptopSteps = [
-    upgradeStepLabel('laptop_stop'),
-    `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
-    `${upgradeStepLabel('laptop_verify')}${sdk.cli ? ` (${sdk.cli})` : ''}`,
-  ];
-  if (pathCli) laptopSteps.push(sdk.cli ? fill(t.laptopOnlyIfOlder, { step: upgradeStepLabel('laptop_cli'), cli: sdk.cli }) : upgradeStepLabel('laptop_cli'));
-  laptopSteps.push(upgradeStepLabel('laptop_bootstrap'));
+  const laptopSteps = codeOnly
+    ? [upgradeStepLabel('laptop_stop'), upgradeStepLabel('laptop_pull'), t.codeDependencies]
+    : [
+      upgradeStepLabel('laptop_stop'),
+      upgradeStepLabel('laptop_pull'),
+      `${upgradeStepLabel('laptop_install')} ${target ?? ''}`.trim(),
+      `${upgradeStepLabel('laptop_verify')}${sdk.cli ? ` (${sdk.cli})` : ''}`,
+      upgradeStepLabel('laptop_bootstrap'),
+    ];
   items.push({ key: 'laptop', head: t.laptopHead, steps: laptopSteps });
   items.push({ key: 'restart', head: t.restartBoard });
-  const unpushed = upgrade.git?.unpushed ?? 0;
-  items.push({
-    key: 'commit', head: t.commitHead,
-    note: unpushed > 0 ? plural(unpushed, t.unpushed) : null,
-  });
-  return items;
+  if (!codeOnly) {
+    const unpushed = upgrade.git?.unpushed ?? 0;
+    items.push({
+      key: 'commit', head: t.commitHead,
+      note: unpushed > 0 ? plural(unpushed, t.unpushed) : null,
+    });
+  }
+  return [...items, ...runnerItems, ...pathCli];
 }
 
 function VersionTable({ upgrade }) {
@@ -329,7 +346,6 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   const all = useStrings();
   const t = all.ops.upgrade;
   const [onlyLaptop, setOnlyLaptop] = useState(false);
-  const [updatePathCli, setUpdatePathCli] = useState(false);
   const [posting, setPosting] = useState(false);
   const [refused, setRefused] = useState(null);   // blockers from a 409 precheck
   const [failure, setFailure] = useState(null);
@@ -371,7 +387,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   // With nothing to install here, «Solo la portátil» leaves no work at all: the
   // plan reads «se omite» for every runner and the POST answers «nada que
   // actualizar». So it is offered only for a job that does install the SDK.
-  const offerOnlyLaptop = installsSdk && (offlineNames.length > 0 || refusedRunners.length > 0);
+  const offerOnlyLaptop = (installsSdk || Boolean(upgrade?.git?.codeBehind)) && (offlineNames.length > 0 || refusedRunners.length > 0);
   // A box that was checked and then stopped being offered — the state changed
   // under it — is not a choice any more: acting on it would skip the runners
   // with nothing said on screen. The checkbox itself only renders while offered,
@@ -382,21 +398,14 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
   // — an offline or diverged box stays out of it, server side too — and is not
   // offered «Solo la portátil» either, so it must not be disabled over one.
   const gatedByRunner = refusedRunners.length > 0 && offerOnlyLaptop && !skipRunners;
-  // The `claude` on the laptop's PATH is Edson's own interactive CLI, not the
-  // one the board's sessions use — that one comes inside the SDK. So the step
-  // is an opt-in, off by default, and only a job that runs the laptop's steps
-  // can offer it: a runner-only one never starts `upgrade.ps1`.
-  // A Linux board never touches the PATH claude: `upgrade-local.mjs` skips it.
-  const offerPathCli = installsSdk && selfUpdateMode(upgrade) !== 'follow';
-  // Same rule as `skipRunners`: a box checked before the state changed under it
-  // is not a choice any more, so what travels is what the reader can still see.
-  const withPathCli = updatePathCli && offerPathCli;
-
-  const nothingToDo = !sdk.behind && !runnersToUpdate(upgrade).length;
+  // New code on origin/main with the same SDK: the board updates, nothing is installed.
+  const codeOnly = !installsSdk && Boolean(upgrade?.git?.codeBehind);
+  const updatesBoard = installsSdk || codeOnly;
+  const nothingToDo = !updatesBoard && !runnersToUpdate(upgrade).length;
   // A board that cannot replace its own SDK says so before anything is asked;
   // a runner-only job does not need it to.
   const self = upgrade?.selfUpdate;
-  const cannotSelfUpdate = installsSdk && self?.mode === 'none'
+  const cannotSelfUpdate = updatesBoard && self?.mode === 'none'
     ? (self.reason === 'no_unit' ? t.disabled.noUnit : fill(t.disabled.unsupportedPlatform, { platform: self.platform ?? '?' }))
     : null;
   const disabledReason = !upgrade ? t.loading
@@ -439,7 +448,7 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
     setFailure(null);
     try {
       if (!active) {
-        const r = await api.requestUpgrade({ target, onlyLaptop: skipRunners, updatePathCli: withPathCli });
+        const r = await api.requestUpgrade({ target, onlyLaptop: skipRunners });
         setJob(r?.job);
       }
       if (now) {
@@ -597,20 +606,10 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
             </section>
           )}
 
-          {offerPathCli && (
-            <section className="upgrade-section">
-              <label className="upgrade-only-laptop upgrade-path-cli">
-                <input type="checkbox" checked={updatePathCli} onChange={(e) => setUpdatePathCli(e.target.checked)} />
-                <span>{splitAround(t.pathCli, { code: '' }).map((p) => (p.hole ? <code key={p.key}>{'claude'}</code> : <React.Fragment key={p.key}>{p.text}</React.Fragment>))}</span>
-              </label>
-              <p className="upgrade-muted">{t.pathCliNote}</p>
-            </section>
-          )}
-
           <section className="upgrade-section">
             <h4>{t.whatWillHappen}</h4>
             <ol className="upgrade-plan">
-              {planItems(upgrade, skipRunners, withPathCli).map((it) => (
+              {planItems(upgrade, skipRunners).map((it) => (
                 <li key={it.key} data-item={it.key} className={it.warn ? 'upgrade-warn' : ''}>
                   {it.head}
                   {it.steps && <ul>{it.steps.map((s) => <li key={s}>{s}</li>)}</ul>}

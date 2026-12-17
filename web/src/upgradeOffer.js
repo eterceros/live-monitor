@@ -4,7 +4,7 @@
 import { fill, plural, strings } from './i18n/index.js';
 
 // A job in these states is still going; mirrors UNFINISHED in UpgradeDialog.jsx.
-const RUNNING = new Set(['waiting', 'running', 'laptop']);
+const RUNNING = new Set(['waiting', 'running', 'laptop', 'finishing']);
 
 /**
  * The automatic offer's gates on the detection itself: nothing newer, nothing
@@ -57,6 +57,8 @@ export function manualCheckOutcome(prev, next) {
   if (next.job && RUNNING.has(next.job.state)) return { kind: 'job' };
   if (sdk.behind && sdk.installable && !sdk.manual) return { kind: 'offer', sdk };
   if (sdk.behind) return { kind: 'manual', current: sdk.current, latest: sdk.latest };
+  // Same SDK, but origin/main has code this board does not.
+  if (next.git?.codeBehind) return { kind: 'offer', sdk };
   return {
     kind: 'uptodate',
     versions: { sdk: sdk.current ?? null, latest: sdk.latest, cli: sdk.cli ?? null, machines: machinesOf(next.machines) },
@@ -73,7 +75,8 @@ export const selfUpdateMode = (upgrade) => upgrade?.selfUpdate?.mode ?? 'windows
 /**
  * What the last known git state already says the precheck will refuse. A
  * Linux board also needs origin/main to carry the target and nothing local
- * on top of it; a runner-only job (`installsSdk` false) needs neither.
+ * on top of it, and so does a code-only update on any board; a runner-only
+ * job (`installsSdk` false, no new code) needs neither.
  */
 export function localBlockers(upgrade, installsSdk = true) {
   const git = upgrade?.git ?? {};
@@ -81,7 +84,10 @@ export function localBlockers(upgrade, installsSdk = true) {
   const list = [];
   if (git.branch && git.branch !== 'main') list.push({ code: 'branch', text: fill(t.branch, { branch: git.branch }) });
   if ((git.dirty ?? []).length) list.push({ code: 'dirty', text: fill(t.dirty, { files: git.dirty.join(', ') }) });
-  if (installsSdk && selfUpdateMode(upgrade) === 'follow') {
+  if (!installsSdk && git.codeBehind && selfUpdateMode(upgrade) !== 'follow' && git.unpushed > 0) {
+    list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
+  }
+  if ((installsSdk || git.codeBehind) && selfUpdateMode(upgrade) === 'follow') {
     if (git.unpushed > 0) list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
     const target = upgrade?.sdk?.latest;
     if (target && git.originMain && git.originSdk !== target) {

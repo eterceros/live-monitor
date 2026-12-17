@@ -390,7 +390,7 @@ export const api = {
     if (!res.ok) throw Object.assign(new Error(data.error ?? res.statusText), { status: res.status, data });
     return data;
   },
-  requestUpgrade: ({ target, onlyLaptop = false, updatePathCli = false }) => send('/api/upgrade', { target, onlyLaptop, updatePathCli }),
+  requestUpgrade: ({ target, onlyLaptop = false }) => send('/api/upgrade', { target, onlyLaptop }),
   upgradeNow: () => send('/api/upgrade/now'),
   cancelUpgrade: () => send('/api/upgrade/cancel'),
   ackUpgrade: (id) => send('/api/upgrade/ack', { id }),
