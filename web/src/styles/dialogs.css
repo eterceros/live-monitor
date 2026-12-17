@@ -67,6 +67,8 @@
   .modal-foot { align-items: stretch; }
   .modal-foot .btn { width: 100%; justify-content: center; }
   .dlg-hint { margin-right: 0; }
+  /* Justified text leaves rivers of white on a phone-wide column. */
+  .modal-body :is(p, li), .dlg-c-note { text-align: left; hyphens: manual; }
 }
 
 /* The button Enter will press: ringed while it has the focus, and while the

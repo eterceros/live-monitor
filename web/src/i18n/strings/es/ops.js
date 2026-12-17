@@ -89,6 +89,7 @@ export default {
     stepIcons: { ok: 'hecho', failed: 'falló', warn: 'aviso', skipped: 'omitido' },
     stepRunning: 'en curso',
     stepSkipped: '{label} (omitido)',
+    stepUnchanged: 'sin cambios',
     noSteps: 'Todavía no ha empezado ningún paso.',
     plan: {
       onlyLaptopSkip: '{name}: se omite (solo la portátil)',

@@ -154,8 +154,10 @@ export const modelEffortLabel = (model, effort) => `${model || strings().shared.
  * in mode `follow` (a Linux board) reads `<name>_linux` where there is one:
  * there is no `claude.exe` to verify.
  */
-export function upgradeStepLabel(name, mode = null) {
+export function upgradeStepLabel(name, mode = null, codeOnly = false) {
   const labels = strings().shared.upgradeStep;
+  // A code-only job installs no SDK: its install and verify steps are about the dependencies.
+  if (codeOnly && Object.hasOwn(labels, `${name}_code`)) return labels[`${name}_code`];
   if (mode === 'follow' && Object.hasOwn(labels, `${name}_linux`)) return labels[`${name}_linux`];
   return Object.hasOwn(labels, name) ? labels[name] : String(name ?? '');
 }

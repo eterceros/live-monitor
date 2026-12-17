@@ -87,6 +87,7 @@ export default {
     stepIcons: { ok: 'done', failed: 'failed', warn: 'warning', skipped: 'skipped' },
     stepRunning: 'in progress',
     stepSkipped: '{label} (skipped)',
+    stepUnchanged: 'unchanged',
     noSteps: 'No step has started yet.',
     plan: {
       onlyLaptopSkip: '{name}: skipped (laptop only)',

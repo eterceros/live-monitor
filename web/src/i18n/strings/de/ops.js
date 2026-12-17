@@ -87,6 +87,7 @@ export default {
     stepIcons: { ok: 'erledigt', failed: 'fehlgeschlagen', warn: 'Warnung', skipped: 'übersprungen' },
     stepRunning: 'läuft',
     stepSkipped: '{label} (übersprungen)',
+    stepUnchanged: 'unverändert',
     noSteps: 'Noch kein Schritt hat begonnen.',
     plan: {
       onlyLaptopSkip: '{name}: übersprungen (nur Laptop)',
