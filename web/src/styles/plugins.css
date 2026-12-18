@@ -131,4 +131,4 @@
   .pl-chip { flex: none; }
   .pl-chip-btn { height: var(--h-sm); }
 }
-/* The narrowest phones give the chips a row of their own: see topbar.css. */
+/* On a phone the chips take a row of their own: see the end of topbar.css. */
