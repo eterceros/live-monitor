@@ -355,13 +355,20 @@ button.tb-chip:hover { background: var(--tint-neutral-hover); }
   .tb { gap: 2px; padding-left: 8px; padding-right: 4px; }
   .tb-identity { gap: 0; min-width: 76px; }
   .tb-picker { gap: 2px; padding-left: 4px; padding-right: 4px; }
-  /* The plugin chip may shrink (the machine name ellipsizes) instead of being cut.
-     These sit here, after the 780 px block above: at equal specificity the later rule
-     wins, and plugins.css is loaded before this file. */
-  .tb-live > .pl-chips { flex: 0 1 auto; min-width: 0; }
-  .tb-live .pl-chip { flex: 0 1 auto; min-width: 0; }
+}
+/* On a phone a plugin chip (machine name and install button) does not fit in what
+   the first row leaves the live zone, so while there is one the zone takes a
+   second row. Last in the file: at equal specificity the later rule wins. */
+@media (max-width: 780px) {
+  .tb:has(.pl-chips) { height: auto; min-height: var(--tb-h); flex-wrap: wrap; padding-top: 4px; padding-bottom: 4px; }
+  /* The project's name gives way so that the buttons stay on the first row. */
+  .tb:has(.pl-chips) > .tb-identity { flex: 1 1 0; }
+  .tb:has(.pl-chips) > .tb-search-zone { flex: 0 0 auto; }
+  .tb:has(.pl-chips) > .tb-live { order: 1; flex: 1 0 100%; justify-content: flex-end; }
+  .tb-live > .pl-chips { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .tb-live .pl-chip { flex: 0 1 auto; min-width: 0; max-width: 100%; }
   .tb-live .pl-chip-machine {
-    flex: 0 1 auto; min-width: 0; max-width: 8ch;
+    flex: 0 1 auto; min-width: 0; max-width: 24ch;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
 }

@@ -103,8 +103,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const scenario = JSON.parse(fs.readFileSync(path.join(here, 'scenario.json'), 'utf8'));
 fs.appendFileSync(path.join(here, 'npm-calls.log'), JSON.stringify(argv) + '\\n');
-// scenario.buildExit makes \`npm run build\` fail.
-if (argv[0] === 'run') process.exit(scenario.buildExit ?? 0);
+// scenario.buildExit makes \`npm run build\` fail; with buildFailsOnce only the
+// first one, as when the code the rollback goes back to builds fine.
+if (argv[0] === 'run') {
+  const builds = fs.readFileSync(path.join(here, 'npm-calls.log'), 'utf8').split('["run"').length - 1;
+  process.exit(scenario.buildFailsOnce && builds > 1 ? 0 : scenario.buildExit ?? 0);
+}
 // scenario.ciExit makes npm ci (the install start.ps1 does) fail.
 if (argv[0] === 'ci') process.exit(scenario.ciExit ?? 0);
 if (argv[0] !== 'install') process.exit(0);
@@ -699,7 +703,7 @@ describe('upgrade.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 },
       pushToOrigin(ctx, 'other-code', (dir) => fs.appendFileSync(path.join(dir, 'server', 'src', 'index.js'), '\n// pulled code\n'));
       const before = headOf(ctx);
       const file = path.join(ctx.tools, 'scenario.json');
-      writeJson(file, { ...JSON.parse(fs.readFileSync(file, 'utf8')), buildExit: 1 });
+      writeJson(file, { ...JSON.parse(fs.readFileSync(file, 'utf8')), buildExit: 1, buildFailsOnce: true });
       const { res } = await runUpgrade(ctx, { job: { codeOnly: true, target: { sdk: '0.3.272', cli: '2.1.272' } } });
       const job = readJob(ctx);
       assert.equal(res.code, 1, res.output);
