@@ -639,7 +639,9 @@ function Step-Verify {
   $sdk = [string]$script:job.target.sdk
   $cli = [string]$script:job.target.cli
   if (Test-JobFlag 'codeOnly') { $cli = '' }
-  Set-Step 'laptop_verify' 'running' "claude.exe $cli"
+  $what = 'claude.exe'
+  if ($cli) { $what = "claude.exe $cli" }
+  Set-Step 'laptop_verify' 'running' $what
   $problem = Test-SdkBinary $cli
   $attempt = 1
   if ($problem) {
@@ -660,7 +662,7 @@ function Step-Verify {
     Fail-Step 'laptop_verify' "attempt 3: $problem"
     return
   }
-  Set-Step 'laptop_verify' 'ok' "claude.exe $cli (attempt $attempt)"
+  Set-Step 'laptop_verify' 'ok' "$what (attempt $attempt)"
 }
 
 function Step-Bootstrap {
@@ -791,6 +793,8 @@ function Step-Push {
 # to where the job started: the pulled code, a merge and this job's commit.
 function Invoke-Rollback {
   $script:rollbackDone = $true
+  # From here the marker is no longer start.ps1's to clear: only a rollback that worked is.
+  if ($script:marker) { $script:marker['phase'] = 'rollback'; Save-Marker }
   Set-Step 'laptop_rollback' 'running'
   $problems = @()
   $codeOnly = Test-JobFlag 'codeOnly'
@@ -801,8 +805,10 @@ function Invoke-Rollback {
   if (-not $codeOnly) {
     $verb = 'install'
     # First the job's uncommitted edits: `reset --keep` refuses to move over a
-    # local change in a file the pull also touched. autocrlf off: LF stays LF.
-    $code = Invoke-Native $script:git (@('-c', 'core.autocrlf=false', 'checkout', 'HEAD', '--') + $files)
+    # local change in a file the pull also touched. The repo's own autocrlf: Git
+    # for Windows has it on, the fast-forward wrote CRLF, and overriding it here
+    # made reset --keep see every pulled file as modified (msi, 2026-12-17).
+    $code = Invoke-Native $script:git (@('checkout', 'HEAD', '--') + $files)
     if ($code -ne 0) { $problems += "git checkout HEAD exited $code" }
   }
   $undone = ''
@@ -813,7 +819,9 @@ function Invoke-Rollback {
   if ($script:headBefore -and $head -ne $script:headBefore) {
     $code = Invoke-Native $script:git @('diff', '--quiet', $script:headBefore, 'HEAD', '--', 'web/package-lock.json') -Quiet
     $webMoved = ($code -ne 0)
-    $code = Invoke-Native $script:git @('-c', 'core.autocrlf=false', 'reset', '--keep', $script:headBefore)
+    # Stat-only differences (line endings, timestamps) are not edits.
+    [void](Invoke-Native $script:git @('update-index', '-q', '--refresh') -Quiet)
+    $code = Invoke-Native $script:git @('reset', '--keep', $script:headBefore)
     if ($code -ne 0) { $problems += "git reset --keep exited $code" }
     elseif ($script:laptop.commit) {
       $undone = "; commit $($script:laptop.commit) undone (never pushed)"
@@ -830,7 +838,8 @@ function Invoke-Rollback {
     $problem = Test-SdkBinary ''
   }
   if ($problem) { $problems += $problem }
-  $script:laptop.rolledBack = $true
+  # True only when the checkout really went back (and the install matches it).
+  $script:laptop.rolledBack = ($problems.Count -eq 0)
 
   if ($problems.Count) {
     $msg = $problems -join '; '
@@ -896,7 +905,10 @@ function Save-BoardCrash {
   try { [IO.File]::WriteAllText((Join-Path $logDir "$JobId.board1.err.log"), $text, $utf8) } catch { }
   $lines = @($text -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
   foreach ($line in ($lines | Select-Object -Last 20)) { Write-Log "  board: $line" }
-  $cause = @($lines | Where-Object { $_ -match 'Error\b|ERR_' } | Select-Object -First 1)
+  # The error itself ("Error: ...", "TypeError [ERR_X]: ...") before a code
+  # fragment that merely mentions Error ("throw new Error(why);").
+  $cause = @($lines | Where-Object { $_ -match '^\s*([A-Za-z_.]*Error(\s*\[\w+\])?:|[A-Za-z_]*ERR_\w+)' } | Select-Object -First 1)
+  if (-not $cause.Count) { $cause = @($lines | Where-Object { $_ -match 'Error\b|ERR_' -and $_ -notmatch '^\s*(throw|at)\b' } | Select-Object -First 1) }
   if (-not $cause.Count) { $cause = @($lines | Select-Object -Last 1) }
   $first = ([string]$cause[0]).Trim()
   if ($first.Length -gt 300) { $first = $first.Substring(0, 300) }
@@ -922,6 +934,9 @@ function Stop-StartedBoard {
 
 function Step-Start {
   $script:startBegun = $true
+  # Install and build are done: if this script dies from here on, the start.ps1
+  # it launched may clear the marker itself once the board is up on complete code.
+  if ($script:marker -and -not $script:rollbackDone) { $script:marker['phase'] = 'start'; Save-Marker }
   Set-Step 'laptop_start' 'running' "start.ps1 -Force, port $Port"
   $answered = Start-Board 1
   # Up, but with the old web/dist or missing modules: not an update that worked.

@@ -62,7 +62,7 @@ test('the Linux hand-over starts upgrade-local --restart with its safety net', l
 const info = (commit, hosting = { claude: [], daemons: [], exec: [] }) => ({ commit, hosting, unit: 'r.service' });
 const session = { claude: [{ pid: 1, cwd: '/wt/issue-1' }], daemons: [], exec: [] };
 
-function world(first) {
+function world(first, extra = {}) {
   const w = { info: first, shell: [], now: 0 };
   const m = {
     name: 'box', path: path.posix,
@@ -83,6 +83,7 @@ function world(first) {
     upgrading: () => false,
     loginBusy: () => false,
     now: () => w.now,
+    ...extra,
   });
   writePending({ target: TARGET, from: HEAD });
   return w;
@@ -124,15 +125,64 @@ test('a runner that does not say what it hosts is never idle', () => {
   assert.deepEqual(cutOf({}), { idle: false, cut: null, signature: 'unknown' });
 });
 
-test('a runner checkout with a local board is never pulled from here', async () => {
+test('a runner checkout with a local board is never pulled from here: that board is asked once, and waited for', async () => {
   const board = { port: 7420, unit: 'live-monitor-board.service', root: '/srv/monitor' };
-  const w = world({ ...info(HEAD), board });
+  const asked = [];
+  const w = world({ ...info(HEAD), board }, {
+    askBoard: async (_m, port) => { asked.push(port); return { outcome: 'asked', detail: 'u-1' }; },
+    boardWaitMs: 60_000,
+  });
   await w.restart.check();
   await w.restart.check();
   assert.ok(!w.shell.some((s) => s.includes('git merge --quiet') || s.includes('npm ci')), w.shell.join('\n'));
   assert.equal(restarts(w), 0);
+  assert.deepEqual(asked, [7420], 'asked once, not on every sweep');
   assert.equal(w.restart.list()[0].status, 'error');
-  assert.match(w.restart.list()[0].error, /dev-worker1 board/);
+  assert.equal(w.restart.list()[0].retry, true);
+  assert.match(w.restart.list()[0].error, /waiting for the dev-worker1 board/);
+  // It never does: after the wait it is said, and the sweeps stop asking.
+  w.now = 61_000;
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].retry, undefined);
+  assert.match(w.restart.list()[0].error, /did not update in 1 min: update it by hand/);
+  assert.deepEqual(asked, [7420]);
+  await w.restart.dismiss();
+});
+
+test('a local board that did not answer is asked again on the next sweep, within the same wait', async () => {
+  const board = { port: 7420, unit: 'live-monitor-board.service', root: '/srv/monitor' };
+  const tries = [];
+  const w = world({ ...info(HEAD), board }, {
+    askBoard: async () => { tries.push(w.now); return tries.length < 3 ? { outcome: 'unreachable', detail: 'no answer' } : { outcome: 'asked', detail: 'u-1' }; },
+    boardWaitMs: 60_000,
+  });
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].retry, true, 'a board that is restarting is waited for');
+  w.now = 5_000;
+  await w.restart.check();
+  w.now = 10_000;
+  await w.restart.check();
+  assert.equal(tries.length, 3, 'asked again until it answered');
+  w.now = 12_000;
+  await w.restart.check();
+  assert.equal(tries.length, 3, 'once asked, not asked again');
+  // The wait counts from the first try, not from the one that was taken.
+  w.now = 61_000;
+  await w.restart.check();
+  assert.equal(w.restart.list()[0].retry, undefined);
+  assert.match(w.restart.list()[0].error, /did not update in 1 min/);
+  await w.restart.dismiss();
+});
+
+test('a local board that refuses, or cannot be asked, is reported by hand without retrying', async () => {
+  const board = { port: 7420, unit: 'live-monitor-board.service', root: '/srv/monitor' };
+  const w = world({ ...info(HEAD), board }, { askBoard: async () => ({ outcome: 'refused', detail: 'tracked files are modified' }) });
+  await w.restart.check();
+  const [s] = w.restart.list();
+  assert.equal(s.status, 'error');
+  assert.equal(s.retry, undefined);
+  assert.match(s.error, /tracked files are modified.*by hand/);
+  await w.restart.dismiss();
 });
 
 test('a restart the updater scheduled is given time before the board acts', async () => {

@@ -107,8 +107,12 @@ if ($Watch -gt 0) {
     try { $reused = ($s.StartTime.ToUniversalTime() -gt ([datetime]$held.startStartedAt).ToUniversalTime().AddSeconds(5)) } catch { }
     if (-not $reused) { [void]$s.WaitForExit(660000) }
   }
-  # The board the script was stopping may still be saving on its way out.
+  # The board the script was stopping may still be saving on its way out. Not
+  # when the script had already launched start.ps1: the board in the pid file is
+  # then the new one, and waiting 90 s for it to die ended in "already running"
+  # with the marker still there (msi, 2026-12-17).
   $deadline = (Get-Date).AddSeconds(90)
+  if ($starter -gt 0) { $deadline = Get-Date }
   while ((Test-Path -LiteralPath $pidFile) -and (Test-BoardPidFile $pidFile).Ok -and ((Get-Date) -lt $deadline)) {
     Start-Sleep -Seconds 2
   }
@@ -139,6 +143,17 @@ if (-not $Force -and (Test-Path -LiteralPath $lockFile)) {
 if (Test-Path -LiteralPath $pidFile) {
   $chk = Test-BoardPidFile $pidFile
   if ($chk.Ok) {
+    # The watcher found the new board already running while the marker is still
+    # there (the cut script had launched start.ps1, which ended with warnings:
+    # a failed web build leaves a board on a stale web/dist). It cannot repair
+    # under a running board, so it says so where the next person looks: the
+    # marker stays (the board keeps offering the update) and a note explains.
+    if ($Watch -gt 0 -and (Test-Path -LiteralPath (Join-Path $root '.hfs-monitor.update-incomplete'))) {
+      $note = 'The update was cut and the board is running on a web build or dependencies that may be stale; run stop.ps1 then start.ps1 (it repairs from the marker) or press Update again.'
+      Write-Host $note
+      try { [IO.File]::WriteAllText((Join-Path $root '.hfs-monitor.update-incomplete.note'), $note, (New-Object Text.UTF8Encoding($false))) } catch { }
+      exit 0
+    }
     Write-Host "hfs-monitor ya esta corriendo (PID $($chk.Pid)). Usa stop.ps1 primero."
     exit 1
   }
@@ -199,7 +214,7 @@ if ($repair) {
     Wait-LeftoverNpm $marker
     # Its own uncommitted edits of the package files (they were clean before).
     if ($marker.dirtied -and (Get-Command git -ErrorAction SilentlyContinue)) {
-      & git -C $root -c core.autocrlf=false checkout HEAD -- server/package.json server/package-lock.json remote/bootstrap.sh 2>&1 | Out-Host
+      & git -C $root checkout HEAD -- server/package.json server/package-lock.json remote/bootstrap.sh 2>&1 | Out-Host
     }
   }
   $ws = Invoke-Npm 'npm ci del servidor' 'el tablero arranca igualmente' @('ci', '--prefix', (Join-Path $root 'server'))
@@ -224,7 +239,7 @@ Write-Host 'Compilando el frontend...'
 $w = Invoke-Npm 'la compilacion del frontend' 'el tablero arranca con el web/dist que hubiera' @('run', 'build', '--prefix', (Join-Path $root 'web'))
 if ($w) { $warnings += $w }
 # Repaired only if the install and the build both worked; else it stays marked.
-if ($repaired -and -not $w) { Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue }
+if ($repaired -and -not $w) { Remove-Item -LiteralPath $markerFile, "$markerFile.note" -Force -ErrorAction SilentlyContinue }
 $ErrorActionPreference = 'Stop'
 foreach ($w in $warnings) { Write-Host $w }
 
@@ -275,6 +290,15 @@ foreach ($f in @($cfgFile, ([regex]::Replace($cfgFile, '\.json$', '.local.json')
   } catch { }
 }
 Write-Host "hfs-monitor iniciado (PID $($chk.Pid)) -> http://localhost:$port"
+# upgrade.ps1 may have died after installing and building: it launched this
+# start.ps1 (-NoRepair) with the marker in phase 'start', so a clean start here
+# is the proof that the update is complete. Any other phase is that script's.
+if ($NoRepair -and $warnings.Count -eq 0 -and (Test-Path -LiteralPath $markerFile)) {
+  try {
+    $m = [IO.File]::ReadAllText($markerFile) | ConvertFrom-Json
+    if ($m.phase -eq 'start') { Remove-Item -LiteralPath $markerFile, "$markerFile.note" -Force -ErrorAction SilentlyContinue }
+  } catch { }
+}
 if ($warnings.Count -gt 0) {
   foreach ($w in $warnings) { Write-Host $w }
   exit 2

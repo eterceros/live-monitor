@@ -131,3 +131,14 @@
   .pl-chip { flex: none; }
   .pl-chip-btn { height: var(--h-sm); }
 }
+/* A 390 px bar: the chip may shrink (the machine name ellipsizes) instead of being cut. */
+@media (max-width: 430px) {
+  /* topbar.css gives `.tb-live > *`, `.tb-live .pl-chip` and `.tb-live .pl-chip-machine`
+     `flex: none` (specificity 0,2,0), so these repeat the selectors under `.tb-live`. */
+  .pl-chips, .tb-live > .pl-chips { flex: 0 1 auto; min-width: 0; }
+  .pl-chip, .tb-live .pl-chip { flex: 0 1 auto; min-width: 0; }
+  .pl-chip-machine, .tb-live .pl-chip-machine {
+    flex: 0 1 auto; min-width: 0; max-width: 8ch;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}

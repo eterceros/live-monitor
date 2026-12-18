@@ -63,6 +63,8 @@ export default {
     laptop_install: 'instalar el SDK',
     laptop_verify: 'verificar claude.exe',
     laptop_verify_linux: 'verificar el claude del SDK',
+    laptop_install_code: 'instalar las dependencias si cambiaron',
+    laptop_verify_code: 'comprobar que el SDK instalado sigue completo',
     laptop_cli: 'actualizar el claude del PATH',
     laptop_bootstrap: 'subir la versión en bootstrap.sh',
     laptop_commit: 'commit',

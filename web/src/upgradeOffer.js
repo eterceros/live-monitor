@@ -96,6 +96,14 @@ export function localBlockers(upgrade, installsSdk = true) {
   const list = [];
   if (git.branch && git.branch !== 'main') list.push({ code: 'branch', text: fill(t.branch, { branch: git.branch }) });
   if ((git.dirty ?? []).length) list.push({ code: 'dirty', text: fill(t.dirty, { files: git.dirty.join(', ') }) });
+  // Offline: git could not reach origin, and the server refuses this update with that same line.
+  // Windows: an SDK update still works without the pull (upgrade.ps1 installs on
+  // the current commit); only a code-only update needs the fetch. Linux follows
+  // origin/main, so both need it.
+  const needsFetch = selfUpdateMode(upgrade) === 'follow' ? (installsSdk || git.codeBehind) : (!installsSdk && git.codeBehind);
+  if (git.fetchError && needsFetch) {
+    list.push({ code: 'fetch_failed', text: fill(t.fetchFailed, { error: String(git.fetchError).split(/\r?\n/).filter(Boolean).pop() ?? '' }) });
+  }
   if (!installsSdk && git.codeBehind && selfUpdateMode(upgrade) !== 'follow' && git.unpushed > 0) {
     list.push({ code: 'unpushed', text: plural(git.unpushed, t.unpushed) });
   }

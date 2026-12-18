@@ -78,3 +78,8 @@
 
 /* Running text in dialogs is justified, like the chat's. */
 .modal-body :is(p, li), .dlg-c-note { text-align: justify; hyphens: auto; }
+/* Justified text leaves rivers of white on a phone-wide column. After the rule above on
+   purpose: both have the same specificity, so the later one wins. */
+@media (max-width: 480px) {
+  .modal-body :is(p, li), .dlg-c-note { text-align: left; hyphens: manual; }
+}

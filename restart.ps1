@@ -222,11 +222,37 @@ function Install-Changed([string]$before, [string]$after) {
   return $true
 }
 
+# The half-applied marker, the same file upgrade.ps1 writes: a restart that
+# pulls code and installs can be cut halfway, and start.ps1 repairs from it.
+$markerFile = Join-Path $root '.hfs-monitor.update-incomplete'
+$script:ownMarker = $false
+$script:undoFailed = $false
+
+function Set-Marker([string]$before) {
+  if (Test-Path -LiteralPath $markerFile) { return }   # an older cut update: its repair stays start.ps1's
+  try {
+    $m = [ordered]@{ jobId = 'restart'; startedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); headBefore = $before; dirtied = $false; childPid = 0; childStartedAt = $null; phase = 'pull' }
+    [IO.File]::WriteAllText($markerFile, (ConvertTo-Json -InputObject ([pscustomobject]$m) -Compress), $utf8)
+    $script:ownMarker = $true
+  } catch { Say ("No se pudo escribir la marca de actualizacion: " + $_.Exception.Message) }
+}
+
+# The marker is this script's own and the code is back to what it was (or never
+# moved): nothing is left half applied, so it must not stay and offer a repair.
+function Clear-OwnMarker {
+  if ($script:ownMarker -and -not $script:undoFailed) {
+    Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
+    $script:ownMarker = $false
+  }
+}
+
 function Undo-Pull([string]$before) {
   Say "Se vuelve al codigo anterior ($before)."
   $after = [string](& git -C $root rev-parse HEAD)
-  if ((Invoke-Tool 'git' @('-C', $root, 'reset', '--keep', $before)) -ne 0) { Say 'git reset --keep fallo.'; return }
-  if (-not (Install-Changed $after $before)) { Say 'npm ci fallo tambien al volver.' }
+  # Line-ending-only differences are not edits (Git for Windows autocrlf).
+  [void](Invoke-Tool 'git' @('-C', $root, 'update-index', '-q', '--refresh'))
+  if ((Invoke-Tool 'git' @('-C', $root, 'reset', '--keep', $before)) -ne 0) { Say 'git reset --keep fallo.'; $script:undoFailed = $true; return }
+  if (-not (Install-Changed $after $before)) { Say 'npm ci fallo tambien al volver.'; $script:undoFailed = $true }
 }
 
 try {
@@ -264,18 +290,26 @@ try {
   $before = ''
   if ($PullTarget -match '^[0-9a-f]{40}$') {
     $before = [string](& git -C $root rev-parse HEAD)
+    Set-Marker $before
     if ((Invoke-Tool 'git' @('-C', $root, 'merge', '--ff-only', $PullTarget)) -ne 0) {
       Say 'No se pudo traer el codigo; el tablero arranca con el que habia.'
       Write-Verdict $false 'git merge --ff-only failed; see hfs-monitor.restart.log'
       $before = ''
+      # A failed fast-forward changes nothing: no marker to leave behind.
+      Clear-OwnMarker
     } elseif (-not (Install-Changed $before $PullTarget)) {
       Write-Verdict $false 'npm ci failed with the new code'
       Undo-Pull $before
       $before = ''
+      Clear-OwnMarker
     }
   }
 
-  $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+  # This script installed what the pull changed itself: start.ps1 must not
+  # redo it from the marker (an older cut update's marker is still its to repair).
+  $startArgs = @()
+  if ($script:ownMarker) { $startArgs = @('-NoRepair') }
+  $startCode = Invoke-Script 'start.ps1' $startArgs ($FollowSeconds)
   if ($before -and $startCode -ne 0) {
     # Exit 2 is a failed web build: new server code over an old web is not kept.
     if ($startCode -eq 2) { $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60) }
@@ -284,7 +318,8 @@ try {
     Undo-Pull $before
     Write-Verdict $false $what
     $before = ''
-    $startCode = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+    Clear-OwnMarker
+    $startCode = Invoke-Script 'start.ps1' $startArgs ($FollowSeconds)
   }
   if ($startCode -ne 0 -and $startCode -ne 2) { Say "start.ps1 fallo (codigo $startCode)."; Show-ErrTail; Finish 1 }
 
@@ -302,22 +337,25 @@ try {
     } catch { }
     Start-Sleep -Milliseconds 400
   }
+  if (-not $ok -and -not $why) { $why = "no respondio en $StartTimeoutSeconds s" }
   if (-not $ok -and $before) {
     Say 'El codigo nuevo no responde.'
     $null = Invoke-Script 'stop.ps1' @('-PortFrom', $PortFrom, '-PortTo', $PortTo, '-BoardPort', $Port) ($TimeoutSeconds + 60)
     Undo-Pull $before
     Write-Verdict $false "the new code did not answer: $why"
-    $null = Invoke-Script 'start.ps1' @() ($FollowSeconds)
+    Clear-OwnMarker
+    $null = Invoke-Script 'start.ps1' $startArgs ($FollowSeconds)
     # The board on the old code reads the verdict; this run still failed.
     Finish 1
   }
   if (-not $ok) {
-    if (-not $why) { $why = "no respondio en $StartTimeoutSeconds s" }
     Say "El tablero no responde en http://localhost:$Port ($why)."
     Show-ErrTail
     Finish 1
   }
   Say "El tablero responde en http://localhost:$Port (PID $boardPid)."
+  # Judged good (the new code, or the old one after a rollback that worked).
+  Clear-OwnMarker
   Write-Verdict $true ''
   if ($startCode -eq 2) { Finish 2 }
   Finish 0

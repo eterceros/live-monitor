@@ -169,8 +169,8 @@ function StepList({ job }) {
       {steps.map((s, i) => (
         <li key={`${s.name}-${i}`} className={`upgrade-step upgrade-step-${s.state}`} data-step={s.name}>
           <span className="upgrade-step-icon"><StepIcon state={s.state} /></span>
-          <span className="upgrade-step-label">{s.state === 'skipped' ? fill(t.stepSkipped, { label: upgradeStepLabel(s.name, job.mode) }) : upgradeStepLabel(s.name, job.mode)}</span>
-          {s.detail && <span className="upgrade-step-detail">{cleanLogLine(s.detail)}</span>}
+          <span className="upgrade-step-label">{s.state === 'skipped' ? fill(t.stepSkipped, { label: upgradeStepLabel(s.name, job.mode, job.codeOnly) }) : upgradeStepLabel(s.name, job.mode, job.codeOnly)}</span>
+          {s.detail && <span className="upgrade-step-detail">{s.detail === 'unchanged' ? t.stepUnchanged : cleanLogLine(s.detail)}</span>}
         </li>
       ))}
     </ul>
@@ -288,12 +288,12 @@ function planItems(upgrade, onlyLaptop) {
   return [...items, ...runnerItems, ...pathCli];
 }
 
-function VersionTable({ upgrade }) {
+function VersionTable({ upgrade, codeOnly = false }) {
   const t = useStrings().ops.upgrade;
   const sdk = upgrade.sdk ?? {};
   const machines = Object.entries(upgrade.machines ?? {});
   const rows = [];
-  rows.push({ key: 'sdk', machine: 'local', what: 'SDK', now: sdk.current, next: sdk.latest ?? sdk.current, state: sdk.behind ? t.states.newer : t.states.current, tone: sdk.behind ? 'warn' : 'ok' });
+  if (!codeOnly) rows.push({ key: 'sdk', machine: 'local', what: 'SDK', now: sdk.current, next: sdk.latest ?? sdk.current, state: sdk.behind ? t.states.newer : t.states.current, tone: sdk.behind ? 'warn' : 'ok' });
   for (const [name, m] of machines) {
     const want = sdk.cli ?? m.wanted;
     // The tone comes from the state code, never from the label that is shown.
@@ -603,9 +603,9 @@ export default function UpgradeDialog({ upgrade, onState, onClose }) {
           <section className="upgrade-section">
             <h4>
               {t.versions}
-              {sdk.notesUrl && <a className="upgrade-notes" href={sdk.notesUrl} target="_blank" rel="noreferrer">{t.releaseNotes} <Icon name="external"/></a>}
+              {sdk.notesUrl && !codeOnly && <a className="upgrade-notes" href={sdk.notesUrl} target="_blank" rel="noreferrer">{t.releaseNotes} <Icon name="external"/></a>}
             </h4>
-            <VersionTable upgrade={upgrade} />
+            <VersionTable upgrade={upgrade} codeOnly={codeOnly} />
           </section>
 
           {(failure || blockers.length > 0) && (

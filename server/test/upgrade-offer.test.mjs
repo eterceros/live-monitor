@@ -144,3 +144,19 @@ test('a precheck refusal is told by its code, and an unknown one keeps the serve
 test('a log line loses its colour codes and earlier redraws', () => {
   assert.equal(cleanLogLine('10%\r\u001b[32mdone\u001b[0m\r'), 'done');
 });
+
+test('localBlockers: an unreachable origin is listed before the button is pressed, for a job that fetches', () => {
+  const up = { ...state(), git: { branch: 'main', codeBehind: true, fetchError: 'fatal: unable to access\nfatal: Could not resolve host: github.com' } };
+  const list = localBlockers(up, false);
+  assert.deepEqual(list.map((b) => b.code), ['fetch_failed']);
+  assert.match(list[0].text, /Could not resolve host/);
+  assert.doesNotMatch(list[0].text, /unable to access/);
+  // A runner-only job never fetches the board's own origin.
+  assert.deepEqual(localBlockers({ ...up, git: { ...up.git, codeBehind: false } }, false), []);
+});
+
+test('localBlockers: on Windows an SDK update is not blocked by an unreachable origin', () => {
+  const up = { ...state(), selfUpdate: { mode: 'windows' }, git: { branch: 'main', codeBehind: true, fetchError: 'fatal: Could not resolve host: github.com' } };
+  assert.deepEqual(localBlockers(up, true).map((b) => b.code), []);
+  assert.deepEqual(localBlockers(up, false).map((b) => b.code), ['fetch_failed']);
+});

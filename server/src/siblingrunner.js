@@ -90,18 +90,18 @@ export function hostedReport(runner, { dataDir = null, ...opts } = {}) {
  * fires `RESTART_DELAY` later, after the caller got its answer), `busy` (left
  * pending; `cut` says what it would end, null when unknown) or `error`.
  */
-export async function restartSibling({ root, boardUnit, units, run, force = false, hosted = processReport, procRoot = '/proc', stamp = Date.now().toString(36), settleMs = 15_000, dataDir = path.join(root, 'server', 'data') }) {
+export async function restartSibling({ root, boardUnit, units, run, force = false, hosted = processReport, procRoot = '/proc', stamp = Date.now().toString(36), settleMs = 15_000, dataDir = path.join(root, 'server', 'data'), now = Date.now, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
   const runner = await findRunner({ root, boardUnit, units, run, procRoot });
   if (!runner) return { status: 'absent', unit: null, cut: [] };
   let report = null;
   // Plain commands (the msi board polling, a git read) come and go: give them
   // a moment to end before calling the runner busy.
-  const until = Date.now() + settleMs;
+  const until = now() + settleMs;
   for (;;) {
     try { report = await hosted(runner, { procRoot }); } catch { report = null; }
     const items = Array.isArray(report?.items) ? report.items : [];
-    if (force || !items.length || items.some((c) => c.kind !== 'exec') || Date.now() >= until) break;
-    await new Promise((resolve) => { setTimeout(resolve, 500); });
+    if (force || !items.length || items.some((c) => c.kind !== 'exec') || now() >= until) break;
+    await sleep(500);
   }
   const cut = Array.isArray(report?.items) ? report.items : null;
   if (!force && (!cut || cut.length)) return { status: 'busy', unit: runner.unit, cut };
@@ -120,14 +120,24 @@ export async function restartSibling({ root, boardUnit, units, run, force = fals
 
 /**
  * The last look, from the transient unit, before an unforced restart fires: a
- * session or server started since the decision keeps the runner as it is.
- * Short `exec` calls do not. Returns `restarted`, `busy` or `error`.
+ * session or server started since the decision keeps the runner as it is, and
+ * so does a command that outlives `execWaitMs` (an install, a build, tests).
+ * A command that ends within it is waited for. Returns `restarted`, `busy` or
+ * `error`.
  */
-export async function restartIfIdle({ unit, dataDir, run, procRoot = '/proc' }) {
+export async function restartIfIdle({
+  unit, dataDir, run, procRoot = '/proc', execWaitMs = 15_000, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now = Date.now,
+}) {
   const pid = await mainPid(run, unit);
   if (pid) {
-    const report = hostedReport({ unit, pid }, { dataDir, procRoot });
-    if (!report || report.items.some((c) => c.kind !== 'exec')) return 'busy';
+    const until = now() + execWaitMs;
+    for (;;) {
+      const report = hostedReport({ unit, pid }, { dataDir, procRoot });
+      if (!report || report.items.some((c) => c.kind !== 'exec')) return 'busy';
+      if (!report.items.length) break;
+      if (now() >= until) return 'busy';
+      await sleep(500);
+    }
   }
   return (await run('systemctl', ['--user', 'restart', unit])).code === 0 ? 'restarted' : 'error';
 }

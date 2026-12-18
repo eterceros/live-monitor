@@ -134,6 +134,9 @@ export const upgradeHooks = {
     // that is merely slow to answer must be given the chance to answer, not
     // aborted by this ceiling in the middle of its own retrying.
     infoTimeoutMs: 20_000,
+    // The fresh check a request makes before it has a job: while it runs the slot
+    // is taken, so a hung one must not hold every restart off.
+    requestCheckMs: 60_000,
     donePollMs: 5000,
     // Longer than the `timeout 900` around `claude install`, so its own exit
     // code is what gets read.
@@ -894,10 +897,19 @@ let requestChain = Promise.resolve();
  * second hears about it with 409.
  */
 export function requestUpgrade(body = {}, { loopback = false } = {}) {
-  const next = requestChain.then(() => createJob(body ?? {}, { loopback }));
+  // The slot is taken here, synchronously: `createJob` spends one or two seconds
+  // in a fresh check before a job exists, and a restart accepted in that gap
+  // used to win over the request that came first.
+  try { assertNoRestart(); } catch (e) { return Promise.reject(e); }
+  requesting += 1;
+  const next = requestChain.then(() => createJob(body ?? {}, { loopback })).finally(() => { requesting -= 1; });
   requestChain = next.catch(() => null);
   return next;
 }
+
+/** A request for an update is being looked at and has no job yet: a restart must wait its turn. */
+let requesting = 0;
+export const upgradeRequesting = () => requesting > 0;
 
 function assertNoRestart() {
   if (upgradeHooks.restartActive()) throw httpError(409, 'A board restart is under way or waiting: cancel it or let it finish', { code: 'restart_active' });
@@ -920,7 +932,7 @@ async function createJob({
   if (upgradeHooks.loginRunning()) throw httpError(409, LOGIN_RUNNING_MESSAGE);
   assertNoRestart();
 
-  const state = await checkUpgrade({ fresh: true });
+  const state = await withTimeout(checkUpgrade({ fresh: true }), upgradeHooks.timing.requestCheckMs, 'the update check');
   let cli;
   let installable;
   let runnerOnly = false;
@@ -1684,6 +1696,11 @@ async function upgradeRunner(j, m, { noCode = false } = {}) {
         stepEnd(j, step, 'skipped', `${m.name}: no hace falta reiniciar`);
         return;
       }
+      if (ctx.restartPending) {
+        rec.commitAfter = ctx.info.commit ?? null;
+        stepEnd(j, step, 'warn', `${m.name}: busy, left on its previous code; the dev-worker1 board restarts it once it is free`);
+        return;
+      }
       ctx.touched = !delegated;
       restarted = true;
       // The local board's updater may have scheduled it already: the pid to
@@ -1787,6 +1804,8 @@ async function updateThroughBoard(j, m, sh, ctx, step, sibling) {
   }
   ctx.newHead = head;
   ctx.restartScheduled = result.job?.runnerRestart?.status === 'scheduled';
+  // Busy there: that board listed it and keeps it pending, with its own force.
+  ctx.restartPending = result.job?.runnerRestart?.status === 'pending';
   stepEnd(j, step, 'ok', `${m.name}: ${short(ctx.head)} → ${short(head)}, done by the local board`);
 }
 
@@ -2299,8 +2318,10 @@ function watchLaptop() {
     job.error = 'El script de actualización terminó sin dejar resultado';
     // Cut between the commit and the push: the board runs it, origin does not have it.
     const push = job.steps?.find((s) => s.name === 'laptop_push');
-    if (job.laptop?.commit && push?.state === 'running') {
-      push.state = 'warn';
+    // The push now follows the start, so a cut in `laptop_start` (or anywhere
+    // before the push ended) leaves the same thing: say which commit.
+    if (job.laptop?.commit && job.laptop.pushed !== true && push?.state !== 'ok' && push?.state !== 'warn') {
+      if (push) push.state = 'warn';
       job.laptop.pushed = false;
       job.error += `; el commit ${short(job.laptop.commit)} quedó sin publicar: haz «git push» en la carpeta del tablero`;
     }

@@ -355,4 +355,13 @@ button.tb-chip:hover { background: var(--tint-neutral-hover); }
   .tb { gap: 2px; padding-left: 8px; padding-right: 4px; }
   .tb-identity { gap: 0; min-width: 76px; }
   .tb-picker { gap: 2px; padding-left: 4px; padding-right: 4px; }
+  /* The plugin chip may shrink (the machine name ellipsizes) instead of being cut.
+     These sit here, after the 780 px block above: at equal specificity the later rule
+     wins, and plugins.css is loaded before this file. */
+  .tb-live > .pl-chips { flex: 0 1 auto; min-width: 0; }
+  .tb-live .pl-chip { flex: 0 1 auto; min-width: 0; }
+  .tb-live .pl-chip-machine {
+    flex: 0 1 auto; min-width: 0; max-width: 8ch;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
 }

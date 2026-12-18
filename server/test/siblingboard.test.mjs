@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { boardBusy, driveBoard, validBoard } from '../src/siblingboard.js';
+import { askBoardToUpdate, boardBusy, driveBoard, validBoard } from '../src/siblingboard.js';
 import { hostedReport, restartIfIdle } from '../src/siblingrunner.js';
 import { tempDir } from './teardown.mjs';
 
@@ -102,7 +102,7 @@ test('hostedReport believes the runner\'s own file only for its own pid', () => 
   assert.equal(hostedReport({ pid: 78, unit: 'r.service' }, { dataDir: dir, procRoot: dir }), null, 'no such process: unknown');
 });
 
-test('restartIfIdle: a session started since keeps the runner; exec calls do not', async () => {
+test('restartIfIdle: a session started since keeps the runner; a short command is waited for, a long one keeps it', async () => {
   const dir = tempDir('hfsmon-guard-');
   const calls = [];
   const run = async (file, args) => { calls.push(args.join(' ')); return { code: 0, stdout: '77' }; };
@@ -110,7 +110,40 @@ test('restartIfIdle: a session started since keeps the runner; exec calls do not
   put({ claude: [{ pid: 5, cwd: '/w' }], daemons: [], exec: [] });
   assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run }), 'busy');
   assert.ok(!calls.some((c) => c.includes('restart')));
+  // A command that never ends within the wait keeps the runner.
   put({ claude: [], daemons: [], exec: [{ cwd: '/w' }] });
-  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run }), 'restarted');
+  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run, execWaitMs: 30, sleep: async () => { await new Promise((r) => { setTimeout(r, 10); }); } }), 'busy');
+  assert.ok(!calls.some((c) => c.includes('restart')));
+  // One that ends while it waits does not.
+  let looks = 0;
+  const sleep = async () => { looks += 1; if (looks === 2) put({ claude: [], daemons: [], exec: [] }); };
+  assert.equal(await restartIfIdle({ unit: 'r.service', dataDir: dir, run, execWaitMs: 60_000, sleep }), 'restarted');
+  assert.ok(looks >= 2);
   assert.ok(calls.includes('--user restart r.service'));
+});
+
+test('askBoardToUpdate: a board that does not answer, or is restarting, is asked again; a real refusal is not', async () => {
+  const get = [200, { sdk: { current: '0.3.9', behind: false }, git: {} }];
+  // Nothing answers at all.
+  assert.equal((await askBoardToUpdate(fakeMachine(() => null), 7420)).outcome, 'unreachable');
+  // It answers the state, then drops the POST.
+  assert.equal((await askBoardToUpdate(fakeMachine((method) => (method === 'GET' ? get : null)), 7420)).outcome, 'unreachable');
+  // Its restart is under way.
+  const restarting = fakeMachine((method) => (method === 'GET' ? get : [409, { code: 'restart_active', error: 'A board restart is under way' }]));
+  assert.equal((await askBoardToUpdate(restarting, 7420)).outcome, 'unreachable');
+  // A refusal for a reason that will not go away stays one.
+  const refuses = fakeMachine((method) => (method === 'GET' ? get : [409, { error: 'tracked files are modified' }]));
+  assert.equal((await askBoardToUpdate(refuses, 7420)).outcome, 'refused');
+});
+
+test('restartIfIdle: the wait for a short command runs on an injected clock, not on real time', async () => {
+  const dir = tempDir('hfsmon-guard-');
+  writeFileSync(path.join(dir, 'runner-hosting.json'), JSON.stringify({ pid: 77, hosting: { claude: [], daemons: [], exec: [{ cwd: '/w' }] } }));
+  const run = async () => ({ code: 0, stdout: '77' });
+  let clock = 0;
+  const t0 = Date.now();
+  const out = await restartIfIdle({ unit: 'r.service', dataDir: dir, run, execWaitMs: 15_000, now: () => clock, sleep: async (ms) => { clock += ms; } });
+  assert.equal(out, 'busy');
+  assert.ok(Date.now() - t0 < 2000, 'no real waiting');
+  assert.ok(clock >= 15_000);
 });
