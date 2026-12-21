@@ -104,7 +104,7 @@ export default {
     appStopping: 'Parando los servidores…',
     appError: 'La app falló',
     appLost: 'Sin rastro de la app',
-    appLostDetail: 'El tablero se reinició y perdió la pista de los servidores; puede que sigan corriendo. Si responden, vuelve sola a «en marcha»; si no, «Parar stack» limpia lo que quede.',
+    appLostDetail: 'El tablero perdió la pista de los servidores (se reinició o dejaron de responder); puede que sigan corriendo. Si responden, vuelve sola a «en marcha»; si no, «Parar stack» limpia lo que quede.',
     appStopFailed: 'No se pudo parar del todo',
     appStopped: 'App parada',
     stopShort: 'Parar',
