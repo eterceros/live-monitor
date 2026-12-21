@@ -98,7 +98,7 @@ export default {
     appStopping: 'Stopping the servers…',
     appError: 'The app failed',
     appLost: 'App out of sight',
-    appLostDetail: 'The board restarted and lost track of the servers; they may still be running. If they respond it goes back to «running» by itself; if not, «Stop stack» cleans up what is left.',
+    appLostDetail: 'The board lost track of the servers (it restarted, or they stopped responding); they may still be running. If they respond it goes back to «running» by itself; if not, «Stop stack» cleans up what is left.',
     appStopFailed: 'Could not stop it all',
     appStopped: 'App stopped',
     stopShort: 'Stop',

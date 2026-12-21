@@ -71,6 +71,23 @@ test('ninguno responde: el stack pasa a error y queda en el log', async () => {
   assert.ok(t.log.some((l) => /stopped responding/.test(l.line)));
 });
 
+test('after a failed check the stack is asked again: in error while nothing answers, running once it does', async () => {
+  const t = taskWith(stackWith(deadPort, deadPort));
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack.status, 'error');
+  assert.equal(t.stack.lost, true, 'marked so the poller keeps asking');
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack.status, 'error', 'still down: stays in error');
+  assert.equal(t.stack.lost, true);
+  const port = up.address().port;
+  for (const s of Object.values(t.stack.services)) Object.assign(s, { port, url: `http://127.0.0.1:${port}`, localUrl: `http://127.0.0.1:${port}` });
+  assert.equal(await refreshStackHealth(t), true);
+  assert.equal(t.stack.status, 'running');
+  assert.equal(t.stack.lost, undefined);
+  assert.equal(t.stack.error, null);
+  assert.ok(t.log.some((l) => /answer again: taken back as running/.test(l.line)));
+});
+
 test('un stack que no está en marcha no se pregunta', async () => {
   const t = taskWith({ status: 'starting', services: {}, error: null });
   assert.equal(await refreshStackHealth(t), false);

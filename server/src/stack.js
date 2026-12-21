@@ -647,11 +647,13 @@ async function answers(svc, spec) {
 }
 
 /**
- * A board restart forgets the servers it started, but containers and detached
- * servers outlive it. If every service of the task still answers its own health
- * path, they are taken back as running; otherwise the stack stays as the restart
- * left it. Nothing here names a project: the services and their paths are the
- * stack's own.
+ * A stack the board lost sight of: a board restart forgot the servers it
+ * started (containers and detached servers outlive it), or a health check got
+ * no answer at all — which a network cut of a few seconds is enough for. If
+ * every service of the task answers its own health path, they are taken back
+ * as running; otherwise the stack stays in error and is asked again on the
+ * next look. Nothing here names a project: the services and their paths are
+ * the stack's own.
  */
 async function recoverLostStack(task) {
   const stack = stackOrNull(task);
@@ -664,7 +666,7 @@ async function recoverLostStack(task) {
   task.stack.status = 'running';
   task.stack.error = null;
   delete task.stack.lost;
-  store.addLog(task, 'stack', 'the servers of this task were still answering after the board restarted: taken back as running');
+  store.addLog(task, 'stack', 'the servers of this task answer again: taken back as running');
   store.touch(task);
   return true;
 }
@@ -676,8 +678,10 @@ async function recoverLostStack(task) {
  * there are ways to stop answering without one reaching the board — a hung
  * process, a runner that lost its socket. The card then showed green links to
  * nothing, and Browser QA was handed servers that were not there. Marks each
- * service as found; a stack with none answering is an error. Returns true
- * only when every service answers.
+ * service as found; a stack with none answering is an error. That error is
+ * also marked `lost`, so later looks keep asking (see `recoverLostStack`): a
+ * short network cut must not leave healthy servers shown as failed until
+ * someone restarts them by hand. Returns true only when every service answers.
  */
 export async function refreshStackHealth(task) {
   if (task.stack?.lost && task.stack.status === 'error') return recoverLostStack(task);
@@ -702,6 +706,8 @@ export async function refreshStackHealth(task) {
   if (entries.length && up === 0) {
     task.stack.status = 'error';
     task.stack.error = 'the task servers stopped responding';
+    // Asked again on every poll: back to running once they all answer.
+    task.stack.lost = true;
     store.addLog(task, 'stack', `⚠️ ${task.stack.error}`);
     changed = true;
   }
