@@ -136,6 +136,13 @@ before(async () => {
     12: task(12, 'hfs doce'),
     4: task(4, 'hfs cuatro'),
     77: task(77, 'hfs setenta y siete', { branch: PENDING_BRANCH, worktreePath: wtPath, machine: 'local' }),
+    // Un PR aparcado por su cuerpo (#135), con un resumen de triage que lleva
+    // nombres de rol acentuados sin backticks.
+    135: task(135, 'hfs ciento treinta y cinco', {
+      state: 'error', phase: 'pr', branch: 'fix/135-roles',
+      triageSummary: 'The Admisión and Médico roles could not log in',
+      prPark: { proposal: 'fix: let the admission and doctor roles log in', problems: ['refused'], at: '2026-12-21T00:00:00.000Z', what: 'body' },
+    }),
   }));
   writeFileSync(path.join(dataDir, 'tasks.app-b.json'), JSON.stringify({
     12: task(12, 'abeja doce'),
@@ -377,4 +384,37 @@ test('GET close/options da el mismo `pending` que la negativa', async () => {
   assert.equal(res.body.pending.dirty, 1, 'el recuento, no la lista');
   assert.equal(res.body.pending.unpushed, 1);
   assert.equal(res.body.pending.commits, true);
+});
+
+// #135: «Publicar PR» edita también el cuerpo. El cuerpo viaja sólo por
+// GET …/pr/draft, nunca con la tarea, y POST …/pr lo valida antes de arrancar nada.
+test('GET …/pr/draft da el título y un cuerpo publicable; la tarea no lleva el cuerpo', async () => {
+  const draft = await call('GET', '/api/projects/hfs/tasks/135/pr/draft');
+  assert.equal(draft.status, 200, JSON.stringify(draft.body));
+  assert.equal(draft.body.title, 'fix: let the admission and doctor roles log in');
+  assert.match(draft.body.body, /^Closes #135\n\nThe `Admisión` and `Médico` roles could not log in/);
+
+  const { body } = await call('GET', '/api/projects/hfs/tasks');
+  const parked = body.tasks.find((t) => t.issue === 135);
+  assert.equal(parked.prPark.what, 'body');
+  assert.ok(!JSON.stringify(parked).includes('Admisión and'), 'el cuerpo no viaja con la tarea');
+});
+
+test('GET …/pr/draft: 409 sin PR aparcado y 404 a una tarea que no existe', async () => {
+  assert.equal((await call('GET', '/api/projects/hfs/tasks/4/pr/draft')).status, 409);
+  assert.equal((await call('GET', '/api/projects/hfs/tasks/999/pr/draft')).status, 404);
+});
+
+test('POST …/pr con un cuerpo que el control rechaza: 400 con `problems`, y la tarea sigue aparcada', async () => {
+  const res = await call('POST', '/api/projects/hfs/tasks/135/pr', {
+    title: 'fix: let the admission and doctor roles log in',
+    body: 'Closes #135\n\nThe Admisión role logs in now.',
+  });
+  assert.equal(res.status, 400, JSON.stringify(res.body));
+  assert.match(res.body.error, /PR body/);
+  assert.ok(res.body.problems.some((p) => /acentuadas/.test(p)), JSON.stringify(res.body.problems));
+  const { body } = await call('GET', '/api/projects/hfs/tasks');
+  const parked = body.tasks.find((t) => t.issue === 135);
+  assert.equal(parked.state, 'error');
+  assert.ok(parked.prPark);
 });
