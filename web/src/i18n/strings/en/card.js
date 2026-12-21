@@ -149,7 +149,7 @@ export default {
     title: 'Decision pending',
     retryTitleAt: 'Relaunches the task from {phase}; what was already done is not repeated',
     retryTitle: 'Relaunches the task from where it stopped',
-    publishTitle: 'Fix the title and publish the PR; the fix, the tests and Browser QA are not repeated',
+    publishTitle: 'Fix the PR title or body and publish it; the fix, the tests and Browser QA are not repeated',
     acceptFixTitle: 'Take the fix as done with what the branch already has committed (for example from the chat) and continue from the e2e tests',
     startTitle: 'The board works this task now, even if automatic start is off',
     autoTitle: 'The board works it end to end: triage, fix, tests and PR',

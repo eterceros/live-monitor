@@ -9,6 +9,7 @@
 .dlg-b-field,
 .reviewer-dialog .option-input,
 .pr-title-dialog .pr-title-input,
+.pr-title-dialog .pr-body-input,
 .login-code input {
   font: inherit; font-size: var(--fs-md); color: var(--text);
   background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--r-ctl);
@@ -17,6 +18,12 @@
 .dlg-b-field:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pr-title-dialog .pr-title-input { width: 100%; resize: vertical; }
 .pr-title-dialog .pr-title-input.is-over { border-color: var(--red); }
+/* The body is a Markdown document: monospace, so fences and tables line up. */
+.pr-title-dialog .pr-body-input {
+  width: 100%; resize: vertical; min-height: 14em;
+  font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.45;
+}
+.pr-title-dialog .pr-body-label { margin-top: 12px; }
 
 /* ---- reviewer: the list of logins ---- */
 .dlg-b-results { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }

@@ -351,5 +351,11 @@ export default {
     counterOver: '{n}/{max} · {extra} zu viel',
     refusedAgain: 'Die Prüfung hat ihn erneut abgelehnt:',
     failure: 'Veröffentlichen nicht möglich: {error}',
+    notPublishedBody: 'Der PR-Text wurde nicht veröffentlicht:',
+    notPublishedOther: 'Der PR konnte nicht geöffnet werden:',
+    bodyLabel: 'PR-Text',
+    bodyPlaceholder: 'Was der PR ändert, auf Englisch geschrieben, mit `Closes #{issue}` in einer eigenen Zeile',
+    loadingBody: 'PR-Text wird geladen…',
+    bodyLoadFailed: 'Der PR-Text konnte nicht geladen werden ({error}); nur der Titel wird gesendet.',
   },
 };

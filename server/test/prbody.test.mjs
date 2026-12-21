@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems } from '../src/prbody.js';
+import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems, fallbackPrBody } from '../src/prbody.js';
+import { publishProblems } from '../src/language.js';
 
 /**
  * The body is written by an agent now, so what is checked here is the frame a
@@ -244,4 +245,53 @@ test('ensureClosesLine fills an empty `Closes #` slot of a template in place', a
   const fenced = '## A\n\n```\nCloses #\n```\n';
   assert.match(ensureClosesLine(fenced, 106), /```\n\nCloses #106\n$/);
   assert.match(ensureClosesLine(fenced, 106), /^## A\n\n```\nCloses #\n```/);
+});
+
+test('the complaint names the rejected words and asks for backticks only when there are words', () => {
+  const message = prBodyComplaint(['contiene vocales acentuadas: é ó'], { words: ['Admisión', 'Médico'] });
+  assert.match(message, /`Admisión`, `Médico`/);
+  assert.match(message, /backticks/);
+  assert.match(message, /No rehagas el trabajo/);
+  assert.doesNotMatch(prBodyComplaint(['el cuerpo está vacío']), /backticks|rechazadas/);
+});
+
+const publishable = (body, language = 'en') => {
+  assert.deepEqual(prBodyProblems(body, 2918), []);
+  assert.deepEqual(publishProblems(body, { maxChars: 60_000, language }), []);
+};
+
+test('fallbackPrBody keeps a clean summary as it is', () => {
+  const { body, level } = fallbackPrBody({ issueNumber: 2918, summary: 'The log never refreshed' });
+  assert.equal(level, 'summary');
+  assert.equal(body, 'Closes #2918\n\nThe log never refreshed');
+  publishable(body);
+});
+
+test('fallbackPrBody quotes bare accented role names so the PR can still open', () => {
+  const { body, level } = fallbackPrBody({ issueNumber: 2918, summary: 'The Admisión and Médico roles could not log in' });
+  assert.equal(level, 'quoted');
+  assert.match(body, /^Closes #2918\n\nThe `Admisión` and `Médico` roles could not log in$/);
+  publishable(body);
+});
+
+test('fallbackPrBody drops a Spanish or broken summary and keeps only Closes #N', () => {
+  for (const summary of [
+    'Los roles Admisión y Médico no pueden entrar porque el login falla desde ayer',
+    'The fix:\n```js\nconst a = 1;',
+    '',
+    null,
+  ]) {
+    const { body, level } = fallbackPrBody({ issueNumber: 2918, summary });
+    assert.equal(level, 'bare', String(summary));
+    assert.equal(body, 'Closes #2918');
+    publishable(body);
+  }
+});
+
+test('fallbackPrBody leaves the summary of a Spanish project untouched', () => {
+  const summary = 'Los roles Admisión y Médico no pueden entrar';
+  const { body, level } = fallbackPrBody({ issueNumber: 2918, summary, language: 'es' });
+  assert.equal(level, 'summary');
+  assert.equal(body, `Closes #2918\n\n${summary}`);
+  publishable(body, 'es');
 });

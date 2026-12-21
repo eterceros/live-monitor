@@ -24,6 +24,11 @@
  * Spanish.
  */
 
+import { publishProblems, quoteOffendingWords } from './language.js';
+
+/** The cap the board puts on a PR body, the same one `createDraftPr` enforces. */
+const PR_BODY_MAX = 60_000;
+
 /**
  * The structure of a body when the project states nothing: the board's own
  * format. Same shape `structureProblems` takes from a template: `{level, title}`.
@@ -210,10 +215,46 @@ export function structureProblems(body, headingSets) {
 }
 
 /** What to tell the agent so it fixes the body without rewriting the work. */
-export function prBodyComplaint(problems) {
+export function prBodyComplaint(problems, { words = [] } = {}) {
   const list = Array.isArray(problems) ? problems : [problems];
-  return `\n\nEl cuerpo del PR que escribiste no sirve todavía: ${list.join('; ')}.`
+  const named = (Array.isArray(words) ? words : [words]).filter(Boolean);
+  // The gate only lists the vowels it found; without the words the model tends
+  // to write the same body again.
+  const wordsNote = named.length
+    ? ` Las palabras rechazadas son: ${named.map((w) => `\`${w}\``).join(', ')}.`
+      + ' Pon entre backticks los nombres de rol, los identificadores y cualquier término que no sea inglés'
+      + ' (así: `Admisión`), o escríbelos en inglés cuando no sean un nombre propio.'
+    : '';
+  return `\n\nEl cuerpo del PR que escribiste no sirve todavía: ${list.join('; ')}.${wordsNote}`
     + ' Corrígelo y devuélvelo entero, con la estructura que pide el proyecto (su regla explícita o su plantilla de PR),'
     + ' cierra todas las vallas de código y deja `Closes #N` en una línea propia fuera de bloques de código.'
     + ' No rehagas el trabajo ni toques el código: sólo el texto.';
+}
+
+/**
+ * The body the board publishes when no agent-written body is usable: `Closes
+ * #N` and the triage summary. That summary was never checked for GitHub, so it
+ * goes down a ladder until a rung passes the same checks `createDraftPr`
+ * applies, and the last rung depends on nothing the model wrote:
+ *
+ * - `summary`: the summary as it is;
+ * - `quoted`: its offending words wrapped in backticks (`Admisión`, `Médico`);
+ * - `bare`: only `Closes #N`, when the summary is Spanish prose or broken.
+ *
+ * The verification note and the signature are the caller's: this returns the
+ * body without them.
+ */
+export function fallbackPrBody({ issueNumber, summary, language = 'en' } = {}) {
+  const bare = `Closes #${issueNumber}`;
+  const text = String(summary ?? '').trim();
+  const withSummary = (s) => [bare, '', s].join('\n');
+  const passes = (body) => !prBodyProblems(body, issueNumber).length
+    && !publishProblems(body, { maxChars: PR_BODY_MAX, language }).length;
+  if (text) {
+    const plain = withSummary(text);
+    if (passes(plain)) return { body: plain, level: 'summary' };
+    const quoted = quoteOffendingWords(text);
+    if (quoted !== text && passes(withSummary(quoted))) return { body: withSummary(quoted), level: 'quoted' };
+  }
+  return { body: bare, level: 'bare' };
 }

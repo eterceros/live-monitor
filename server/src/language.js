@@ -24,7 +24,15 @@ const ACCENTED = /[áéíóúÁÉÍÓÚ]/g;
 // Unicode boundaries, not `\b`: JavaScript's word boundary is defined on
 // [A-Za-z0-9_], so it never fires next to the very accents this list is about
 // — `\bcaf[ée]\b` does not match "café".
-const LOANWORDS = /(?<!\p{L})(caf[ée]|r[ée]sum[ée]|clich[ée]|na[ïi]ve|fa[çc]ade|expos[ée]|jalape[ñn]o|pi[ñn]ata|d[ée]j[àa]|voil[àa])(?!\p{L})/giu;
+const LOANWORD_LIST = 'caf[ée]|r[ée]sum[ée]|clich[ée]|na[ïi]ve|fa[çc]ade|expos[ée]|jalape[ñn]o|pi[ñn]ata|d[ée]j[àa]|voil[àa]';
+const LOANWORDS = new RegExp(`(?<!\\p{L})(${LOANWORD_LIST})(?!\\p{L})`, 'giu');
+/** One whole word that is a loanword, for the word-by-word helpers below. */
+const LOANWORD = new RegExp(`^(?:${LOANWORD_LIST})$`, 'iu');
+
+/** A character that makes a word fail the accent or glyph rule. */
+const OFFENDING_CHAR = /[áéíóúÁÉÍÓÚñÑ]/;
+/** A word as the helpers below see it: letters, marks, digits, `_` and `-`. */
+const WORD = /[\p{L}\p{M}\p{N}_-]+/gu;
 
 /**
  * Spanish function words that never appear as standalone lowercase words in
@@ -126,6 +134,46 @@ export function publishProblems(text, { maxChars = MAX_CHARS, language = 'en', k
   if (hits.length >= 2) problems.push(`parece español: ${hits.slice(0, 6).join(', ')}`);
 
   return problems;
+}
+
+const offends = (word) => OFFENDING_CHAR.test(word) && !LOANWORD.test(word);
+
+/**
+ * The words that trip the accent or glyph rule of `publishProblems`, in the
+ * order they first appear, each once. A bare `¿` or `¡` counts as its own
+ * entry. The retry prompt names them, because "contains accented vowels: é"
+ * does not tell the model which word to fix. A project that is not written in
+ * English has no such rule, so nothing offends.
+ */
+export function offendingWords(text, { language = 'en', keepQuotes = false } = {}) {
+  if (!isEnglish(language)) return [];
+  const clean = prose(String(text ?? ''), { keepQuotes }).replace(LOANWORDS, ' ');
+  const found = [];
+  for (const token of clean.match(/[\p{L}\p{M}\p{N}_-]+|[¿¡]/gu) ?? []) {
+    if ((token === '¿' || token === '¡' || offends(token)) && !found.includes(token)) found.push(token);
+  }
+  return found;
+}
+
+/**
+ * The text with every offending word wrapped in backticks, so a role name such
+ * as `Admisión` survives intact as a quoted term instead of being rejected or
+ * mangled into `Admision`. Code fences, inline code, URLs and paths are left
+ * as they are, and the Spanish-only `¿` and `¡` are dropped. It does not make
+ * Spanish prose English: the stopword rule still catches that, and the caller
+ * decides what to do then.
+ */
+export function quoteOffendingWords(text) {
+  const raw = String(text ?? '');
+  // Odd indexes are code (fenced or inline) and stay as written.
+  return raw.split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part, i) => (i % 2
+    ? part
+    : part.replace(/\S+/g, (token) => {
+      if (/^<?https?:\/\//i.test(token) || /[\w.-]\/[\w./-]/.test(token)) return token;
+      return token
+        .replace(WORD, (word) => (offends(word) ? `\`${word}\`` : word))
+        .replace(/[¿¡]/g, '');
+    }))).join('');
 }
 
 /**

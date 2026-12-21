@@ -44,12 +44,12 @@ import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.
 import { randomBytes } from 'node:crypto';
 import { READ_ONLY, answerHooks, answerPrompt, openQuestions, parseAnswer } from './answerdraft.js';
 import { heldForRisk, screenText, wasNotRead, worseRisk } from './riskscreen.js';
-import { publishProblems, assertPublishable, replyProblems, LANGUAGE_NAMES } from './language.js';
+import { publishProblems, assertPublishable, replyProblems, offendingWords, LANGUAGE_NAMES } from './language.js';
 import { completeReply, newReply, prNumberOf, EXPLANATION_MAX } from './replyshape.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
-import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, DEFAULT_PR_HEADINGS } from './prbody.js';
+import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, fallbackPrBody, DEFAULT_PR_HEADINGS } from './prbody.js';
 import { prTemplatesFor } from './pr-template.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
@@ -1770,7 +1770,7 @@ export async function acceptFix(issue) {
  * fix, the tests and the Browser QA on this commit, so this resumes at the PR
  * and no earlier — no main brought in, nothing re-run.
  */
-export async function publishPr(issue, title) {
+export async function publishPr(issue, title, body) {
   assertNoUpgradeRunning();
   // Same reason as `startTask`: a scheduled upgrade is waiting for the board to
   // go idle, and this starts a run.
@@ -1798,8 +1798,24 @@ export async function publishPr(issue, title) {
   if (problems.length) {
     throw Object.assign(new Error(`The PR title is not published: ${problems.join('; ')}`), { status: 400, problems });
   }
+  // The body is optional: without it the PR opens with the one the board would
+  // use. With it, the same checks `composePrBody` and the publish gate apply,
+  // and it is kept as the cycle's body, so the resumed run reuses it instead of
+  // paying for a new one.
+  let written = null;
+  if (body != null && String(body).trim()) {
+    written = ensureClosesLine(String(body).trim(), task.issue);
+    const bodyProblems = prBodyGateProblems(task, written, task.issue);
+    if (bodyProblems.length) {
+      throw Object.assign(new Error(`The PR body is not published: ${bodyProblems.join('; ')}`), { status: 400, problems: bodyProblems });
+    }
+  }
 
   task.prTitle = text;
+  if (written) {
+    task.prBody = withVerificationNote(task, written);
+    store.addLog(task, 'pr', `you edited the PR body (${task.prBody.length} characters)`);
+  }
   task.error = null;
   // A manual task publishes on your say-so and stays manual: this one run is
   // yours, exactly as «Iniciar» gives it.
@@ -1813,6 +1829,23 @@ export async function publishPr(issue, title) {
   }
   startPipeline(task, 'pr');
   return { title: text };
+}
+
+/**
+ * The parked PR as «Publish PR» would open it, for the card to edit: the title
+ * it would use and the body without the signature (the run adds that back).
+ * The body never travels with the task; only this asks for it.
+ */
+export function prDraft(issue) {
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  if (!task.prPark) {
+    throw Object.assign(new Error('This task has no parked PR to publish'), { status: 409 });
+  }
+  return {
+    title: task.prTitle ?? task.prPark.proposal ?? '',
+    body: unsignedPrBody(task, task.issue).body,
+  };
 }
 
 export function retry(issue) {
@@ -6800,10 +6833,20 @@ const TITLE_SOURCE = {
  * board. So the proposal waits where you can edit it, and «Publicar PR»
  * resumes at this very phase: nothing before it is paid for again.
  */
-function parkPr(task, proposal, problems) {
-  task.prPark = { proposal, problems, at: new Date().toISOString() };
+// `what` says which part failed, so the message only asks for something the
+// card can do: «Publish PR» edits the title and the body, and anything else gh
+// said is worth one more try as it is.
+const PARK_ADVICE = {
+  title: 'Edit the title on the card and press «Publish PR».',
+  body: 'Edit the PR body on the card and press «Publish PR».',
+  other: 'Press «Publish PR» on the card to try again.',
+};
+
+function parkPr(task, proposal, problems, what = 'title') {
+  const kind = PARK_ADVICE[what] ? what : 'title';
+  task.prPark = { proposal, problems, at: new Date().toISOString(), what: kind };
   store.touch(task);
-  return new Error(`Could not open the PR for ${task.branch}: ${problems.join('; ')}. Edit it on the card and press «Publish PR».`);
+  return new Error(`Could not open the PR for ${task.branch}: ${problems.join('; ')}. ${PARK_ADVICE[kind]}`);
 }
 
 /**
@@ -6865,6 +6908,45 @@ function withVerificationNote(task, body) {
   const line = noVerificationLine(prLanguageOf(task));
   return String(body).includes(line) ? body : String(body).replace(/\s+$/, '') + '\n\n' + line + '\n';
 }
+
+/** GitHub's own cap on a PR body, the one `createDraftPr` enforces. */
+const PR_BODY_MAX = 60_000;
+
+/** The publish gate's problems for a PR body, at the project's language. */
+const prBodyGateProblems = (task, body, issueNumber) => [
+  ...prBodyProblems(body, issueNumber),
+  ...publishProblems(body, { maxChars: PR_BODY_MAX, language: prLanguageOf(task) }),
+];
+
+/**
+ * The body the PR opens with, signature left out: what `composePrBody` or the
+ * person wrote, and failing that the board's own body. The board's body is a
+ * last resort, so it must always be publishable: the triage summary as it is,
+ * then with its accented words in backticks, then only `Closes #N` (#135). A
+ * written body the gate would refuse (one saved before the gate knew better)
+ * falls back the same way rather than stop the PR.
+ *
+ * `level` is `written` for a body someone wrote, else the fallback's step.
+ */
+function unsignedPrBody(task, issueNumber) {
+  if (task.prBody) {
+    const written = ensureClosesLine(task.prBody, issueNumber);
+    if (!prBodyGateProblems(task, written, issueNumber).length) return { body: written, level: 'written' };
+  }
+  const { body, level } = fallbackPrBody({ issueNumber, summary: task.triageSummary, language: prLanguageOf(task) });
+  const noted = ensureClosesLine(withVerificationNote(task, body), issueNumber);
+  // The note is the board's own sentence and passes in its language; if it
+  // ever did not, the bare body still opens the PR.
+  return prBodyGateProblems(task, noted, issueNumber).length
+    ? { body: `Closes #${issueNumber}`, level: 'bare' }
+    : { body: noted, level };
+}
+
+const FALLBACK_LEVEL = {
+  summary: 'the triage summary as it is',
+  quoted: 'the triage summary with its accented words in backticks',
+  bare: 'only the closing line; the triage summary could not be published',
+};
 
 /** The first non-blank line of a text, trimmed. */
 function firstContentLine(text) {
@@ -6973,7 +7055,9 @@ export async function composePrBody(task, issue) {
       problems = structure;
     }
     store.addLog(task, stage, `⚠️ the PR body is not usable (${problems.join('; ')})${attempt < 2 ? '; asking again' : ''}`);
-    extra = prBodyComplaint(problems);
+    // The gate lists only the vowels it found; naming the words is what keeps
+    // the second attempt from writing the same body again (#135).
+    extra = prBodyComplaint(problems, { words: closed ? offendingWords(closed, { language: prLanguageOf(task) }) : [] });
   }
 
   if (softOnly) {
@@ -7067,6 +7151,27 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
   // Read once, per project: the global text claims an e2e validation that a
   // project with another verification command never ran.
   const prSignature = cfgOf(task).identity?.prSignature;
+  // What `composePrBody` (or you, on the card) wrote, and failing that the
+  // board's own body, which is always publishable. Nothing this board publishes
+  // names the board: PRs, commits and comments land in a shared repo, and the
+  // tool that drove them is Edson's business. Configurable, and an empty
+  // signature drops the line entirely — on both bodies alike.
+  const unsigned = unsignedPrBody(task, issue.number);
+  if (unsigned.level !== 'written') {
+    if (task.prBody) store.addLog(task, 'pr', '⚠️ the written PR body would not pass the publish check; using the usual body');
+    store.addLog(task, 'pr', `PR body: ${FALLBACK_LEVEL[unsigned.level]}`);
+  }
+  // The signature claims an e2e validation: only a project that has one says so,
+  // and a project may word it differently or drop it (`overrides.identity.prSignature`).
+  let body = unsigned.body;
+  if (prSignature && !hasNoVerification(task)) {
+    const signed = [unsigned.body, '', prSignature].join('\n');
+    if (prBodyGateProblems(task, signed, issue.number).length) {
+      store.addLog(task, 'pr', '⚠️ the PR signature would not pass the publish check; the PR opens without it');
+    } else {
+      body = signed;
+    }
+  }
   let pr;
   try {
     pr = await steps.createDraftPr({
@@ -7075,25 +7180,18 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
       project: task.project,
       branch: task.branch,
       title: chosen.title,
-      // What `composePrBody` wrote, and failing that the body this phase has
-      // always composed. Nothing this board publishes names the board: PRs,
-      // commits and comments land in a shared repo, and the tool that drove
-      // them is Edson's business. Configurable, and an empty signature drops
-      // the line entirely — on both bodies alike.
-      body: [
-        ensureClosesLine(task.prBody
-          ? task.prBody
-          : withVerificationNote(task, [`Closes #${issue.number}`, '', task.triageSummary ?? ''].join('\n')), issue.number),
-        // The signature claims an e2e validation: only a project that has one says so,
-        // and a project may word it differently or drop it (`overrides.identity.prSignature`).
-        ...(prSignature && !hasNoVerification(task) ? ['', prSignature] : []),
-      ].join('\n'),
+      body,
     });
   } catch (e) {
     // Whatever gh or the gate says, the task keeps everything it has done and
-    // waits on the card for a title it can publish.
-    const problems = publishProblems(chosen.title, { maxChars: PR_TITLE_MAX });
-    throw parkPr(task, chosen.title, problems.length ? problems : [e.message]);
+    // waits on the card, which can edit the title and the body. The park says
+    // which of them failed, with the project's language the gate used.
+    const language = prLanguageOf(task);
+    const titleProblems = publishProblems(chosen.title, { maxChars: PR_TITLE_MAX, language });
+    if (titleProblems.length) throw parkPr(task, chosen.title, titleProblems, 'title');
+    const bodyProblems = publishProblems(body, { maxChars: PR_BODY_MAX, language });
+    if (bodyProblems.length) throw parkPr(task, chosen.title, bodyProblems, 'body');
+    throw parkPr(task, chosen.title, [e.message], 'other');
   }
   task.prNumber = pr.number;
   task.prUrl = pr.url;

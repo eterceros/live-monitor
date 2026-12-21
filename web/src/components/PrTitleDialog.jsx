@@ -8,7 +8,8 @@ import { useStrings } from '../i18n/useStrings.js';
 export const PR_TITLE_MAX = 256;
 
 /**
- * The PR that could not be published for what its title says. The run stopped
+ * The PR that could not be published, for its title, its body or anything gh
+ * said. The run stopped
  * at the very last step with everything else already paid for — fix, tests and
  * Browser QA — so this asks for the one thing that was wrong: the text.
  *
@@ -16,6 +17,10 @@ export const PR_TITLE_MAX = 256;
  * reasons above it, and the counter says how far over the cap it is. A refusal
  * from the server is shown here, next to the text that caused it, instead of
  * closing on a generic notice: the whole point is to fix it without leaving.
+ *
+ * The body comes from `GET …/pr/draft` (it never travels with the task) and is
+ * editable below the title. It is sent only once it has loaded: if the load
+ * fails, the title goes alone and the server keeps the body it would use.
  */
 export default function PrTitleDialog({ task, onClose }) {
   const t = useStrings().dialogs.prTitle;
@@ -24,8 +29,26 @@ export default function PrTitleDialog({ task, onClose }) {
   const [posting, setPosting] = useState(false);
   const [refused, setRefused] = useState(null);     // `problems` from a 400
   const [failure, setFailure] = useState(null);     // anything else
+  const [body, setBody] = useState('');
+  const [bodyLoaded, setBodyLoaded] = useState(false);
+  const [bodyLoading, setBodyLoading] = useState(true);
+  const [bodyError, setBodyError] = useState(null);
+  const typed = useRef(false);                      // the person edited the body
   const alive = useRef(true);
   React.useEffect(() => () => { alive.current = false; }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    setBodyLoading(true);
+    api.prDraft(task.project, task.issue).then((draft) => {
+      if (cancelled) return;
+      if (!typed.current) setBody(String(draft?.body ?? ''));
+      setBodyLoaded(true);
+    }, (e) => {
+      if (!cancelled) setBodyError(e?.message ?? String(e));
+    }).finally(() => { if (!cancelled) setBodyLoading(false); });
+    return () => { cancelled = true; };
+  }, [task.project, task.issue]);
 
   // What will actually be sent, and therefore the only text worth measuring:
   // the control counts what it receives. A proposal padded with spaces — or
@@ -35,13 +58,17 @@ export default function PrTitleDialog({ task, onClose }) {
   const n = text.length;
   const over = n > PR_TITLE_MAX;
   const empty = n === 0;
+  // The body keeps its lines: only the ends are trimmed. A body the person
+  // typed counts as loaded, so it is sent even after a failed load.
+  const bodyText = body.trim();
+  const sendBody = (bodyLoaded || typed.current) && bodyText ? bodyText : undefined;
 
   const submit = async () => {
     setPosting(true);
     setRefused(null);
     setFailure(null);
     try {
-      await api.publishPr(task.project, task.issue, text);
+      await api.publishPr(task.project, task.issue, text, sendBody);
       if (alive.current) onClose();
     } catch (e) {
       if (!alive.current) return;
@@ -53,6 +80,10 @@ export default function PrTitleDialog({ task, onClose }) {
   };
 
   const problems = park.problems ?? [];
+  // A park saved before `what` existed was always about the title.
+  const why = park.what === 'body' ? t.notPublishedBody
+    : park.what === 'other' ? t.notPublishedOther
+      : t.notPublished;
 
   return (
     <Dialog
@@ -71,7 +102,7 @@ export default function PrTitleDialog({ task, onClose }) {
     >
       {problems.length > 0 && (
         <section className="pr-title-why">
-          <h4>{t.notPublished}</h4>
+          <h4>{why}</h4>
           <ul className="pr-title-problems">
             {problems.map((p, i) => <li key={i}>{p}</li>)}
           </ul>
@@ -82,7 +113,7 @@ export default function PrTitleDialog({ task, onClose }) {
       <textarea
         id={`pr-title-${task.issue}`}
         className={`pr-title-input ${over ? 'is-over' : ''}`}
-        autoFocus rows={4} spellCheck={false}
+        autoFocus={park.what !== 'body'} rows={4} spellCheck={false}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         placeholder={t.placeholder}
@@ -90,6 +121,17 @@ export default function PrTitleDialog({ task, onClose }) {
       <p className={`pr-title-count ${over ? 'is-over' : ''}`} aria-live="polite">
         {over ? fill(t.counterOver, { n, max: PR_TITLE_MAX, extra: n - PR_TITLE_MAX }) : `${n}/${PR_TITLE_MAX}`}
       </p>
+
+      <label className="pr-title-label pr-body-label" htmlFor={`pr-body-${task.issue}`}>{t.bodyLabel}</label>
+      {bodyError && <p className="pr-title-failure">{fill(t.bodyLoadFailed, { error: bodyError })}</p>}
+      <textarea
+        id={`pr-body-${task.issue}`}
+        className="pr-body-input"
+        autoFocus={park.what === 'body'} rows={12} spellCheck={false}
+        value={body}
+        onChange={(e) => { typed.current = true; setBody(e.target.value); }}
+        placeholder={bodyLoading ? t.loadingBody : fill(t.bodyPlaceholder, { issue: task.issue })}
+      />
 
       {refused && (
         <section className="pr-title-why pr-title-refused">

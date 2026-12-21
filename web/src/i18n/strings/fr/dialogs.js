@@ -351,5 +351,11 @@ export default {
     counterOver: '{n}/{max} · {extra} en trop',
     refusedAgain: 'Le contrôle l’a de nouveau rejeté :',
     failure: 'Impossible de publier : {error}',
+    notPublishedBody: 'Le corps du PR n’a pas été publié :',
+    notPublishedOther: 'Le PR n’a pas pu être ouvert :',
+    bodyLabel: 'Corps du PR',
+    bodyPlaceholder: 'Ce que change le PR, écrit en anglais, avec `Closes #{issue}` sur sa propre ligne',
+    loadingBody: 'Chargement du corps du PR…',
+    bodyLoadFailed: 'Impossible de charger le corps du PR ({error}) ; seul le titre est envoyé.',
   },
 };

@@ -155,7 +155,7 @@ export default {
     title: 'Decisión pendiente',
     retryTitleAt: 'Relanza la tarea desde {phase}; lo que ya estaba hecho no se repite',
     retryTitle: 'Relanza la tarea desde donde se quedó',
-    publishTitle: 'Corregir el título y publicar el PR; el fix, los tests y el Browser QA no se repiten',
+    publishTitle: 'Corregir el título o el cuerpo del PR y publicarlo; el fix, los tests y el Browser QA no se repiten',
     acceptFixTitle: 'Dar por hecho el fix con lo que la rama ya tiene commiteado (por ejemplo desde el chat) y seguir desde los tests e2e',
     startTitle: 'El tablero trabaja esta tarea ahora, aunque el arranque automático esté apagado',
     autoTitle: 'El tablero la trabaja entera: triage, fix, tests y PR',

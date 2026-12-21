@@ -351,5 +351,11 @@ export default {
     counterOver: '{n}/{max} · {extra} over',
     refusedAgain: 'The check rejected it again:',
     failure: 'Could not publish: {error}',
+    notPublishedBody: 'The PR body was not published:',
+    notPublishedOther: 'The PR could not be opened:',
+    bodyLabel: 'PR body',
+    bodyPlaceholder: 'What the PR changes, written in English, with `Closes #{issue}` on its own line',
+    loadingBody: 'Loading the PR body…',
+    bodyLoadFailed: 'Could not load the PR body ({error}); only the title is sent.',
   },
 };

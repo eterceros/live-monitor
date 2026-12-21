@@ -150,7 +150,7 @@ export default {
     title: 'Entscheidung offen',
     retryTitleAt: 'Startet die Aufgabe ab {phase} neu; was schon erledigt war, wird nicht wiederholt',
     retryTitle: 'Startet die Aufgabe dort neu, wo sie stehen geblieben ist',
-    publishTitle: 'Den Titel korrigieren und den PR veröffentlichen; Fix, Tests und Browser QA werden nicht wiederholt',
+    publishTitle: 'Titel oder Text des PR korrigieren und ihn veröffentlichen; Fix, Tests und Browser QA werden nicht wiederholt',
     acceptFixTitle: 'Den Fix mit dem, was der Branch schon committet hat (zum Beispiel aus dem Chat), als erledigt nehmen und bei den E2E-Tests weitermachen',
     startTitle: 'Das Board bearbeitet diese Aufgabe jetzt, auch wenn der automatische Start aus ist',
     autoTitle: 'Das Board bearbeitet sie komplett: Triage, Fix, Tests und PR',

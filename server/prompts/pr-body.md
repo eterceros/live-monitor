@@ -2,6 +2,8 @@ Redacta el CUERPO del pull request del issue #{{issueNumber}} ("{{issueTitle}}")
 
 {{githubRule}} Aquí eso alcanza a todo lo que escribas: encabezados, tablas y las frases de mecanismo.
 
+Los nombres de rol, los identificadores y cualquier término que no sea inglés (por ejemplo un rol `Admisión` o `Médico` tal como aparece en la aplicación) van entre backticks; fuera de backticks, una vocal acentuada hace que el control rechace el cuerpo entero.
+
 Lo que el proyecto dice de sí mismo:
 {{projectContext}}
 

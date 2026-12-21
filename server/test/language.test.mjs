@@ -1,7 +1,7 @@
 import './isolate.mjs';   // primero: aisla el directorio de datos
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { publishProblems, isPublishable } from '../src/language.js';
+import { publishProblems, isPublishable, offendingWords, quoteOffendingWords } from '../src/language.js';
 
 /**
  * The gate is only worth having if it holds in both directions: it must let
@@ -164,4 +164,29 @@ test('keepQuotes makes quoted text count again (raw GraphQL source)', () => {
   const mutation = 'mutation { addComment(input: {body: "Listo, ya está cambiado porque sí."}) { id } }';
   assert.deepEqual(publishProblems(mutation), []);
   assert.ok(publishProblems(mutation, { keepQuotes: true }).length > 0);
+});
+
+test('offendingWords names the words behind the accent and glyph problems, once each', () => {
+  assert.deepEqual(
+    offendingWords('The Admisión and Médico roles could not log in; the Médico role too.'),
+    ['Admisión', 'Médico'],
+  );
+  assert.deepEqual(offendingWords('Why ¿ is here, and the niño view'), ['¿', 'niño']);
+});
+
+test('offendingWords ignores code, URLs, paths, loanwords and non-English projects', () => {
+  assert.deepEqual(offendingWords('The `Admisión` role, see https://x.io/Médico and docs/guide.md, a café résumé'), []);
+  assert.deepEqual(offendingWords('El rol Admisión no entra', { language: 'es' }), []);
+});
+
+test('quoteOffendingWords wraps the words in backticks and the result passes the gate', () => {
+  const quoted = quoteOffendingWords('The Admisión and Médico roles could not log in.');
+  assert.equal(quoted, 'The `Admisión` and `Médico` roles could not log in.');
+  assert.deepEqual(publishProblems(quoted), []);
+});
+
+test('quoteOffendingWords leaves code, URLs, paths and loanwords alone and drops ¿ ¡', () => {
+  const text = 'Keep `Médico` and\n```\nAdmisión\n```\nsee https://x.io/Guía and docs/Guía.md at the café ¡now';
+  assert.equal(quoteOffendingWords(text), text.replace('¡', ''));
+  assert.equal(quoteOffendingWords('Médico, Admisión.'), '`Médico`, `Admisión`.');
 });

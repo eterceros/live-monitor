@@ -1521,11 +1521,12 @@ export default function App() {
           onDismiss={() => setTaskDialog(null)}
         />
       )}
-      {/* The PR parked for what its title says: editing it here publishes it.
-          Once the server learns a PR number the park is gone, and so is this. */}
+      {/* The parked PR: editing its title or body here publishes it. Once the
+          server learns a PR number the park is gone, and so is this. Keyed by
+          the park's time as well, so a new refusal remounts the window. */}
       {dialogTask && taskDialog.kind === 'pr' && dialogTask.prPark && (
         <PrTitleDialog
-          key={dialogTask.issue}
+          key={`${dialogTask.issue}:${dialogTask.prPark.at ?? ''}`}
           task={dialogTask}
           onClose={() => setTaskDialog(null)}
         />
