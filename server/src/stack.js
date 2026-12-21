@@ -656,13 +656,20 @@ async function answers(svc, spec) {
  * the stack's own.
  */
 async function recoverLostStack(task) {
+  const current = task.stack;
+  // A stop that failed halfway is a stop somebody asked for: some servers may
+  // still answer, and that must not turn it back into «running».
+  if (current.stopFailed) return false;
   const stack = stackOrNull(task);
-  const entries = stack ? Object.entries(stack.services).filter(([name]) => task.stack.services?.[name]) : [];
+  const entries = stack ? Object.entries(stack.services).filter(([name]) => current.services?.[name]) : [];
   if (!entries.length) return false;
   for (const [name, spec] of entries) {
-    if (!(await answers(task.stack.services[name], spec))) return false;
+    if (!(await answers(current.services[name], spec))) return false;
   }
-  for (const [name] of entries) task.stack.services[name].healthy = true;
+  // Each answer takes up to 4 s: meanwhile the stack may have been stopped, or
+  // replaced by a fresh start. What that one is now is not ours to overwrite.
+  if (task.stack !== current || current.status !== 'error' || !current.lost) return false;
+  for (const [name] of entries) current.services[name].healthy = true;
   task.stack.status = 'running';
   task.stack.error = null;
   delete task.stack.lost;
@@ -694,15 +701,19 @@ export async function refreshStackHealth(task) {
   // nor over one that is no longer in the registry, hence `stackOrNull`.
   const stack = stackOrNull(task);
   if (!stack) return false;
-  const entries = Object.entries(stack.services).filter(([name]) => task.stack.services?.[name]);
+  const current = task.stack;
+  const entries = Object.entries(stack.services).filter(([name]) => current.services?.[name]);
   let up = 0;
   let changed = false;
   for (const [name, spec] of entries) {
-    const svc = task.stack.services[name];
+    const svc = current.services[name];
     const ok = await answers(svc, spec);
     if (ok) up += 1;
     if (svc.healthy !== ok) { svc.healthy = ok; changed = true; }
   }
+  // The answers took seconds: a stop or a fresh start may have taken the stack
+  // in the meantime. Then the verdict is about a stack that no longer exists.
+  if (task.stack !== current || current.status !== 'running') return false;
   if (entries.length && up === 0) {
     task.stack.status = 'error';
     task.stack.error = 'the task servers stopped responding';
@@ -846,6 +857,8 @@ export async function stopStack(issue) {
     // Set first, so the exit handler of a killed server does not report a crash.
     task.stack.status = 'stopping';
     task.stack.error = null;
+    // Stopping it is the answer to «lost»: nothing may bring it back as running.
+    delete task.stack.lost;
     store.touch(task);
     log('stopping the servers');
     // While the containers still say which folder started them.
