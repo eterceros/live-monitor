@@ -285,10 +285,15 @@ export const api = {
   // `body`: { baseBranch, issue? } — with `issue`, that task is retried. A 409
   // `base_not_on_remote` carries `data.remoteHeads`.
   changeBaseBranch: (project, body) => send(`/api/projects/${encodeURIComponent(project)}/base-branch`, body),
-  // A PR that could not be published for what its title says: the corrected
-  // title publishes it and the run goes on from there. A 400 comes back with
-  // `problems`, the reasons the control refused it.
-  publishPr: (project, issue, title) => send(`${T(project, issue)}/pr`, { title }),
+  // A PR that could not be published: the corrected title, and the body when
+  // the dialog loaded one, publish it and the run goes on from there. A 400
+  // comes back with `problems`, the reasons the control refused it. With no
+  // `body` the server keeps the one it would have used.
+  publishPr: (project, issue, title, body) =>
+    send(`${T(project, issue)}/pr`, body == null ? { title } : { title, body }),
+  // The parked PR as the server would publish it, `{ title, body }`, signature
+  // left out. The body travels only here, never with the task.
+  prDraft: (project, issue) => get(`${T(project, issue)}/pr/draft`),
   // Closing an issue with no PR, when the analysis concluded no change is
   // needed. Nothing reaches GitHub until `closeIssue`: drafting, discarding,
   // the repo's labels and checking a duplicate's number all stay on the board.

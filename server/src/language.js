@@ -24,7 +24,13 @@ const ACCENTED = /[áéíóúÁÉÍÓÚ]/g;
 // Unicode boundaries, not `\b`: JavaScript's word boundary is defined on
 // [A-Za-z0-9_], so it never fires next to the very accents this list is about
 // — `\bcaf[ée]\b` does not match "café".
-const LOANWORDS = /(?<!\p{L})(caf[ée]|r[ée]sum[ée]|clich[ée]|na[ïi]ve|fa[çc]ade|expos[ée]|jalape[ñn]o|pi[ñn]ata|d[ée]j[àa]|voil[àa])(?!\p{L})/giu;
+const LOANWORD_LIST = 'caf[ée]|r[ée]sum[ée]|clich[ée]|na[ïi]ve|fa[çc]ade|expos[ée]|jalape[ñn]o|pi[ñn]ata|d[ée]j[àa]|voil[àa]';
+const LOANWORDS = new RegExp(`(?<!\\p{L})(${LOANWORD_LIST})(?!\\p{L})`, 'giu');
+/** One whole word that is a loanword, for the word-by-word helper below. */
+const LOANWORD = new RegExp(`^(?:${LOANWORD_LIST})$`, 'iu');
+
+/** A character that makes a word fail the accent or glyph rule. */
+const OFFENDING_CHAR = /[áéíóúÁÉÍÓÚñÑ]/;
 
 /**
  * Spanish function words that never appear as standalone lowercase words in
@@ -109,7 +115,8 @@ export function publishProblems(text, { maxChars = MAX_CHARS, language = 'en', k
   // checks above still apply to everyone.
   if (!isEnglish(language)) return problems;
 
-  const clean = prose(raw, { keepQuotes }).replace(LOANWORDS, ' ');
+  // NFC first: an accent typed as a separate combining mark is the same accent.
+  const clean = prose(raw.normalize('NFC'), { keepQuotes }).replace(LOANWORDS, ' ');
 
   if (GLYPHS.test(clean)) {
     problems.push(`contiene caracteres que solo existen en español: ${[...new Set(clean.match(/[¿¡ñÑ]/g))].join(' ')}`);
@@ -126,6 +133,68 @@ export function publishProblems(text, { maxChars = MAX_CHARS, language = 'en', k
   if (hits.length >= 2) problems.push(`parece español: ${hits.slice(0, 6).join(', ')}`);
 
   return problems;
+}
+
+const offends = (word) => OFFENDING_CHAR.test(word) && !LOANWORD.test(word);
+
+/**
+ * The words that trip the accent or glyph rule of `publishProblems`, in the
+ * order they first appear, each once. A bare `¿` or `¡` counts as its own
+ * entry. The retry prompt names them, because "contains accented vowels: é"
+ * does not tell the model which word to fix. A project that is not written in
+ * English has no such rule, so nothing offends.
+ */
+export function offendingWords(text, { language = 'en', keepQuotes = false } = {}) {
+  if (!isEnglish(language)) return [];
+  const clean = prose(String(text ?? '').normalize('NFC'), { keepQuotes }).replace(LOANWORDS, ' ');
+  const found = [];
+  for (const token of clean.match(/[\p{L}\p{M}\p{N}_-]+|[¿¡]/gu) ?? []) {
+    if ((token === '¿' || token === '¡' || offends(token)) && !found.includes(token)) found.push(token);
+  }
+  return found;
+}
+
+/** A simple inline code span with no letter, digit or backtick stuck to it. */
+const CODE_SPAN = /((?<![\p{L}\p{N}`])`[^`\n]+`(?![\p{L}\p{N}`]))/u;
+/** One capitalized word, with only punctuation or emphasis (and `'s`) around it. */
+const PROPER_NOUN = /^([("'[*]*)(\p{Lu}[\p{L}\p{M}-]*)((?:['’]s)?[)\]"'*.,;:!?]*)$/u;
+
+/**
+ * English text with its accented proper nouns wrapped in backticks, so a role
+ * name such as `Admisión` survives as a quoted term. Returns null whenever
+ * that is not clearly what the text needs: an offending word that is not
+ * capitalized, is a Spanish function word or is glued to anything else (an
+ * address, a link, a tag, a stray backtick), no offending word at all, or more
+ * than `max` distinct ones. Also when two of them follow each other with only a
+ * space between (`Botón Médico`) or they are over a third of the words outside
+ * code and links: that is a Spanish title, not English naming something.
+ * Quoting those would dress Spanish prose up as English or break the markdown.
+ */
+export function quoteProperNouns(text, { max = 3 } = {}) {
+  const words = new Set();
+  let sound = true;
+  let total = 0;            // prose words
+  let wrapped = 0;          // of those, the ones put in backticks
+  let open = false;         // the token before this one was wrapped, with nothing after it
+  // Odd indexes are code spans and stay as written.
+  const quoted = String(text ?? '').normalize('NFC').split(CODE_SPAN).map((part, i) => {
+    open = false;
+    return i % 2 ? part : part.replace(/\S+/g, (token) => {
+      const follows = open;
+      open = false;
+      if (/\p{L}/u.test(token) && !/https?:\/\//i.test(token)) total += 1;
+      if (token.includes('`')) { sound = false; return token; }
+      if (!offendingWords(token).length) return token;
+      const [, before, word, after] = PROPER_NOUN.exec(token) ?? [];
+      if (!word || WORDS.has(word.toLowerCase())) { sound = false; return token; }
+      if (follows && !before.replace(/\*/g, '')) sound = false;
+      open = !after.replace(/\*/g, '');
+      words.add(word);
+      wrapped += 1;
+      return `${before}\`${word}\`${after}`;
+    });
+  }).join('');
+  return sound && words.size > 0 && words.size <= max && wrapped * 3 <= total ? quoted : null;
 }
 
 /**

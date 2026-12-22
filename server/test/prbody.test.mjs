@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems } from '../src/prbody.js';
+import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems, fallbackPrBody } from '../src/prbody.js';
+import { publishProblems } from '../src/language.js';
 
 /**
  * The body is written by an agent now, so what is checked here is the frame a
@@ -245,3 +246,119 @@ test('ensureClosesLine fills an empty `Closes #` slot of a template in place', a
   assert.match(ensureClosesLine(fenced, 106), /```\n\nCloses #106\n$/);
   assert.match(ensureClosesLine(fenced, 106), /^## A\n\n```\nCloses #\n```/);
 });
+
+test('the complaint names the rejected words and asks for backticks only when there are words', () => {
+  const message = prBodyComplaint(['contiene vocales acentuadas: é ó'], { words: ['Admisión', 'Médico'] });
+  assert.match(message, /`Admisión`, `Médico`/);
+  assert.match(message, /backticks/);
+  assert.match(message, /No rehagas el trabajo/);
+  assert.doesNotMatch(prBodyComplaint(['el cuerpo está vacío']), /backticks|rechazadas/);
+});
+
+const publishable = (body, language = 'en') => {
+  assert.deepEqual(prBodyProblems(body, 2918), []);
+  assert.deepEqual(publishProblems(body, { maxChars: 60_000, language }), []);
+};
+
+test('fallbackPrBody keeps a clean summary as it is', () => {
+  const { body, level } = fallbackPrBody({ issueNumber: 2918, summary: 'The log never refreshed' });
+  assert.equal(level, 'summary');
+  assert.equal(body, 'Closes #2918\n\nThe log never refreshed');
+  publishable(body);
+});
+
+test('fallbackPrBody quotes bare accented role names so the PR can still open', () => {
+  const { body, level } = fallbackPrBody({ issueNumber: 2918, summary: 'The Admisión and Médico roles could not log in' });
+  assert.equal(level, 'quoted');
+  assert.match(body, /^Closes #2918\n\nThe `Admisión` and `Médico` roles could not log in$/);
+  publishable(body);
+});
+
+test('fallbackPrBody drops a Spanish or broken summary and keeps only Closes #N', () => {
+  for (const summary of [
+    'Los roles Admisión y Médico no pueden entrar porque el login falla desde ayer',
+    'The fix:\n```js\nconst a = 1;',
+    '',
+    null,
+  ]) {
+    const { body, level } = fallbackPrBody({ issueNumber: 2918, summary });
+    assert.equal(level, 'bare', String(summary));
+    assert.equal(body, 'Closes #2918');
+    publishable(body);
+  }
+});
+
+test('fallbackPrBody leaves the summary of a Spanish project untouched', () => {
+  const summary = 'Los roles Admisión y Médico no pueden entrar';
+  const { body, level } = fallbackPrBody({ issueNumber: 2918, summary, language: 'es' });
+  assert.equal(level, 'summary');
+  assert.equal(body, `Closes #2918\n\n${summary}`);
+  publishable(body, 'es');
+});
+
+const levelTest = (name, cases, language = 'en') => test(name, () => {
+  for (const [summary, level, text] of cases) {
+    const label = String(typeof summary === 'string' ? summary.slice(0, 80) : JSON.stringify(summary));
+    const got = fallbackPrBody({ issueNumber: 2918, summary, language });
+    assert.equal(got.level, level, label);
+    if (level === 'bare') assert.equal(got.body, 'Closes #2918', label);
+    else if (level === 'summary') assert.equal(got.body, `Closes #2918\n\n${summary}`, label);
+    if (text) assert.equal(got.body, `Closes #2918\n\n${text}`, label);
+    publishable(got.body, language);
+  }
+});
+
+levelTest('fallbackPrBody does not pass Spanish prose off as English by quoting it', [
+  ['El código también está más rápido así, además según revisión', 'bare'],
+  ['Los médicos no podían iniciar sesión', 'bare'],
+  ['Está roto el login', 'bare'],
+  ['Roles Á, É, Í, Ó broke', 'bare'],
+]);
+
+levelTest('fallbackPrBody never closes another issue', [
+  ['Same bug. Closes #99', 'bare'],
+  ['Fixes: #7 too', 'bare'],
+  ['Fixes GH-7 too', 'bare'],
+  ['Closes #29180', 'bare'],
+  ['fixed o/r#2918', 'bare'],
+  ['Resolves https://github.com/o/r/issues/3', 'bare'],
+  ['Regression after #7; closes #2918', 'summary'],
+  ['It closes the dialog, see #7', 'summary'],
+]);
+
+levelTest('fallbackPrBody drops a summary whose markdown could hide or swallow text', [
+  ['Demo:\n~~~\nx', 'bare'],
+  ['Hidden <!-- note', 'bare'],
+  ['a <details> b', 'bare'],
+  ['An ![image](https://x.io/a.png)', 'bare'],
+]);
+
+levelTest('fallbackPrBody quotes only clean proper nouns', [
+  ['See https://x.io/Guía ok', 'summary'],
+  ['See docs/guía.md', 'bare'],
+  ['See [Guía](guía.md) for Médico', 'bare'],
+  ['The `Admi`sión role', 'bare'],
+  ['Stray ` and Médico', 'bare'],
+  ['Mail josé@x.com', 'bare'],
+  ['Ask @josé', 'bare'],
+  ['Tag #año', 'bare'],
+  ['The _Médico_ role', 'bare'],
+  ['Keep `x` and Médico.', 'quoted', 'Keep `x` and `Médico`.'],
+  ['The **Médico** role (Admisión) fails at login.', 'quoted', 'The **`Médico`** role (`Admisión`) fails at login.'],
+  ["Médico's view broke", 'quoted', "`Médico`'s view broke"],
+  ['The Admisio\u0301n role', 'quoted', 'The `Admisi\u00f3n` role'],
+  ['A café résumé for Médico', 'quoted', 'A café résumé for `Médico`'],
+]);
+
+levelTest('fallbackPrBody takes only a string of a reasonable length', [
+  ['x'.repeat(4000), 'summary'],
+  ['x'.repeat(4001), 'bare'],
+  [{ a: 1 }, 'bare'],
+  [['a'], 'bare'],
+  [42, 'bare'],
+]);
+
+levelTest('fallbackPrBody holds a Spanish project to the same soundness rules', [
+  ['Closes #5 tambien', 'bare'],
+  ['Los roles', 'summary'],
+], 'es');

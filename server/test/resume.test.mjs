@@ -276,6 +276,8 @@ const prStubs = (over = {}) => ({
   pushBranch: async () => {},
   findPrForBranch: async () => null,
   createDraftPr: async () => ({ number: 1126, url: 'https://github.com/x/pull/1126' }),
+  localBranchSha: async () => 'abc1234',
+  remoteBranchSha: async () => 'abc1234',
   commitSubject: async () => null,
   prView: async (number) => ({ number, state: 'DRAFT', isDraft: true }),
   ...over,
@@ -424,6 +426,31 @@ test('un prNumber de un PR ya mergeado no hace saltarse la fase: se pregunta en 
   }));
   assert.equal(created, 0);
   assert.equal(open.prNumber, 7);
+});
+
+test('un prNumber de un PR cerrado (aunque fuera draft) tampoco: se crea otro', async () => {
+  // El `prView` de verdad: GitHub deja `isDraft` en un draft que se cerró.
+  const github = await import('../src/github.js');
+  const { config } = await import('../src/config.js');
+  const savedRepo = config.github.repo;
+  config.github.repo = 'x/y';
+  github.forgetRepoCache();
+  const asked = [];
+  github._setGhRunner(async (_file, args) => {
+    asked.push(args.slice(0, 3));
+    return { ok: true, stdout: '{"number":826,"state":"CLOSED","isDraft":true,"author":{"login":"x"}}', stderr: '' };
+  });
+  const task = parked({ prPark: null, prNumber: 826, prUrl: 'https://github.com/x/pull/826' });
+  try {
+    await pipeline.draftPrPhase(task, issueOf(), prStubs({ prView: github.prView }));
+  } finally {
+    github._setGhRunner();
+    config.github.repo = savedRepo;
+    github.forgetRepoCache();
+  }
+  assert.deepEqual(asked, [['pr', 'view', '826']]);
+  assert.equal(task.prNumber, 1126);
+  assert.ok(task.log.some((l) => /#826 is closed/.test(l.line)));
 });
 
 // ---------------------------------------------------------------------------

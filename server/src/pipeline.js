@@ -28,12 +28,12 @@ import { withNudge } from './nudge.js';
 import {
   deriveBranchName, createWorktree, hasCommits, pushBranch, findBranchesForIssue, listAllBranches,
   isProjectWorktree, pendingWork, analyzeMerge, mergeBlockers, mergeMain, mergeInProgress, resolveRef,
-  statusPaths, worktreePathFor, commitSubject, deleteLocalBranch, verifyMergeResolution, rollbackMergeAttempt,
+  statusPaths, worktreePathFor, commitSubject, localBranchSha, originPushUrl, deleteLocalBranch, verifyMergeResolution, rollbackMergeAttempt,
   RepoStateError, classifyRepoState, isSafeBranchName,
 } from './worktree.js';
 import {
   getIssue, currentLogin, orgMembers, repoPermission, prFeedback, createDraftPr, linkedPullRequests, findPrForBranch,
-  prsForBranch, prView, issueReopenInfo, readyPr, addReviewer,
+  prsForBranch, prView, remoteBranchSha, repo as githubRepoOf, issueReopenInfo, readyPr, addReviewer,
   getChangeRequests, requestReviewForChangeRequest, replyToReviewThread, findThreadReply, commentOnPr,
   checksForOpenPrs, GhUnavailableError,
   closeIssue, publishIssueComment, addIssueLabels, issueComments, repoLabels, issueOrPrRef,
@@ -44,12 +44,12 @@ import { allowedLogins, splitByTrust, withIssueComments } from './issuecomments.
 import { randomBytes } from 'node:crypto';
 import { READ_ONLY, answerHooks, answerPrompt, openQuestions, parseAnswer } from './answerdraft.js';
 import { heldForRisk, screenText, wasNotRead, worseRisk } from './riskscreen.js';
-import { publishProblems, assertPublishable, replyProblems, LANGUAGE_NAMES } from './language.js';
+import { publishProblems, assertPublishable, replyProblems, offendingWords, LANGUAGE_NAMES } from './language.js';
 import { completeReply, newReply, prNumberOf, EXPLANATION_MAX } from './replyshape.js';
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
-import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, DEFAULT_PR_HEADINGS } from './prbody.js';
+import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, fallbackPrBody, DEFAULT_PR_HEADINGS } from './prbody.js';
 import { prTemplatesFor } from './pr-template.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
@@ -1770,7 +1770,7 @@ export async function acceptFix(issue) {
  * fix, the tests and the Browser QA on this commit, so this resumes at the PR
  * and no earlier — no main brought in, nothing re-run.
  */
-export async function publishPr(issue, title) {
+export async function publishPr(issue, title, body) {
   assertNoUpgradeRunning();
   // Same reason as `startTask`: a scheduled upgrade is waiting for the board to
   // go idle, and this starts a run.
@@ -1794,12 +1794,34 @@ export async function publishPr(issue, title) {
   }
 
   const text = String(title ?? '').trim();
-  const problems = publishProblems(text, { maxChars: PR_TITLE_MAX });
+  const problems = publishProblems(text, { maxChars: PR_TITLE_MAX, language: prLanguageOf(task) });
   if (problems.length) {
     throw Object.assign(new Error(`The PR title is not published: ${problems.join('; ')}`), { status: 400, problems });
   }
+  // The body is optional: without it the PR opens with the one the board would
+  // use. With it, the same checks `composePrBody` and the publish gate apply,
+  // and it is kept as the cycle's body, so the resumed run reuses it instead of
+  // paying for a new one. The gate reads exactly the text that is stored, note
+  // included. A body that is still the draft the card was given is nobody's
+  // edit: it is treated as not sent.
+  const asStored = (b) => withVerificationNote(task, ensureClosesLine(String(b).replace(/\r\n?/g, '\n').trim(), task.issue));
+  let written = null;
+  if (body != null && String(body).trim()) {
+    written = asStored(body);
+    if (written.trim() === asStored(unsignedPrBody(task, task.issue).body).trim()) written = null;
+  }
+  if (written) {
+    const bodyProblems = prBodyGateProblems(task, written, task.issue);
+    if (bodyProblems.length) {
+      throw Object.assign(new Error(`The PR body is not published: ${bodyProblems.join('; ')}`), { status: 400, problems: bodyProblems });
+    }
+  }
 
   task.prTitle = text;
+  if (written) {
+    task.prBody = written;
+    store.addLog(task, 'pr', `you edited the PR body (${task.prBody.length} characters)`);
+  }
   task.error = null;
   // A manual task publishes on your say-so and stays manual: this one run is
   // yours, exactly as «Iniciar» gives it.
@@ -1813,6 +1835,23 @@ export async function publishPr(issue, title) {
   }
   startPipeline(task, 'pr');
   return { title: text };
+}
+
+/**
+ * The parked PR as «Publish PR» would open it, for the card to edit: the title
+ * it would use and the body without the signature (the run adds that back).
+ * The body never travels with the task; only this asks for it.
+ */
+export function prDraft(issue) {
+  const task = store.get(issue);
+  if (!task) throw new Error(`Unknown task #${issue}`);
+  if (!task.prPark) {
+    throw Object.assign(new Error('This task has no parked PR to publish'), { status: 409 });
+  }
+  return {
+    title: task.prTitle ?? task.prPark.proposal ?? '',
+    body: unsignedPrBody(task, task.issue).body,
+  };
 }
 
 export function retry(issue) {
@@ -3954,19 +3993,24 @@ export async function withInfraRetries(task, stage, what, fn) {
     },
     // The wait itself, as a span: it is time the run is not working.
     wait: (ms) => span(task, { kind: 'wait', name: 'infra_backoff', attempt: retry, within: openPhaseOf(task), stage, what },
-      () => new Promise((resolve) => {
-        // «Detener» ends the wait too.
-        const signal = runSignal(task);
-        const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
-        const timer = setTimeout(done, ms);
-        signal?.addEventListener('abort', done, { once: true });
-        if (signal?.aborted) done();
-      })),
+      () => waitOrStop(task, ms)),
   }).then((r) => r.value);
 }
 
-/** Test seam: the waits between infrastructure retries (`BACKOFF_MS`). */
-export const retryHooks = { backoff: BACKOFF_MS };
+/** Waits `ms`; «Detener» ends the wait too. */
+const waitOrStop = (task, ms) => new Promise((resolve) => {
+  const signal = runSignal(task);
+  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener('abort', done, { once: true });
+  if (signal?.aborted) done();
+});
+
+/**
+ * Test seam: the waits between infrastructure retries (`BACKOFF_MS`), and the
+ * one before asking GitHub again for a branch that was just pushed.
+ */
+export const retryHooks = { backoff: BACKOFF_MS, pushedRef: 2000 };
 
 /**
  * `runClaude` for a phase that may be asked once to fan out (nudge.js).
@@ -6800,10 +6844,47 @@ const TITLE_SOURCE = {
  * board. So the proposal waits where you can edit it, and «Publicar PR»
  * resumes at this very phase: nothing before it is paid for again.
  */
-function parkPr(task, proposal, problems) {
-  task.prPark = { proposal, problems, at: new Date().toISOString() };
+// `what` says which part failed, so the message only asks for something the
+// card can do: «Publish PR» edits the title and the body, and anything else gh
+// said is worth one more try as it is.
+const PARK_ADVICE = {
+  title: 'Edit the title on the card and press «Publish PR».',
+  body: 'Edit the PR body on the card and press «Publish PR».',
+  other: 'Press «Publish PR» on the card to try again.',
+};
+
+/** gh has no valid session, or none the organization's SSO accepts. Whole phrases: a branch may be called `saml-login`. */
+const GH_UNAUTHORIZED = /Bad credentials|gh auth login|organization SAML|SAML SSO|SAML enforcement/i;
+
+/**
+ * What gh refused when trying again as it is cannot fix it, as `{ cause,
+ * advice }`, or null for anything else. The order matters: GitHub answers a
+ * missing base or head with every complaint at once («Head sha can't be blank,
+ * …, No commits between …, Base ref must be a branch»), so the specific ones
+ * are looked for before «No commits between».
+ */
+export function ghCreateCause(message, { branch, base, repo } = {}) {
+  const causes = [
+    [GH_UNAUTHORIZED, `gh is not authorized for ${repo}`,
+      'Renew the gh login on the board machine (`gh auth login`), or authorize it for the organization\'s SSO, then press «Publish PR».'],
+    [/Base ref must be a branch/i, `the base branch ${base} does not exist in ${repo}`,
+      'Fix the project\'s base branch (or create it on GitHub), then press «Publish PR».'],
+    [/Head (sha|ref)/i, `the branch ${branch} was not found in ${repo}`,
+      `Check that the project's repository (${repo}) is the one the origin remote of the worktree points to, then press «Publish PR».`],
+    [/No commits between/i, `${branch} has no commits that ${base} lacks: there is nothing to open a PR for`,
+      'Publishing again will not change this: commit the work on the branch, or close the task if it is already merged.'],
+    [/Draft pull requests are not supported/i, 'this repository does not accept draft pull requests',
+      `Open the PR by hand from ${branch}, then press «Publish PR»: the board adopts it.`],
+  ];
+  const hit = causes.find(([pattern]) => pattern.test(String(message ?? '')));
+  return hit ? { cause: hit[1], advice: hit[2] } : null;
+}
+
+function parkPr(task, proposal, problems, what = 'title', advice = null) {
+  const kind = PARK_ADVICE[what] ? what : 'title';
+  task.prPark = { proposal, problems, at: new Date().toISOString(), what: kind };
   store.touch(task);
-  return new Error(`Could not open the PR for ${task.branch}: ${problems.join('; ')}. Edit it on the card and press «Publish PR».`);
+  return new Error(`Could not open the PR for ${task.branch}: ${problems.join('; ')}. ${advice ?? PARK_ADVICE[kind]}`);
 }
 
 /**
@@ -6865,6 +6946,45 @@ function withVerificationNote(task, body) {
   const line = noVerificationLine(prLanguageOf(task));
   return String(body).includes(line) ? body : String(body).replace(/\s+$/, '') + '\n\n' + line + '\n';
 }
+
+/** GitHub's own cap on a PR body, the one `createDraftPr` enforces. */
+const PR_BODY_MAX = 60_000;
+
+/** The publish gate's problems for a PR body, at the project's language. */
+const prBodyGateProblems = (task, body, issueNumber) => [
+  ...prBodyProblems(body, issueNumber),
+  ...publishProblems(body, { maxChars: PR_BODY_MAX, language: prLanguageOf(task) }),
+];
+
+/**
+ * The body the PR opens with, signature left out: what `composePrBody` or the
+ * person wrote, and failing that the board's own body. The board's body is a
+ * last resort, so it must always be publishable: the triage summary as it is,
+ * then with its accented words in backticks, then only `Closes #N` (#135). A
+ * written body the gate would refuse (one saved before the gate knew better)
+ * falls back the same way rather than stop the PR.
+ *
+ * `level` is `written` for a body someone wrote, else the fallback's step.
+ */
+function unsignedPrBody(task, issueNumber) {
+  if (task.prBody) {
+    const written = ensureClosesLine(task.prBody, issueNumber);
+    if (!prBodyGateProblems(task, written, issueNumber).length) return { body: written, level: 'written' };
+  }
+  const { body, level } = fallbackPrBody({ issueNumber, summary: task.triageSummary, language: prLanguageOf(task) });
+  const noted = ensureClosesLine(withVerificationNote(task, body), issueNumber);
+  // The note is the board's own sentence and passes in its language; if it
+  // ever did not, the bare body still opens the PR.
+  return prBodyGateProblems(task, noted, issueNumber).length
+    ? { body: `Closes #${issueNumber}`, level: 'bare' }
+    : { body: noted, level };
+}
+
+const FALLBACK_LEVEL = {
+  summary: 'the triage summary as it is',
+  quoted: 'the triage summary with its accented words in backticks',
+  bare: 'only the closing line; the triage summary could not be published',
+};
 
 /** The first non-blank line of a text, trimmed. */
 function firstContentLine(text) {
@@ -6973,7 +7093,9 @@ export async function composePrBody(task, issue) {
       problems = structure;
     }
     store.addLog(task, stage, `⚠️ the PR body is not usable (${problems.join('; ')})${attempt < 2 ? '; asking again' : ''}`);
-    extra = prBodyComplaint(problems);
+    // The gate lists only the vowels it found; naming the words is what keeps
+    // the second attempt from writing the same body again (#135).
+    extra = prBodyComplaint(problems, { words: closed ? offendingWords(closed, { language: prLanguageOf(task) }) : [] });
   }
 
   if (softOnly) {
@@ -6990,7 +7112,41 @@ export async function composePrBody(task, issue) {
 }
 
 /** What `draftPrPhase` reaches for outside itself; injectable as `PIPELINE_STEPS` is. */
-const PR_STEPS = { pushBranch, findPrForBranch, createDraftPr, commitSubject, prView };
+const PR_STEPS = {
+  pushBranch, localBranchSha, remoteBranchSha, originPushUrl, findPrForBranch, createDraftPr, commitSubject, prView,
+};
+
+/**
+ * Stops the phase unless the project's repository has the commit just pushed.
+ * The push goes to `origin`; the PR is looked up and opened in the configured
+ * repository. When they are not the same one, a branch of the same name there
+ * would get a PR with stale content (#135). Nothing is parked: no title or body
+ * fixes this, only the project's repository or the remote.
+ */
+async function assertPushedToRepo(task, steps) {
+  const local = await steps.localBranchSha(machineOf(task), task.worktreePath, task.branch);
+  if (!local) throw new Error(`Could not read the commit of ${task.branch} in ${task.worktreePath}`);
+  const read = () => withInfraRetries(task, 'pr', 'reading the pushed branch on GitHub', () => steps.remoteBranchSha(task.branch, task.project))
+    .catch((e) => {
+      if (!GH_UNAUTHORIZED.test(e.message)) throw e;
+      const { cause, advice } = ghCreateCause(e.message, { branch: task.branch, base: baseOf(task), repo: githubRepoOf(task.project) });
+      // Nothing is parked here, so the card offers Retry and not «Publish PR».
+      throw new Error(`${cause}: ${e.message}. ${advice.replace('press «Publish PR»', 'retry')}`, { cause: e });
+    });
+  let remote = await read();
+  if (remote === local) return;
+  // GitHub may take a moment to show a push.
+  await waitOrStop(task, retryHooks.pushedRef);
+  throwIfStopped(task);
+  remote = await read();
+  if (remote === local) return;
+  const repo = githubRepoOf(task.project);
+  const origin = await steps.originPushUrl(machineOf(task), task.worktreePath);
+  throw new Error(`The pushed branch is not in ${repo}: ${task.branch} is ${local} in the worktree, pushed to origin (${origin ?? 'unknown URL'}), `
+    + `and ${remote ?? 'missing'} in ${repo}. The PR would not have this work. `
+    + 'Fix the project\'s repository or the origin remote so both are the same repository, then retry.'
+    + (remote ? '' : ` If they already are, gh may not have access to ${repo}: GitHub answers 404 for a private repository it cannot see.`));
+}
 
 /** Puts a PR at the head of the task's history, replacing an older copy of it. */
 function prependPr(task, pr) {
@@ -7006,6 +7162,8 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
   task.prPark = null;
   // A push that fails is infrastructure, not text: it must never park a title.
   await withInfraRetries(task, 'pr', 'the push', () => steps.pushBranch(machineOf(task), task.worktreePath, task.branch, { onLine: (l) => store.addLog(task, 'pr', l) }));
+
+  await assertPushedToRepo(task, steps);
 
   // A retry after a crash between push and here already has its PR — as long
   // as that PR is still open. One merged since belongs to an earlier cycle,
@@ -7023,7 +7181,7 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
   // was lost, or one opened by hand. Adopt it instead of failing on "already
   // exists". Only an open one: a merged or closed PR is a finished cycle, and
   // GitHub happily takes a new PR from the same branch.
-  const existing = await steps.findPrForBranch(task.branch, task.project);
+  const existing = await withInfraRetries(task, 'pr', 'the lookup of an open PR on the branch', () => steps.findPrForBranch(task.branch, task.project));
   if (isOpenPr(existing)) {
     task.prNumber = existing.number;
     task.prUrl = existing.url;
@@ -7036,8 +7194,12 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
     // The adopted PR carries whoever's body it was opened with, and this phase
     // does not rewrite it. Keeping ours would have the card claim a body the
     // PR on GitHub does not have.
+    const hadBody = Boolean(task.prBody);
     task.prBody = null;
     store.addLog(task, 'pr', `the branch already had PR #${existing.number} (${existing.state}); adopting it instead of creating another`);
+    if (task.prTitle) {
+      store.addLog(task, 'pr', `⚠️ PR #${existing.number} already existed, so the ${hadBody ? 'title and body' : 'title'} written on the card ${hadBody ? 'were' : 'was'} not applied: edit ${hadBody ? 'them' : 'it'} on GitHub`);
+    }
     store.touch(task);
     return;
   }
@@ -7050,6 +7212,7 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
       branch: task.branch,
       issueTitle: issue.title,
       commitSubject: await steps.commitSubject(machineOf(task), task.worktreePath, { base: baseOf(task) }),
+      language: prLanguageOf(task),
     });
   for (const r of chosen.rejected) {
     store.addLog(task, 'pr', `title discarded (${TITLE_SOURCE[r.source] ?? r.source}): ${r.problems.join('; ')}`);
@@ -7062,11 +7225,32 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
       last?.problems ?? ['there is no publishable title for this branch'],
     );
   }
-  store.addLog(task, 'pr', `PR title (${TITLE_SOURCE[chosen.source] ?? chosen.source}): ${chosen.title}`);
+  store.addLog(task, 'pr', `PR title (${TITLE_SOURCE[chosen.source] ?? chosen.source}${chosen.quoted ? ', accented words quoted' : ''}): ${chosen.title}`);
 
   // Read once, per project: the global text claims an e2e validation that a
   // project with another verification command never ran.
   const prSignature = cfgOf(task).identity?.prSignature;
+  // What `composePrBody` (or you, on the card) wrote, and failing that the
+  // board's own body, which is always publishable. Nothing this board publishes
+  // names the board: PRs, commits and comments land in a shared repo, and the
+  // tool that drove them is Edson's business. Configurable, and an empty
+  // signature drops the line entirely — on both bodies alike.
+  const unsigned = unsignedPrBody(task, issue.number);
+  if (unsigned.level !== 'written') {
+    if (task.prBody) store.addLog(task, 'pr', '⚠️ the written PR body would not pass the publish check; using the usual body');
+    store.addLog(task, 'pr', `PR body: ${FALLBACK_LEVEL[unsigned.level]}`);
+  }
+  // The signature claims an e2e validation: only a project that has one says so,
+  // and a project may word it differently or drop it (`overrides.identity.prSignature`).
+  let body = unsigned.body;
+  if (prSignature && !hasNoVerification(task)) {
+    const signed = [unsigned.body, '', prSignature].join('\n');
+    if (prBodyGateProblems(task, signed, issue.number).length) {
+      store.addLog(task, 'pr', '⚠️ the PR signature would not pass the publish check; the PR opens without it');
+    } else {
+      body = signed;
+    }
+  }
   let pr;
   try {
     pr = await steps.createDraftPr({
@@ -7075,25 +7259,19 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
       project: task.project,
       branch: task.branch,
       title: chosen.title,
-      // What `composePrBody` wrote, and failing that the body this phase has
-      // always composed. Nothing this board publishes names the board: PRs,
-      // commits and comments land in a shared repo, and the tool that drove
-      // them is Edson's business. Configurable, and an empty signature drops
-      // the line entirely — on both bodies alike.
-      body: [
-        ensureClosesLine(task.prBody
-          ? task.prBody
-          : withVerificationNote(task, [`Closes #${issue.number}`, '', task.triageSummary ?? ''].join('\n')), issue.number),
-        // The signature claims an e2e validation: only a project that has one says so,
-        // and a project may word it differently or drop it (`overrides.identity.prSignature`).
-        ...(prSignature && !hasNoVerification(task) ? ['', prSignature] : []),
-      ].join('\n'),
+      body,
     });
   } catch (e) {
     // Whatever gh or the gate says, the task keeps everything it has done and
-    // waits on the card for a title it can publish.
-    const problems = publishProblems(chosen.title, { maxChars: PR_TITLE_MAX });
-    throw parkPr(task, chosen.title, problems.length ? problems : [e.message]);
+    // waits on the card, which can edit the title and the body. The park says
+    // which of them failed, with the project's language the gate used.
+    const language = prLanguageOf(task);
+    const titleProblems = publishProblems(chosen.title, { maxChars: PR_TITLE_MAX, language });
+    if (titleProblems.length) throw parkPr(task, chosen.title, titleProblems, 'title');
+    const bodyProblems = publishProblems(body, { maxChars: PR_BODY_MAX, language });
+    if (bodyProblems.length) throw parkPr(task, chosen.title, bodyProblems, 'body');
+    const known = ghCreateCause(e.message, { branch: task.branch, base: baseOf(task), repo: repoOf(task) || 'the GitHub repository' });
+    throw parkPr(task, chosen.title, known ? [known.cause, e.message] : [e.message], 'other', known?.advice);
   }
   task.prNumber = pr.number;
   task.prUrl = pr.url;

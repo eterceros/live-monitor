@@ -150,7 +150,7 @@ export default {
     title: 'Décision en attente',
     retryTitleAt: 'Relance la tâche depuis {phase} ; ce qui était déjà fait n’est pas refait',
     retryTitle: 'Relance la tâche là où elle s’était arrêtée',
-    publishTitle: 'Corriger le titre et publier la PR ; le correctif, les tests et Browser QA ne sont pas refaits',
+    publishTitle: 'Corriger le titre ou le corps de la PR et la publier ; le correctif, les tests et Browser QA ne sont pas refaits',
     acceptFixTitle: 'Considérer le correctif comme fait avec ce que la branche a déjà de commité (par exemple depuis le chat) et continuer depuis les tests e2e',
     startTitle: 'Le tableau travaille cette tâche maintenant, même si le démarrage automatique est désactivé',
     autoTitle: 'Le tableau la traite de bout en bout : triage, correctif, tests et PR',

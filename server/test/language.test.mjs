@@ -1,7 +1,7 @@
 import './isolate.mjs';   // primero: aisla el directorio de datos
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { publishProblems, isPublishable } from '../src/language.js';
+import { publishProblems, isPublishable, offendingWords, quoteProperNouns } from '../src/language.js';
 
 /**
  * The gate is only worth having if it holds in both directions: it must let
@@ -164,4 +164,53 @@ test('keepQuotes makes quoted text count again (raw GraphQL source)', () => {
   const mutation = 'mutation { addComment(input: {body: "Listo, ya está cambiado porque sí."}) { id } }';
   assert.deepEqual(publishProblems(mutation), []);
   assert.ok(publishProblems(mutation, { keepQuotes: true }).length > 0);
+});
+
+test('offendingWords names the words behind the accent and glyph problems, once each', () => {
+  assert.deepEqual(
+    offendingWords('The Admisión and Médico roles could not log in; the Médico role too.'),
+    ['Admisión', 'Médico'],
+  );
+  assert.deepEqual(offendingWords('Why ¿ is here, and the niño view'), ['¿', 'niño']);
+});
+
+test('offendingWords ignores code, URLs, paths, loanwords and non-English projects', () => {
+  assert.deepEqual(offendingWords('The `Admisión` role, see https://x.io/Médico and docs/guide.md, a café résumé'), []);
+  assert.deepEqual(offendingWords('El rol Admisión no entra', { language: 'es' }), []);
+});
+
+test('an accent written as a separate combining mark is still an accent', () => {
+  const nfd = 'The Admisio\u0301n role';
+  assert.ok(publishProblems(nfd).some((p) => /vocales acentuadas: ó/.test(p)), publishProblems(nfd).join('; '));
+  assert.deepEqual(offendingWords(nfd), ['Admisi\u00f3n']);
+  // The length is still that of the text as given.
+  assert.ok(publishProblems('e\u0301'.repeat(3), { maxChars: 5 }).some((p) => /supera 5 caracteres \(6\)/.test(p)));
+});
+
+test('quoteProperNouns wraps capitalized names in backticks and the result passes the gate', () => {
+  const quoted = quoteProperNouns('The Admisión and Médico roles could not log in.');
+  assert.equal(quoted, 'The `Admisión` and `Médico` roles could not log in.');
+  assert.deepEqual(publishProblems(quoted), []);
+  assert.equal(quoteProperNouns('Keep `Guía` at the café, see https://x.io/Guía: **Médico**, (Admisión).'),
+    'Keep `Guía` at the café, see https://x.io/Guía: **`Médico`**, (`Admisión`).');
+});
+
+test('quoteProperNouns gives up on anything that is not a clean proper noun', () => {
+  for (const text of [
+    'nothing to quote', '', null,
+    'the niño view', 'Está roto', '¿Médico?', 'The Médico`s role', '``Médico`` role', 'Mail José@x.com',
+  ]) assert.equal(quoteProperNouns(text), null, String(text));
+  const four = (last) => `The vowels Á, É, Í, ${last} are all kept as they were typed`;
+  assert.equal(quoteProperNouns(four('Ó')), null);
+  assert.equal(quoteProperNouns(four('Ó'), { max: 4 }), 'The vowels `Á`, `É`, `Í`, `Ó` are all kept as they were typed');
+  assert.equal(quoteProperNouns(four('Á')), 'The vowels `Á`, `É`, `Í`, `Á` are all kept as they were typed', 'a repeated word counts once');
+});
+
+test('quoteProperNouns gives up on a Spanish title made of capitalized words', () => {
+  assert.equal(quoteProperNouns('Añade Botón Médico'), null);
+  assert.equal(quoteProperNouns('fix: the new page shows the Botón Médico after a login'), null, 'two in a row');
+  assert.equal(quoteProperNouns('fix: the new page shows the **Botón** **Médico** after a login'), null, 'emphasis does not separate them');
+  assert.equal(quoteProperNouns('Botón para Médico'), null, 'over a third of the words');
+  assert.equal(quoteProperNouns('let the Admisión role log in'), 'let the `Admisión` role log in');
+  assert.equal(quoteProperNouns('The Admisión and Médico roles could not log in'), 'The `Admisión` and `Médico` roles could not log in');
 });

@@ -133,3 +133,31 @@ test('sin asunto de commit no se inventa un candidato descartado', () => {
   assert.equal(r.title, 'feat: Add the publish button');
   assert.deepEqual(r.rejected, []);
 });
+
+test('un proyecto en español publica un asunto en español; el control en inglés lo rechazaba', () => {
+  const commitSubject = 'fix: corrige el inicio de sesión';
+  const r = choosePrTitle({ branch: 'fix/3-x', issueTitle: 'La sesión no arranca', commitSubject, language: 'es' });
+  assert.equal(r.title, commitSubject);
+  assert.equal(r.source, 'commit');
+  assert.equal(r.quoted, undefined);
+  assert.equal(choosePrTitle({ branch: 'fix/3-x', issueTitle: 'La sesión no arranca', commitSubject }).title, null);
+});
+
+test('último peldaño: los nombres propios acentuados van entre backticks, primero el commit y luego el issue', () => {
+  const spanish = 'añade el botón de publicación';
+  const commit = choosePrTitle({ branch: 'fix/4-x', issueTitle: spanish, commitSubject: 'fix: let the Médico role log in' });
+  assert.equal(commit.title, 'fix: let the `Médico` role log in');
+  assert.equal(commit.source, 'commit');
+  assert.equal(commit.quoted, true);
+  assert.equal(commit.rejected[0].title, 'fix: let the Médico role log in', 'lo descartado queda como se escribió');
+
+  // Un issue publicable tal cual gana a un commit que necesita comillas.
+  const plain = choosePrTitle({ branch: 'fix/4-x', issueTitle: 'Doctor role cannot log in', commitSubject: 'fix: let the Médico role log in' });
+  assert.equal(plain.title, 'fix: Doctor role cannot log in');
+
+  // Sin forma conventional, las comillas no salvan al commit: pasa el issue.
+  const issue = choosePrTitle({ branch: 'fix/4-x', issueTitle: 'The Admisión role cannot log in', commitSubject: 'let the Médico role log in' });
+  assert.equal(issue.title, 'fix: The `Admisión` role cannot log in');
+  assert.equal(issue.source, 'issue');
+  assert.equal(issue.quoted, true);
+});

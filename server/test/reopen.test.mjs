@@ -309,6 +309,8 @@ test('reapertura real → ciclo nuevo en «assigned»: el fix no se salta y se a
       pushBranch: async () => {},
       findPrForBranch: async () => null,
       createDraftPr: async () => { created += 1; return { number: 1300, url: 'https://github.com/x/pull/1300' }; },
+      localBranchSha: async () => 'abc1234',
+      remoteBranchSha: async () => 'abc1234',
       commitSubject: async () => 'fix(ui): keep the nightly Inferno run green',
       prView: async () => { throw new Error('no hay PR que preguntar'); },
     }); },

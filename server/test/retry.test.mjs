@@ -53,6 +53,25 @@ test('isTransient reads the English board messages the same way as the Spanish o
   assert.equal(isTransient(new Error('conflict in 3 file(s)')), false);
 });
 
+test('isTransient reads what gh answered, not the numbers and names around it', () => {
+  for (const yes of [
+    'gh pr list failed: HTTP 502: Bad Gateway', 'the requested URL returned error: 503', 'gateway timeout', 'service unavailable',
+    'error connecting to api.github.com', 'unexpected EOF', 'read: connection reset by peer', 'getaddrinfo ENOTFOUND api.github.com',
+    'getaddrinfo EAI_AGAIN api.github.com', 'socket hang up', 'error de red',
+  ]) assert.equal(isTransient(new Error(yes)), true, yes);
+  for (const no of [
+    'HTTP 401: Bad credentials', 'API rate limit exceeded for user ID 99150412', 'was submitted too quickly',
+    'token has not been granted the required scopes', 'run: gh auth login', 'protected by organization SAML enforcement',
+    'gh pr list --head fix/1504-network failed: HTTP 422',
+    'git push failed: ! [remote rejected] fix/1504-network -> fix/1504-network (protected branch hook declined)', 'the request was declared', 'the change was shared', 'issue 1502 is closed',
+  ]) assert.equal(isTransient(new Error(no)), false, no);
+});
+
+test('isTransient: a branch called saml does not make a network failure an authorization one', () => {
+  assert.equal(isTransient(new Error('git push failed: fix/88-saml-login: connection reset')), true);
+  assert.equal(isTransient(new Error('HTTP 502: Resource protected by organization SAML enforcement')), false);
+});
+
 test('lastLines recorta al final y quita las vacías', () => {
   assert.equal(lastLines('a\n\nb\nc\n', 2), 'b\nc');
 });

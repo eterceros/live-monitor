@@ -11,12 +11,13 @@
  * The issue's title second, clipped at the last word that fits. Both go
  * through the same gate everything published crosses (`language.js`), so a
  * Spanish commit subject falls through to the issue title instead of reaching
- * the repository.
+ * the repository. When neither passes, each gets one more try, in the same
+ * order, with its accented proper nouns in backticks (`Médico`).
  *
  * Pure: strings in, a decision out. The caller does the parking and the log.
  */
 
-import { publishProblems } from './language.js';
+import { publishProblems, quoteProperNouns } from './language.js';
 import { WIP_COMMIT_MESSAGE } from './worktree.js';
 
 /** GitHub's cap on a pull request title, in one place. */
@@ -52,30 +53,33 @@ export function clipTitle(text, max = PR_TITLE_MAX) {
 }
 
 /** Why this candidate cannot be published, as a list of reasons. */
-function commitProblems(subject) {
+function commitProblems(subject, language) {
   const problems = [];
   if (subject === WIP_COMMIT_MESSAGE) problems.push('it is the unfinished work commit a move makes');
   if (MERGE.test(subject)) problems.push('it is a merge commit, it does not describe the change');
   if (!CONVENTIONAL.test(subject)) problems.push('it is not shaped like a conventional commit (`fix: …`, `feat(ui): …`)');
-  problems.push(...publishProblems(subject, { maxChars: PR_TITLE_MAX }));
+  problems.push(...publishProblems(subject, { maxChars: PR_TITLE_MAX, language }));
   return problems;
 }
 
 /**
  * The title to publish, where it came from, and every candidate that was turned
  * down with its reasons — the log says which one won, and the card shows the
- * reasons when neither did.
+ * reasons when neither did. `quoted` marks a title whose accented words were
+ * put in backticks; `rejected` always holds the candidates as they were written.
+ *
+ * `language` is the project's: the English-only rule is not for the others.
  *
  * `{ title: null }` is a real outcome: the caller parks the proposal on the
  * card for you to edit, instead of retrying a computation that will produce
  * exactly the same rejected text for ever.
  */
-export function choosePrTitle({ branch, issueTitle, commitSubject } = {}) {
+export function choosePrTitle({ branch, issueTitle, commitSubject, language = 'en' } = {}) {
   const rejected = [];
 
   const subject = String(commitSubject ?? '').trim();
   if (subject) {
-    const problems = commitProblems(subject);
+    const problems = commitProblems(subject, language);
     if (!problems.length) return { title: subject, source: 'commit', rejected };
     rejected.push({ source: 'commit', title: subject, problems });
   }
@@ -83,9 +87,18 @@ export function choosePrTitle({ branch, issueTitle, commitSubject } = {}) {
   const title = String(issueTitle ?? '').trim();
   if (title) {
     const candidate = clipTitle(`${prTypeFor(branch)}: ${title}`, PR_TITLE_MAX);
-    const problems = publishProblems(candidate, { maxChars: PR_TITLE_MAX });
+    const problems = publishProblems(candidate, { maxChars: PR_TITLE_MAX, language });
     if (!problems.length) return { title: candidate, source: 'issue', rejected };
     rejected.push({ source: 'issue', title: candidate, problems });
+  }
+
+  for (const { source, title: written } of rejected) {
+    const quoted = quoteProperNouns(written);
+    if (quoted === null) continue;
+    const problems = source === 'commit'
+      ? commitProblems(quoted, language)
+      : publishProblems(quoted, { maxChars: PR_TITLE_MAX, language });
+    if (!problems.length) return { title: quoted, source, quoted: true, rejected };
   }
 
   return { title: null, source: null, rejected };

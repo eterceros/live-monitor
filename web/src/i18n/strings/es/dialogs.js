@@ -351,5 +351,11 @@ export default {
     counterOver: '{n}/{max} · sobran {extra}',
     refusedAgain: 'El control lo rechazó otra vez:',
     failure: 'No se pudo publicar: {error}',
+    notPublishedBody: 'No se publicó el cuerpo del PR:',
+    notPublishedOther: 'No se pudo abrir el PR:',
+    bodyLabel: 'Cuerpo del PR',
+    bodyPlaceholder: 'Lo que cambia el PR, escrito en inglés, con `Closes #{issue}` en una línea propia',
+    loadingBody: 'Cargando el cuerpo del PR…',
+    bodyLoadFailed: 'No se pudo cargar el cuerpo del PR ({error}); solo se envía el título.',
   },
 };

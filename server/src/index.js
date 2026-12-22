@@ -17,7 +17,7 @@ import {
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, draftAnswer, publishAnswer, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
-  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr,
+  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr, prDraft,
   setDemo, demoWanted,
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
@@ -1624,14 +1624,25 @@ app.post('/api/projects/:project/tasks/:issue/accept-fix', withTask(async (task,
     res.status(400).json({ error: e.message });
   }
 }));
-// The title you edited on the card, published: the run resumes at the PR, so
-// the fix, the tests and the QA of this commit are not paid for again. 400
-// carries the reasons the gate gives, for the dialog to list them.
+// The title you edited on the card, and the body when you sent one, published:
+// the run resumes at the PR, so the fix, the tests and the QA of this commit
+// are not paid for again. 400 carries the reasons the gate gives, for the
+// dialog to list them.
 app.post('/api/projects/:project/tasks/:issue/pr', withTask(async (task, req, res) => {
   try {
-    res.json({ ok: true, ...(await publishPr(keyOf(task), req.body?.title)) });
+    res.json({ ok: true, ...(await publishPr(keyOf(task), req.body?.title, req.body?.body)) });
   } catch (e) {
     res.status(e.status ?? 400).json({ error: e.message, problems: e.problems ?? [] });
+  }
+}));
+
+// The parked PR as «Publish PR» would open it, `{ title, body }`, signature
+// left out. The body travels only here: `publicTask` never ships it.
+app.get('/api/projects/:project/tasks/:issue/pr/draft', withTask((task, _req, res) => {
+  try {
+    res.json(prDraft(keyOf(task)));
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message });
   }
 }));
 

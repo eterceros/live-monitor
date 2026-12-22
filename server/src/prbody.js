@@ -24,6 +24,11 @@
  * Spanish.
  */
 
+import { markupProblems, publishProblems, quoteProperNouns } from './language.js';
+
+/** The cap the board puts on a PR body, the same one `createDraftPr` enforces. */
+const PR_BODY_MAX = 60_000;
+
 /**
  * The structure of a body when the project states nothing: the board's own
  * format. Same shape `structureProblems` takes from a template: `{level, title}`.
@@ -210,10 +215,69 @@ export function structureProblems(body, headingSets) {
 }
 
 /** What to tell the agent so it fixes the body without rewriting the work. */
-export function prBodyComplaint(problems) {
+export function prBodyComplaint(problems, { words = [] } = {}) {
   const list = Array.isArray(problems) ? problems : [problems];
-  return `\n\nEl cuerpo del PR que escribiste no sirve todavía: ${list.join('; ')}.`
+  const named = (Array.isArray(words) ? words : [words]).filter(Boolean);
+  // The gate only lists the vowels it found; without the words the model tends
+  // to write the same body again.
+  const wordsNote = named.length
+    ? ` Las palabras rechazadas son: ${named.map((w) => `\`${w}\``).join(', ')}.`
+      + ' Pon entre backticks los nombres de rol, los identificadores y cualquier término que no sea inglés'
+      + ' (así: `Admisión`), o escríbelos en inglés cuando no sean un nombre propio.'
+    : '';
+  return `\n\nEl cuerpo del PR que escribiste no sirve todavía: ${list.join('; ')}.${wordsNote}`
     + ' Corrígelo y devuélvelo entero, con la estructura que pide el proyecto (su regla explícita o su plantilla de PR),'
     + ' cierra todas las vallas de código y deja `Closes #N` en una línea propia fuera de bloques de código.'
     + ' No rehagas el trabajo ni toques el código: sólo el texto.';
+}
+
+/** The longest triage summary worth publishing; a longer one is not a summary. */
+const SUMMARY_MAX = 4000;
+
+/** A closing keyword and what it closes: `#7`, `GH-7`, `owner/repo#7` or an issue URL. */
+const CLOSING_REF = new RegExp(
+  `\\b${CLOSES}\\s*:?\\s*(?:(?:#|GH-)(\\d+)|[\\w.-]+/[\\w.-]+#\\d+|https?://\\S+/issues/\\d+)`,
+  'gi',
+);
+
+/** Whether GitHub could close an issue other than `issueNumber` over this text. */
+const closesAnother = (text, issueNumber) => [...text.matchAll(CLOSING_REF)]
+  .some(([, number]) => number === undefined || Number(number) !== Number(issueNumber));
+
+/**
+ * The body the board publishes when no agent-written body is usable: `Closes
+ * #N` and the triage summary. That summary was never checked for GitHub, so it
+ * goes down a ladder until a rung passes the same checks `createDraftPr`
+ * applies, and the last rung depends on nothing the model wrote:
+ *
+ * - `summary`: the summary as it is;
+ * - `quoted`: up to three accented proper nouns wrapped in backticks
+ *   (`Admisión`, `Médico`); any other accented word skips this rung;
+ * - `bare`: only `Closes #N`.
+ *
+ * In every language the summary first has to be sound, or the body is `bare`:
+ * a string of at most `SUMMARY_MAX` characters (never cut: a cut can break the
+ * markdown), with no closing keyword for another issue (merging would close
+ * it; one inside code counts too), no `~~~` fence (`scanMarkdown` only follows
+ * backtick ones) and no HTML, HTML comment or image. It is published in NFC.
+ *
+ * The verification note and the signature are the caller's: this returns the
+ * body without them.
+ */
+export function fallbackPrBody({ issueNumber, summary, language = 'en' } = {}) {
+  const bare = `Closes #${issueNumber}`;
+  const text = typeof summary === 'string' ? summary.normalize('NFC').trim() : '';
+  const sound = text && text.length <= SUMMARY_MAX
+    && !closesAnother(text, issueNumber)
+    && !/^ {0,3}~{3,}/m.test(text)
+    && !markupProblems(text).length;
+  if (!sound) return { body: bare, level: 'bare' };
+
+  const withSummary = (s) => [bare, '', s].join('\n');
+  const passes = (body) => !prBodyProblems(body, issueNumber).length
+    && !publishProblems(body, { maxChars: PR_BODY_MAX, language }).length;
+  if (passes(withSummary(text))) return { body: withSummary(text), level: 'summary' };
+  const quoted = quoteProperNouns(text);
+  if (quoted && passes(withSummary(quoted))) return { body: withSummary(quoted), level: 'quoted' };
+  return { body: bare, level: 'bare' };
 }

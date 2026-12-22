@@ -72,6 +72,8 @@ function prSteps() {
     pushBranch: async () => {},
     findPrForBranch: async () => null,
     prView: async () => null,
+    localBranchSha: async () => 'abc1234',
+    remoteBranchSha: async () => 'abc1234',
     commitSubject: async () => 'fix: the thing',
     createDraftPr: async (args) => { created.push(args); return { number: 77, url: 'https://github.com/x/pull/77' }; },
   };
