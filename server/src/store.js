@@ -329,10 +329,14 @@ class Store extends EventEmitter {
       // tree (containers) outlives the restart. Left `running`, the card showed
       // green links to nothing; the saved stop commands run on the next Stop.
       if (t.stack?.status === 'running' || t.stack?.status === 'stopping') {
+        const wasRunning = t.stack.status === 'running';
         t.stack.status = 'error';
         t.stack.error = 'The board restarted and lost track of the servers of this task; some may still be running. Press «Stop stack» to clean up, then start them again.';
         // The next look asks whether they answer, and takes them back if they all do.
-        t.stack.lost = true;
+        // Not for a stop cut half-way: someone chose to stop it, so it is not
+        // «lost» but a stop still owed, and servers that still answer must not
+        // bring it back as running.
+        if (wasRunning) t.stack.lost = true;
         for (const svc of Object.values(t.stack.services ?? {})) svc.healthy = false;
       }
     }

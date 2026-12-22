@@ -99,7 +99,7 @@ export default {
     appStopping: 'Server werden gestoppt…',
     appError: 'Die App ist fehlgeschlagen',
     appLost: 'App aus den Augen verloren',
-    appLostDetail: 'Das Board wurde neu gestartet und hat die Server aus den Augen verloren; sie laufen vielleicht noch. Antworten sie, springt es von selbst auf „läuft“ zurück; sonst räumt „Stack stoppen“ auf, was übrig ist.',
+    appLostDetail: 'Das Board hat die Server aus den Augen verloren (es wurde neu gestartet oder sie antworteten nicht mehr); sie laufen vielleicht noch. Antworten sie, springt es von selbst auf „läuft“ zurück; sonst räumt „Stack stoppen“ auf, was übrig ist.',
     appStopFailed: 'Konnte nicht alles stoppen',
     appStopped: 'App gestoppt',
     stopShort: 'Stoppen',

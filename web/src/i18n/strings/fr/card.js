@@ -99,7 +99,7 @@ export default {
     appStopping: 'Arrêt des serveurs…',
     appError: 'L’app a échoué',
     appLost: 'App perdue de vue',
-    appLostDetail: 'Le tableau a redémarré et a perdu la trace des serveurs ; ils tournent peut-être encore. S’ils répondent, elle repasse seule à « en marche » ; sinon, « Arrêter le stack » nettoie ce qui reste.',
+    appLostDetail: 'Le tableau a perdu la trace des serveurs (il a redémarré, ou ils ne répondaient plus) ; ils tournent peut-être encore. S’ils répondent, elle repasse seule à « en marche » ; sinon, « Arrêter le stack » nettoie ce qui reste.',
     appStopFailed: 'Impossible de tout arrêter',
     appStopped: 'App arrêtée',
     stopShort: 'Arrêter',

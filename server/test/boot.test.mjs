@@ -81,6 +81,11 @@ test('una parada cortada por el reinicio vuelve como error y conserva sus órden
   assert.match(stack.error, /Stop stack/);
   assert.equal(stack.services.app.stop.command, 'x', 'el registro sigue ahí para el próximo Parar');
   assert.equal(stack.services.app.healthy, false);
+  assert.equal(stack.lost, undefined, 'una parada pedida no es «perdido»: no se recupera sola como en marcha');
+});
+
+test('un stack que figuraba en marcha vuelve como perdido, para que el sondeo lo pregunte', () => {
+  assert.equal(store.get(1).stack.lost, true);
 });
 
 test('el que arrancaba sigue como antes, y una tarea sin stack no se toca', () => {

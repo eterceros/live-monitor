@@ -71,6 +71,136 @@ test('ninguno responde: el stack pasa a error y queda en el log', async () => {
   assert.ok(t.log.some((l) => /stopped responding/.test(l.line)));
 });
 
+test('after a failed check the stack is asked again: in error while nothing answers, running once it does', async () => {
+  const t = taskWith(stackWith(deadPort, deadPort));
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack.status, 'error');
+  assert.equal(t.stack.lost, true, 'marked so the poller keeps asking');
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack.status, 'error', 'still down: stays in error');
+  assert.equal(t.stack.lost, true);
+  const port = up.address().port;
+  for (const s of Object.values(t.stack.services)) Object.assign(s, { port, url: `http://127.0.0.1:${port}`, localUrl: `http://127.0.0.1:${port}` });
+  assert.equal(await refreshStackHealth(t), true);
+  assert.equal(t.stack.status, 'running');
+  assert.equal(t.stack.lost, undefined);
+  assert.equal(t.stack.error, null);
+  assert.ok(t.log.some((l) => /answer again: taken back as running/.test(l.line)));
+});
+
+// A server that holds each request until the test lets it go: a health check
+// that is "in flight" while something else happens to the stack.
+const held = [];
+let holding = false;
+let mode = 200;
+const slow = await listen((_req, res) => {
+  if (holding) { held.push(res); return; }
+  res.statusCode = mode; res.end('{}');
+});
+after(() => { release(); slow.closeAllConnections?.(); return new Promise((r) => slow.close(r)); });
+// The first look at a task loads its project's stack recipe; do it before the race starts.
+const warm = () => refreshStackHealth(taskWith(stackWith(up.address().port, up.address().port)));
+const hold = () => { holding = true; };
+const release = (code = 200) => { holding = false; mode = code; for (const res of held.splice(0)) { res.statusCode = code; res.end('{}'); } };
+const arrived = async () => { for (let i = 0; i < 200 && !held.length; i += 1) await new Promise((r) => setTimeout(r, 10)); assert.ok(held.length, 'the check reached the server'); };
+const toSlow = (stack) => {
+  const port = slow.address().port;
+  for (const s of Object.values(stack.services)) Object.assign(s, { port, url: `http://127.0.0.1:${port}`, localUrl: `http://127.0.0.1:${port}` });
+  return stack;
+};
+
+test('a stack that is not running is not probed or touched: not running, no stack, no services', async () => {
+  for (const stack of [null, { status: 'stopping', error: null, services: {} }, { status: 'starting', error: null, services: {} }]) {
+    const t = taskWith(stack);
+    assert.equal(await refreshStackHealth(t), false);
+    assert.deepEqual(t.stack, stack);
+  }
+  // Running with no services: nothing can be unhealthy, so it is never an error.
+  const none = taskWith({ status: 'running', error: null, services: {} });
+  assert.equal(await refreshStackHealth(none), false);
+  assert.equal(none.stack.status, 'running');
+  assert.equal(none.stack.lost, undefined);
+  // In error with the mark but no services: nothing to ask, stays as it is.
+  const empty = taskWith({ status: 'error', error: 'x', lost: true, services: {} });
+  assert.equal(await refreshStackHealth(empty), false);
+  assert.equal(empty.stack.status, 'error');
+});
+
+test('an error without the mark (a start that failed) is never taken back as running', async () => {
+  const t = taskWith({ ...stackWith(up.address().port, up.address().port), status: 'error', error: 'the build failed' });
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack.status, 'error');
+  assert.equal(t.stack.error, 'the build failed');
+});
+
+test('a stop that failed halfway is not undone by servers that still answer', async () => {
+  const port = up.address().port;
+  const t = taskWith({ ...stackWith(port, port), status: 'error', error: 'could not stop everything', stopFailed: true, lost: true });
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack.status, 'error');
+  assert.equal(t.stack.stopFailed, true);
+});
+
+test('stopping the stack drops the mark, and a stopped stack is never asked again', async () => {
+  const { stopStack } = await import('../src/stack.js');
+  const t = taskWith({ ...stackWith(deadPort, deadPort), status: 'error', error: 'the task servers stopped responding', lost: true });
+  await stopStack(t.issue);
+  assert.equal(t.stack, null);
+  assert.equal(await refreshStackHealth(t), false);
+  assert.equal(t.stack, null);
+});
+
+test('while a lost stack is being asked, a fresh start replaces it: the new one is not turned into running', async () => {
+  const t = taskWith(toSlow({ ...stackWith(deadPort, deadPort), status: 'error', error: 'x', lost: true }));
+  await warm();
+  hold();
+  const check = refreshStackHealth(t);
+  await arrived();
+  // The new start already knows the same services (and they answer): only the
+  // identity of the stack tells it apart from the one that was being asked.
+  const fresh = toSlow({ status: 'starting', error: null, services: { hfs: svc('HFS', 0), hts: svc('HTS', 0) } });
+  t.stack = fresh;
+  release(200);
+  assert.equal(await check, false);
+  assert.equal(t.stack, fresh);
+  assert.equal(t.stack.status, 'starting');
+  assert.equal(t.log.some((l) => /taken back as running/.test(l.line)), false);
+});
+
+test('while a lost stack is being asked, a stop begins: it stays in the stop', async () => {
+  const t = taskWith(toSlow({ ...stackWith(deadPort, deadPort), status: 'error', error: 'x', lost: true }));
+  await warm();
+  hold();
+  const check = refreshStackHealth(t);
+  await arrived();
+  t.stack.status = 'stopping';
+  delete t.stack.lost;
+  release(200);
+  assert.equal(await check, false);
+  assert.equal(t.stack.status, 'stopping');
+});
+
+test('while a running stack is being asked, it is stopped or stopping: no error is written over it', async () => {
+  for (const mutate of [
+    (t) => { t.stack = null; },
+    (t) => { t.stack.status = 'stopping'; },
+    (t) => { t.stack = { status: 'starting', services: {}, error: null }; },
+  ]) {
+    const t = taskWith(toSlow(stackWith(deadPort, deadPort)));
+    await warm();
+    hold();
+    const check = refreshStackHealth(t);
+    await arrived();
+    mutate(t);
+    const after = t.stack && t.stack.status;
+    release(500); // nothing answers ok
+    assert.equal(await check, false);
+    assert.equal(t.stack?.status ?? null, after ?? null);
+    assert.equal(t.stack?.lost, undefined);
+    assert.equal(t.stack?.error ?? null, null);
+  }
+});
+
 test('un stack que no está en marcha no se pregunta', async () => {
   const t = taskWith({ status: 'starting', services: {}, error: null });
   assert.equal(await refreshStackHealth(t), false);
