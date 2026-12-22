@@ -419,6 +419,12 @@ export class GhUnavailableError extends Error {
 }
 
 /**
+ * The one state the board switches on. GitHub keeps `isDraft` on a draft PR
+ * that was closed or merged, so the flag only means «draft» while it is open.
+ */
+export const prStateOf = (raw) => (raw?.state === 'OPEN' && raw?.isDraft ? 'DRAFT' : raw?.state ?? '');
+
+/**
  * PRs GitHub has linked to the issue (the "Development" / closing-reference
  * field). Throws {@link GhUnavailableError} when `gh` fails: an empty list is
  * a real answer ("no linked PR") and a failure must not pass for it.
@@ -457,7 +463,7 @@ export async function linkedPullRequests(number, projectId) {
       number: p.number,
       url: p.url ?? extra.url ?? `https://github.com/${repo(projectId)}/pull/${p.number}`,
       title: extra.title ?? '',
-      state: extra.isDraft ? 'DRAFT' : (extra.state ?? ''),
+      state: prStateOf(extra),
       createdAt: extra.createdAt ?? null,
       mergedAt: extra.mergedAt ?? null,
       closedAt: extra.closedAt ?? null,
@@ -519,7 +525,7 @@ export function normalizePrList(json) {
       number: pr.number,
       url: pr.url,
       title: pr.title ?? '',
-      state: pr.isDraft ? 'DRAFT' : pr.state,
+      state: prStateOf(pr),
       createdAt: pr.createdAt ?? null,
       mergedAt: pr.mergedAt ?? null,
       closedAt: pr.closedAt ?? null,
@@ -603,6 +609,22 @@ export async function findPrForBranch(branch, projectId) {
   return list.find((pr) => pr.state === 'OPEN' || pr.state === 'DRAFT') ?? null;
 }
 
+/**
+ * The commit a branch points at in the project's repository on GitHub, or null
+ * when the branch is not there. Asked of `repo()`, not of `origin`: the two may
+ * be different repositories, and that is what the caller wants to find out.
+ */
+export async function remoteBranchSha(branch, projectId) {
+  requireProject(projectId, 'remoteBranchSha');
+  const ref = branch.split('/').map(encodeURIComponent).join('/');
+  const r = await ghFor(projectId, ghRun, [
+    'api', `repos/${repo(projectId)}/git/ref/heads/${ref}`, '--jq', '.object.sha',
+  ], { timeoutMs: GH_TIMEOUT_MS });
+  if (r.ok) return r.stdout.trim() || null;
+  if (/HTTP 404/.test(r.stderr ?? '')) return null;
+  throw new GhUnavailableError(`gh api of branch ${branch} failed: ${r.stderr}`);
+}
+
 // No cwd: `gh` runs on the board's machine whatever machine holds the
 // worktree, and `-R` plus `--head` tell it everything a checkout would.
 //
@@ -626,13 +648,14 @@ export async function createDraftPr({ branch, title, body, project }) {
       'pr', 'create', '--draft', '-R', repo(project),
       '--base', baseBranchOf(project), '--head', branch,
       '--title', title, '--body-file', bodyFile,
-    ]);
+    ], { timeoutMs: 2 * 60 * 1000 });
     if (!r.ok) throw new Error(`gh pr create failed: ${r.stderr}`);
-    const url = r.stdout.trim().split(/\r?\n/).pop();
-    const number = Number(url.match(/\/pull\/(\d+)/)?.[1]);
-    return { url, number };
+    // The URL is not always the last line: gh may print notices around it.
+    const found = r.stdout.match(/https:\/\/\S+\/pull\/(\d+)/);
+    if (!found) throw new Error(`gh pr create printed no pull request URL: ${r.stdout.trim().slice(0, 200)}`);
+    return { url: found[0], number: Number(found[1]) };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* temp dir: not worth losing the PR */ }
   }
 }
 
@@ -643,7 +666,7 @@ export async function createDraftPr({ branch, title, body, project }) {
  */
 export async function prView(number, projectId) {
   requireProject(projectId, 'prView');
-  const r = await ghFor(projectId, run, [
+  const r = await ghFor(projectId, ghRun, [
     'pr', 'view', String(number), '-R', repo(projectId), '--json', 'number,state,isDraft,author',
   ]);
   if (!r.ok) throw new Error(`gh pr view ${number} failed: ${r.stderr}`);
@@ -653,7 +676,8 @@ export async function prView(number, projectId) {
   } catch (e) {
     throw new Error(`could not read PR #${number}: ${e.message}`);
   }
-  return { number: raw.number, state: raw.isDraft ? 'DRAFT' : raw.state, isDraft: Boolean(raw.isDraft), author: raw.author?.login ?? null };
+  const state = prStateOf(raw);
+  return { number: raw.number, state, isDraft: state === 'DRAFT', author: raw.author?.login ?? null };
 }
 
 /**

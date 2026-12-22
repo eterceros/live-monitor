@@ -1,7 +1,7 @@
 import './isolate.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizePrList } from '../src/github.js';
+import { normalizePrList, prStateOf } from '../src/github.js';
 
 // `normalizePrList` is the only piece of the PR-cycle contract that does not
 // touch `gh` — everything else in github.js is a thin wrapper around a
@@ -26,6 +26,15 @@ test('a non-draft OPEN/MERGED/CLOSED state passes through unchanged', () => {
     const [out] = normalizePrList([pr({ state, isDraft: false })]);
     assert.equal(out.state, state);
   }
+});
+
+test('isDraft only means «draft» while the PR is open: closed or merged wins', () => {
+  assert.equal(prStateOf({ state: 'OPEN', isDraft: true }), 'DRAFT');
+  assert.equal(prStateOf({ state: 'CLOSED', isDraft: true }), 'CLOSED');
+  assert.equal(prStateOf({ state: 'MERGED', isDraft: true }), 'MERGED');
+  assert.equal(prStateOf(null), '');
+  const out = normalizePrList([pr({ state: 'CLOSED', isDraft: true }), pr({ state: 'MERGED', isDraft: true })]);
+  assert.deepEqual(out.map((p) => p.state), ['CLOSED', 'MERGED']);
 });
 
 test('newest createdAt sorts first, regardless of input order', () => {

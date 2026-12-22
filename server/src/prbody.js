@@ -24,7 +24,7 @@
  * Spanish.
  */
 
-import { publishProblems, quoteOffendingWords } from './language.js';
+import { markupProblems, publishProblems, quoteProperNouns } from './language.js';
 
 /** The cap the board puts on a PR body, the same one `createDraftPr` enforces. */
 const PR_BODY_MAX = 60_000;
@@ -231,6 +231,19 @@ export function prBodyComplaint(problems, { words = [] } = {}) {
     + ' No rehagas el trabajo ni toques el código: sólo el texto.';
 }
 
+/** The longest triage summary worth publishing; a longer one is not a summary. */
+const SUMMARY_MAX = 4000;
+
+/** A closing keyword and what it closes: `#7`, `GH-7`, `owner/repo#7` or an issue URL. */
+const CLOSING_REF = new RegExp(
+  `\\b${CLOSES}\\s*:?\\s*(?:(?:#|GH-)(\\d+)|[\\w.-]+/[\\w.-]+#\\d+|https?://\\S+/issues/\\d+)`,
+  'gi',
+);
+
+/** Whether GitHub could close an issue other than `issueNumber` over this text. */
+const closesAnother = (text, issueNumber) => [...text.matchAll(CLOSING_REF)]
+  .some(([, number]) => number === undefined || Number(number) !== Number(issueNumber));
+
 /**
  * The body the board publishes when no agent-written body is usable: `Closes
  * #N` and the triage summary. That summary was never checked for GitHub, so it
@@ -238,23 +251,33 @@ export function prBodyComplaint(problems, { words = [] } = {}) {
  * applies, and the last rung depends on nothing the model wrote:
  *
  * - `summary`: the summary as it is;
- * - `quoted`: its offending words wrapped in backticks (`Admisión`, `Médico`);
- * - `bare`: only `Closes #N`, when the summary is Spanish prose or broken.
+ * - `quoted`: up to three accented proper nouns wrapped in backticks
+ *   (`Admisión`, `Médico`); any other accented word skips this rung;
+ * - `bare`: only `Closes #N`.
+ *
+ * In every language the summary first has to be sound, or the body is `bare`:
+ * a string of at most `SUMMARY_MAX` characters (never cut: a cut can break the
+ * markdown), with no closing keyword for another issue (merging would close
+ * it; one inside code counts too), no `~~~` fence (`scanMarkdown` only follows
+ * backtick ones) and no HTML, HTML comment or image. It is published in NFC.
  *
  * The verification note and the signature are the caller's: this returns the
  * body without them.
  */
 export function fallbackPrBody({ issueNumber, summary, language = 'en' } = {}) {
   const bare = `Closes #${issueNumber}`;
-  const text = String(summary ?? '').trim();
+  const text = typeof summary === 'string' ? summary.normalize('NFC').trim() : '';
+  const sound = text && text.length <= SUMMARY_MAX
+    && !closesAnother(text, issueNumber)
+    && !/^ {0,3}~{3,}/m.test(text)
+    && !markupProblems(text).length;
+  if (!sound) return { body: bare, level: 'bare' };
+
   const withSummary = (s) => [bare, '', s].join('\n');
   const passes = (body) => !prBodyProblems(body, issueNumber).length
     && !publishProblems(body, { maxChars: PR_BODY_MAX, language }).length;
-  if (text) {
-    const plain = withSummary(text);
-    if (passes(plain)) return { body: plain, level: 'summary' };
-    const quoted = quoteOffendingWords(text);
-    if (quoted !== text && passes(withSummary(quoted))) return { body: withSummary(quoted), level: 'quoted' };
-  }
+  if (passes(withSummary(text))) return { body: withSummary(text), level: 'summary' };
+  const quoted = quoteProperNouns(text);
+  if (quoted && passes(withSummary(quoted))) return { body: withSummary(quoted), level: 'quoted' };
   return { body: bare, level: 'bare' };
 }

@@ -509,6 +509,18 @@ export async function resolveRef(machine, wtPath, ref, { base = DEFAULT_BASE } =
   return r.ok ? r.stdout.trim() : null;
 }
 
+/** The commit the local branch points at, or null. The branch, not HEAD: it is what a push sends. */
+export async function localBranchSha(machine, wtPath, branch) {
+  const r = await machine.exec('git', [RO, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: wtPath });
+  return r.ok ? r.stdout.trim() || null : null;
+}
+
+/** Where `git push origin` goes, without any credentials in the URL, or null. */
+export async function originPushUrl(machine, wtPath) {
+  const r = await machine.exec('git', [RO, 'remote', 'get-url', '--push', 'origin'], { cwd: wtPath });
+  return r.ok ? r.stdout.trim().replace(/^(\w+:\/\/)[^@/]*@/, '$1') || null : null;
+}
+
 /** True while a merge is half-done — an index in stages, waiting for someone. */
 export async function mergeInProgress(machine, wtPath) {
   const r = await machine.exec('git', [RO, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: wtPath });

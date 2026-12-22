@@ -18,9 +18,11 @@ export const BACKOFF_MS = [10_000, 30_000, 90_000];
  * A conflict or a refusal is not; that needs a different action.
  */
 export function isTransient(error) {
-  const text = String(error?.message ?? error ?? '').toLowerCase();
-  if (/conflict|conflicto|merge a medias|merge in progress|rejected .*non-fast-forward|denied|prohibido|no existe|does not exist/.test(text)) return false;
-  return /eaddrinuse|puerto .*ocupado|port .*in use|econnrefused|econnreset|etimedout|timed? ?out|no responde|not responding|no response|network|red\b|502|503|504|temporarily|could not read from remote|unable to access|no arranc|did not start/.test(text);
+  // «gh pr list --head fix/1504-network failed: …»: the command names a branch,
+  // and only what gh answered may decide.
+  const text = String(error?.message ?? error ?? '').toLowerCase().replace(/^gh .*? failed:\s*/, '');
+  if (/conflict|conflicto|merge a medias|merge in progress|rejected .*non-fast-forward|denied|prohibido|no existe|does not exist|bad credentials|rate limit|organization saml|saml sso|saml enforcement|remote rejected|protected branch|hook declined|required scopes|gh auth login/.test(text)) return false;
+  return /eaddrinuse|puerto .*ocupado|port .*in use|econnrefused|econnreset|etimedout|timed? ?out|no responde|not responding|no response|network|\bred\b|(?:http|status|code|error)[ :]*50[234]\b|bad gateway|service unavailable|gateway time-?out|error connecting to|unexpected eof|connection reset|could not resolve host|tls handshake|socket hang up|eai_again|enotfound|temporarily|could not read from remote|unable to access|no arranc|did not start/.test(text);
 }
 
 /**

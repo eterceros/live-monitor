@@ -418,3 +418,14 @@ test('POST …/pr con un cuerpo que el control rechaza: 400 con `problems`, y la
   assert.equal(parked.state, 'error');
   assert.ok(parked.prPark);
 });
+
+// La última sobre la #135: ésta sí se acepta y arranca la ejecución, que cae al
+// preguntar por la issue a un repositorio que no existe.
+test('POST …/pr con el cuerpo del borrador sin tocar no cuenta como un cuerpo escrito', async () => {
+  const draft = await call('GET', '/api/projects/hfs/tasks/135/pr/draft');
+  const res = await call('POST', '/api/projects/hfs/tasks/135/pr', { title: draft.body.title, body: draft.body.body });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const { body } = await call('GET', '/api/projects/hfs/tasks/135/log');
+  assert.ok(body.log.some((l) => /you publish the PR with the title/.test(l.line)), JSON.stringify(body.log));
+  assert.ok(!body.log.some((l) => /you edited the PR body/.test(l.line)), JSON.stringify(body.log));
+});

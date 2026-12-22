@@ -7,6 +7,9 @@ import { useStrings } from '../i18n/useStrings.js';
 /** GitHub's cap on a PR title, the same one the server's control enforces. */
 export const PR_TITLE_MAX = 256;
 
+/** A body as it is compared and sent: one kind of line ending, ends trimmed. */
+const cleanBody = (body) => String(body ?? '').replace(/\r\n?/g, '\n').trim();
+
 /**
  * The PR that could not be published, for its title, its body or anything gh
  * said. The run stopped
@@ -19,8 +22,9 @@ export const PR_TITLE_MAX = 256;
  * closing on a generic notice: the whole point is to fix it without leaving.
  *
  * The body comes from `GET …/pr/draft` (it never travels with the task) and is
- * editable below the title. It is sent only once it has loaded: if the load
- * fails, the title goes alone and the server keeps the body it would use.
+ * editable below the title. It is sent only if the person changed it: left as
+ * it loaded, or never loaded, the title goes alone and the server keeps the
+ * body it would use.
  */
 export default function PrTitleDialog({ task, onClose }) {
   const t = useStrings().dialogs.prTitle;
@@ -30,10 +34,10 @@ export default function PrTitleDialog({ task, onClose }) {
   const [refused, setRefused] = useState(null);     // `problems` from a 400
   const [failure, setFailure] = useState(null);     // anything else
   const [body, setBody] = useState('');
-  const [bodyLoaded, setBodyLoaded] = useState(false);
   const [bodyLoading, setBodyLoading] = useState(true);
   const [bodyError, setBodyError] = useState(null);
   const typed = useRef(false);                      // the person edited the body
+  const loaded = useRef(null);                      // the body as the server gave it
   const alive = useRef(true);
   React.useEffect(() => () => { alive.current = false; }, []);
 
@@ -42,8 +46,8 @@ export default function PrTitleDialog({ task, onClose }) {
     setBodyLoading(true);
     api.prDraft(task.project, task.issue).then((draft) => {
       if (cancelled) return;
+      loaded.current = cleanBody(draft?.body);
       if (!typed.current) setBody(String(draft?.body ?? ''));
-      setBodyLoaded(true);
     }, (e) => {
       if (!cancelled) setBodyError(e?.message ?? String(e));
     }).finally(() => { if (!cancelled) setBodyLoading(false); });
@@ -58,12 +62,12 @@ export default function PrTitleDialog({ task, onClose }) {
   const n = text.length;
   const over = n > PR_TITLE_MAX;
   const empty = n === 0;
-  // The body keeps its lines: only the ends are trimmed. A body the person
-  // typed counts as loaded, so it is sent even after a failed load.
-  const bodyText = body.trim();
-  const sendBody = (bodyLoaded || typed.current) && bodyText ? bodyText : undefined;
 
   const submit = async () => {
+    // The body keeps its lines: only the ends are trimmed. One typed after a
+    // failed load has nothing to be compared with, so it is sent.
+    const bodyText = cleanBody(body);
+    const sendBody = typed.current && bodyText && bodyText !== loaded.current ? bodyText : undefined;
     setPosting(true);
     setRefused(null);
     setFailure(null);

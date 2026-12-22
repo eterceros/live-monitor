@@ -74,6 +74,22 @@ test('a refused body stays in the window with the reasons, and a second try send
   expect(errors).toEqual([]);
 });
 
+test('a body left as it loaded, or edited and put back, is not sent: only the title is', async ({ page }) => {
+  for (const edit of [false, true]) {
+    const { errors, posts } = await open(page);
+    await expect(bodyBox(page)).toHaveValue(DRAFT);
+    if (edit) {
+      await bodyBox(page).fill(`${DRAFT}\n\nOne more line.`);
+      await bodyBox(page).fill(DRAFT);
+    }
+    await publishButton(page).click();
+    await expect(page.locator('#closed')).toBeVisible();
+    expect(posts).toEqual([{ title: 'fix: let the admission and doctor roles log in' }]);
+    expect(errors).toEqual([]);
+    await page.unrouteAll();
+  }
+});
+
 test('when the draft cannot be loaded the window says so and sends only the title', async ({ page }) => {
   const { errors, posts } = await open(page, { what: 'other', draft: { status: 409, json: { error: 'This task has no parked PR to publish' } } });
   const dialog = page.getByRole('dialog');

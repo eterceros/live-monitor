@@ -1007,7 +1007,8 @@ class Store extends EventEmitter {
       demo: 'auto',
       demoMigrated: true,
       // The PR body an agent wrote for this cycle, waiting for the PR to be
-      // opened with it. Null falls back to the board's own `Closes #N` body.
+      // opened with it. Null falls back to the board's own `Closes #N` plus the
+      // triage summary when it is publishable (fallbackPrBody).
       prBody: null,
       // Waiting for the account's quota to come back, with the phase to come
       // back to. Written by `quota.js`; null the rest of the time.

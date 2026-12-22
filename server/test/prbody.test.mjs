@@ -295,3 +295,70 @@ test('fallbackPrBody leaves the summary of a Spanish project untouched', () => {
   assert.equal(body, `Closes #2918\n\n${summary}`);
   publishable(body, 'es');
 });
+
+const levelTest = (name, cases, language = 'en') => test(name, () => {
+  for (const [summary, level, text] of cases) {
+    const label = String(typeof summary === 'string' ? summary.slice(0, 80) : JSON.stringify(summary));
+    const got = fallbackPrBody({ issueNumber: 2918, summary, language });
+    assert.equal(got.level, level, label);
+    if (level === 'bare') assert.equal(got.body, 'Closes #2918', label);
+    else if (level === 'summary') assert.equal(got.body, `Closes #2918\n\n${summary}`, label);
+    if (text) assert.equal(got.body, `Closes #2918\n\n${text}`, label);
+    publishable(got.body, language);
+  }
+});
+
+levelTest('fallbackPrBody does not pass Spanish prose off as English by quoting it', [
+  ['El código también está más rápido así, además según revisión', 'bare'],
+  ['Los médicos no podían iniciar sesión', 'bare'],
+  ['Está roto el login', 'bare'],
+  ['Roles Á, É, Í, Ó broke', 'bare'],
+]);
+
+levelTest('fallbackPrBody never closes another issue', [
+  ['Same bug. Closes #99', 'bare'],
+  ['Fixes: #7 too', 'bare'],
+  ['Fixes GH-7 too', 'bare'],
+  ['Closes #29180', 'bare'],
+  ['fixed o/r#2918', 'bare'],
+  ['Resolves https://github.com/o/r/issues/3', 'bare'],
+  ['Regression after #7; closes #2918', 'summary'],
+  ['It closes the dialog, see #7', 'summary'],
+]);
+
+levelTest('fallbackPrBody drops a summary whose markdown could hide or swallow text', [
+  ['Demo:\n~~~\nx', 'bare'],
+  ['Hidden <!-- note', 'bare'],
+  ['a <details> b', 'bare'],
+  ['An ![image](https://x.io/a.png)', 'bare'],
+]);
+
+levelTest('fallbackPrBody quotes only clean proper nouns', [
+  ['See https://x.io/Guía ok', 'summary'],
+  ['See docs/guía.md', 'bare'],
+  ['See [Guía](guía.md) for Médico', 'bare'],
+  ['The `Admi`sión role', 'bare'],
+  ['Stray ` and Médico', 'bare'],
+  ['Mail josé@x.com', 'bare'],
+  ['Ask @josé', 'bare'],
+  ['Tag #año', 'bare'],
+  ['The _Médico_ role', 'bare'],
+  ['Keep `x` and Médico.', 'quoted', 'Keep `x` and `Médico`.'],
+  ['The **Médico** role (Admisión) fails at login.', 'quoted', 'The **`Médico`** role (`Admisión`) fails at login.'],
+  ["Médico's view broke", 'quoted', "`Médico`'s view broke"],
+  ['The Admisio\u0301n role', 'quoted', 'The `Admisi\u00f3n` role'],
+  ['A café résumé for Médico', 'quoted', 'A café résumé for `Médico`'],
+]);
+
+levelTest('fallbackPrBody takes only a string of a reasonable length', [
+  ['x'.repeat(4000), 'summary'],
+  ['x'.repeat(4001), 'bare'],
+  [{ a: 1 }, 'bare'],
+  [['a'], 'bare'],
+  [42, 'bare'],
+]);
+
+levelTest('fallbackPrBody holds a Spanish project to the same soundness rules', [
+  ['Closes #5 tambien', 'bare'],
+  ['Los roles', 'summary'],
+], 'es');

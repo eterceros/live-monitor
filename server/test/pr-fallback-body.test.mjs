@@ -77,6 +77,8 @@ const realSteps = () => ({
   pushBranch: async () => {},
   findPrForBranch: async () => null,
   prView: async () => null,
+  localBranchSha: async () => 'abc1234',
+  remoteBranchSha: async () => 'abc1234',
   commitSubject: async () => 'fix: let the admission and doctor roles log in',
   createDraftPr: github.createDraftPr,
 });
