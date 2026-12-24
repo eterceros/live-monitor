@@ -87,6 +87,7 @@ import {
 } from './qa.js';
 import { withRun, newRunId } from './runs.js';
 import { opencodeMcpServers } from './opencode.js';
+import { BOARD_TOOL_NAMES, boardMcpServers } from './boardlogs.js';
 import { condenseVideo } from './video.js';
 import { continuationBrief } from './fixbrief.js';
 import { resolveModel } from './models.js';
@@ -7763,6 +7764,11 @@ function liveOf(task, chat) {
     // call (see opencode.js), never the chat itself.
     mcpServers: {
       ...adminServersFor(task, chat, live, machine),
+      // The task logs the cards show; a project chat has no task of its own.
+      ...boardMcpServers({
+        self: { project: task.project, issue: isHolder(task) ? null : task.issue },
+        tasks: () => store.all(),
+      }),
       ...opencodeMcpServers({
       machine, cwd: task.worktreePath, configDir: opencodeConfigDirOf(machine, task),
       bin: config.opencode?.bin, model: config.opencode?.model, variant: config.opencode?.variant,
@@ -7955,6 +7961,8 @@ export async function chatCanUseTool(task, chat, live, name, input, ctx) {
     if (verdict.decision === 'allow' || (ctx?.toolUseID && live?.artifactOk?.has(ctx.toolUseID))) return { behavior: 'allow' };
     return deny('El chat está en modo plan: esa acción de Artifact o de Claude Docs no se ejecuta sin que una persona la confirme.');
   }
+  // Reading the board's logs writes nothing, so plan mode has no reason to refuse it.
+  if (BOARD_TOOL_NAMES.includes(name)) return { behavior: 'allow' };
   // Plan mode: the CLI asks before anything that writes. The answer is no.
   // This one has to stay ahead of the language gate in the hook, and does:
   // nothing runs in plan mode, so the reason on the card should be the plan.

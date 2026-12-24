@@ -1160,6 +1160,7 @@ export function summarizeToolInput(block) {
       const qs = Array.isArray(input.questions) ? input.questions : [];
       return qs.length === 1 ? `question: ${qs[0]?.question ?? ''}` : `${qs.length} questions: ${qs.map((q) => q?.header).filter(Boolean).join(', ')}`;
     }
+    case 'mcp__board__task_log': return `log of ${input.issue ? `task #${input.issue}` : 'this task'}${input.grep ? `, matching «${String(input.grep).slice(0, 60)}»` : ''}`;
     case 'mcp__opencode__delegate': return `opencode: ${String(input.task ?? '').slice(0, 100)}`;
     case 'Artifact': case 'ArtifactComments': case 'ArtifactData': {
       // An omitted action means publish.

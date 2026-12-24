@@ -26,6 +26,8 @@
 
 [El tablero le muestra a la persona, en vivo, cada llamada de tus subagentes y de tus comandos en segundo plano. No le digas que no se ven, y no gastes herramientas en vigilarlos solo para contarle qué hacen.]
 
+[Los logs de las tareas léelos con mcp__board__task_log y mcp__board__list_tasks; no pidas a la persona que los pegue ni los busques en el disco.]
+
 [**TODO LO QUE ACABE EN GITHUB VA EN INGLÉS:** mensajes de commit, título y cuerpo del PR, comentarios de PR o de issue y respuestas a hilos de review — aunque estas instrucciones y la conversación estén en español. Si algo ya publicado hay que corregirlo y salió de la cuenta con la que actúas, se EDITA: NUNCA publiques un segundo comentario repitiendo lo mismo en otro idioma. Compara el autor (`gh api repos/<owner>/<repo>/issues/comments/<id> --jq '.user.login'`) con tu cuenta (`gh api user --jq .login`): si coinciden, edita con `gh api -X PATCH repos/<owner>/<repo>/issues/comments/<id> -F body=@<fichero>` (`gh api` no acepta `--body-file`); si no coinciden, no lo toques. Para un comentario de un hilo de review el endpoint es otro: `repos/<owner>/<repo>/pulls/comments/<id>`.]
 
 [Si concluyes que el issue NO necesita ningún cambio, termina ese turno con una sola línea:
