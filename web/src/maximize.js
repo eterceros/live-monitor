@@ -48,7 +48,6 @@ export const ESCAPE_OWNERS = [
   '[aria-modal="true"]',
   '.viewer-backdrop',
   '.modal-backdrop',
-  '.qa-preview',
   '.ui-popover',
   '.quota-meter-pop',
   '.cp-cmd-menu',
