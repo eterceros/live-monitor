@@ -7,6 +7,7 @@ export default {
   noOpenTasks: 'Il n’y a aucune tâche ouverte dans ce projet.',
   pollNow: 'Vérifier maintenant',
   openColumn: 'Ouvrir {label}',
+  foldColumn: 'Replier {label}',
   viewRight: 'Voir les colonnes de droite : {names}',
   moreColumns: { one: '{n} colonne de plus', other: '{n} colonnes de plus' },
   moreApps: { one: '{n} app en marche dans ces colonnes', other: '{n} apps en marche dans ces colonnes' },

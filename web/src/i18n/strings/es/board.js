@@ -9,6 +9,7 @@ export default {
   noOpenTasks: 'No hay tareas abiertas en este proyecto.',
   pollNow: 'Buscar ahora',
   openColumn: 'Abrir {label}',
+  foldColumn: 'Contraer {label}',
   viewRight: 'Ver las columnas de la derecha: {names}',
   moreColumns: { one: '{n} columna más', other: '{n} columnas más' },
   moreApps: { one: '{n} app en marcha en esas columnas', other: '{n} apps en marcha en esas columnas' },

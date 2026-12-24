@@ -111,6 +111,25 @@
   transform: rotate(180deg);
 }
 
+/* The way back: only on an opened empty column. The negative margins keep the
+   header the same height as its neighbours'. */
+.bd-fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: -5px -6px -5px auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.bd-hint + .bd-fold { margin-left: 0; }
+.bd-fold:hover { color: var(--text); background: var(--tint-neutral-hover); }
+
 /* ---- more columns to the right ---- */
 .bd-fade {
   position: absolute;
