@@ -197,7 +197,8 @@ export default function TaskCard({
   const gitBusy = BUSY_STATES.includes(task.state) || Boolean(task.chatBusy);
   // A request of this card's own is in flight: its button must not send another.
   const inFlight = (action) => Boolean(inflightKeys?.has(actionKey(action, task.project, task.issue)));
-  const mode = task.mode ?? 'auto';
+  // Finished work has no «automatic or manual?» left to answer (`modeQuestionOpen`).
+  const mode = task.mode === 'unconfirmed' && (task.state === 'done' || task.issueClosed) ? 'auto' : task.mode ?? 'auto';
   const chats = task.chats ?? [];
   const chatsBusy = chats.filter((c) => c.busy).length;
   const modeInfo = modeMeta(mode);

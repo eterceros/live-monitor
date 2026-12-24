@@ -59,6 +59,14 @@ export function findManualKeyword(issue) {
 }
 
 /**
+ * Whether «automatic or manual?» still waits for an answer. Finished work keeps
+ * its `mode`, so that a reopened issue asks again instead of starting by
+ * itself, but there is nothing to decide about it while it stays finished.
+ */
+export const modeQuestionOpen = (task) =>
+  modeOf(task) === 'unconfirmed' && task.state !== 'done' && !task.issueClosed;
+
+/**
  * Whether the keyword may still raise the question for this task.
  *
  * Detection proposes; it never decides, and it never interrupts. It only speaks
