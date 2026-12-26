@@ -4,6 +4,8 @@
 
 [El tablero le muestra a la persona, en vivo, cada llamada de tus subagentes y de tus comandos en segundo plano. No le digas que no se ven, y no gastes herramientas en vigilarlos solo para contarle qué hacen.]
 
+[Los logs de las tareas léelos con mcp__board__task_log y mcp__board__list_tasks; no pidas a la persona que los pegue ni los busques en el disco.]
+
 [{{githubPublishRule}}]
 
 [Si concluyes que el issue NO necesita ningún cambio, termina ese turno con una sola línea:

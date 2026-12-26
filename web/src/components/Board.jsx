@@ -100,9 +100,18 @@ export default function Board({
     && tasks.every((task) => placement(task) === 'done');
 
   // Empty phase columns fold into a 40px rail; a click (or a task arriving)
-  // gives the column its width back.
+  // gives the column its width back, and the chevron in its header folds it again.
   const [opened, setOpened] = useState(() => new Set());
-  const open = (key) => setOpened((prev) => new Set(prev).add(key));
+  // The button that was pressed is gone after the toggle: focus its counterpart.
+  const refocus = useRef(null);
+  const toggle = (key) => {
+    refocus.current = key;
+    setOpened((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  };
 
   // `lead` is what a column carries besides tasks (the project chat cards):
   // never filtered, never counted, and enough to keep the column on screen.
@@ -126,6 +135,14 @@ export default function Board({
 
   const mainRef = useRef(null);
   const navRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const key = refocus.current;
+    if (!key) return;
+    refocus.current = null;
+    mainRef.current?.querySelector(`:scope > [data-lane="${key}"] :is(.bd-rail, .bd-fold)`)
+      ?.focus({ preventScroll: true });
+  }, [opened]);
 
   // ---- "N more columns": columns still out of view to the right ----------
   // Keeps the lane keys, never their labels: a label stored here would stay in
@@ -240,7 +257,7 @@ export default function Board({
     if (folded) {
       return (
         <section className={`bd-col bd-col-${key} is-rail`} key={key} data-lane={key} aria-label={`${info.label}: ${plural(0, t.common.task)}`}>
-          <button type="button" className="bd-rail" title={fill(t.board.openColumn, { label: info.label })} onClick={() => open(key)}>
+          <button type="button" className="bd-rail" title={fill(t.board.openColumn, { label: info.label })} onClick={() => toggle(key)}>
             <span className="bd-count">0</span>
             <span className="bd-rail-name">{info.label}</span>
             <Icon name="chevron-right" />
@@ -256,6 +273,12 @@ export default function Board({
           <h2 className="bd-col-title">{info.label}</h2>
           <span className="bd-count">{items.length}</span>
           {info.hint && <span className="bd-hint">{info.hint}</span>}
+          {bare && !phone && (
+            <button type="button" className="bd-fold" title={fill(t.board.foldColumn, { label: info.label })}
+              aria-label={fill(t.board.foldColumn, { label: info.label })} onClick={() => toggle(key)}>
+              <Icon name="chevron-left" />
+            </button>
+          )}
         </header>
         <div className="bd-cards">
           {lead.map((holder) => (

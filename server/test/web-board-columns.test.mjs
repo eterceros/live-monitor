@@ -24,7 +24,7 @@ test('an empty column folds into a rail that opens on click', () => {
   assert.match(board, /is-rail/);
   assert.match(board, /aria-label=\{`\$\{info\.label\}: \$\{plural\(0, t\.common\.task\)\}`\}/);
   assert.equal(E('common.task.other'), '{n} tareas');
-  assert.match(board, /onClick=\{\(\) => open\(key\)\}/);
+  assert.equal(board.match(/onClick=\{\(\) => toggle\(key\)\}/g)?.length, 2, 'the rail opens it, the header folds it back');
   assert.match(css, /\.bd-col\.is-rail\s*\{[^}]*width:\s*40px/);
   assert.doesNotMatch(board, /<button[^>]*>(?:(?!<\/button>)[\s\S])*<h2/, 'no heading inside a button');
   assert.match(css, /writing-mode:\s*vertical-rl/);

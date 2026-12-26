@@ -7,6 +7,7 @@ export default {
   noOpenTasks: 'In diesem Projekt gibt es keine offenen Aufgaben.',
   pollNow: 'Jetzt prüfen',
   openColumn: '{label} öffnen',
+  foldColumn: '{label} einklappen',
   viewRight: 'Spalten rechts anzeigen: {names}',
   moreColumns: { one: '{n} weitere Spalte', other: '{n} weitere Spalten' },
   moreApps: { one: '{n} App läuft in diesen Spalten', other: '{n} Apps laufen in diesen Spalten' },

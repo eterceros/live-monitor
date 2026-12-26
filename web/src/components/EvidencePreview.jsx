@@ -1,25 +1,11 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import Icon from './Icon.jsx';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import SegmentedControl from './ui/SegmentedControl.jsx';
-import { createPortal } from 'react-dom';
 import { read, write } from '../storage.js';
-import { place, PREVIEW_ID } from './useHoverPreview.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill } from '../i18n/index.js';
 import { formatNumber } from '../i18n/format.js';
 
-/**
- * The evidence, big: the screenshot at a width you can read, scrolling inside
- * itself, or the video with its own controls and its speed.
- *
- * Rendered at `<body>`, never where it is declared. `.side` is
- * `position: fixed; z-index: 10` (`styles.css`), which makes it a stacking
- * context: a `z-index: 30` declared inside the panel would be capped at 10 and
- * the board's layer ladder (rail 30 · dialogs 40 · viewer 45) would be a lie.
- * The portal is what keeps the number honest — a different reason from the one
- * in `Dialog.jsx` and `FileViewer.jsx`, where it is a `container-type`
- * ancestor trapping a fixed backdrop.
- */
+/** The Browser QA video player and its speed switch, shared by the panel and the viewer. */
 
 /** The video speeds, and the one a condensed QA video needs to be watchable. */
 export const SPEEDS = [0.25, 0.5, 1, 2];
@@ -119,81 +105,4 @@ export function QaVideo({ src, rate, onEl = null, onLoadedMetadata = null, onEnd
       {...rest}
     />
   );
-}
-
-export default function EvidencePreview({
-  item, anchor, src, rate, onRate, onClose, onEnter, onLeave, handover = null,
-}) {
-  const t = useStrings();
-  const box = useRef(null);
-  const video = useRef(null);
-  const at = useRef(0);        // where the small player was, and where this one is
-  const [pos, setPos] = useState(null);
-  const keepVideo = useCallback((node) => { video.current = node; }, []);
-
-  const measure = useCallback(() => {
-    const node = box.current;
-    if (!node || !anchor) return;
-    const r = node.getBoundingClientRect();
-    setPos(place(anchor, { width: r.width, height: r.height }));
-  }, [anchor]);
-
-  // Measured after the first paint, which happens off-screen: no flicker, and
-  // an image only knows its size once it has loaded, hence `remeasure`.
-  useLayoutEffect(() => { setPos(null); measure(); }, [measure, item.path]);
-
-  // The big player is a new element, not the small one moved: what that would
-  // buy — the playing position — costs two lines. The small one pauses and
-  // hands its position over; on closing it gets the new one back.
-  useEffect(() => {
-    if (item.kind !== 'video') return undefined;
-    at.current = handover?.take(item.path) ?? 0;
-    // On unmount React may have detached the ref already, hence the fallback
-    // to the last position the element reported.
-    return () => handover?.give(item.path, video.current?.currentTime ?? at.current);
-  }, [item.path, item.kind, handover]);
-
-  const isVideo = item.kind === 'video';
-  const style = pos ? { left: `${pos.left}px`, top: `${pos.top}px` } : { left: '-9999px', top: '0px' };
-
-  return createPortal((
-    <div
-      id={PREVIEW_ID}
-      className={`qa-preview ${isVideo ? 'is-video' : 'is-image'}`}
-      role="tooltip"
-      ref={box}
-      style={style}
-      onMouseEnter={onEnter}
-      onMouseLeave={onLeave}
-    >
-      <div className={`qa-preview-body ${isVideo ? 'is-video' : 'is-image'}`}>
-        {isVideo ? (
-          <QaVideo
-            src={src}
-            rate={rate}
-            controls
-            playsInline
-            preload="metadata"
-            onEl={keepVideo}
-            onLoadedMetadata={(e) => {
-              if (at.current > 0) e.currentTarget.currentTime = at.current;
-              measure();
-            }}
-            onTimeUpdate={(e) => { at.current = e.currentTarget.currentTime; }}
-            onSeeked={(e) => { at.current = e.currentTarget.currentTime; }}
-            onEnded={(e) => { at.current = e.currentTarget.currentTime; }}
-          />
-        ) : (
-          // No `object-fit: contain`: a 1280×6000 capture would come out the
-          // size of a stamp. It keeps its width and scrolls inside.
-          <img src={src} alt={item.name} onLoad={measure} />
-        )}
-      </div>
-      <footer className="qa-preview-foot">
-        <span className="qa-preview-name" title={item.name}>{item.name}</span>
-        {isVideo && <SpeedBar rate={rate} onRate={onRate} />}
-        <button type="button" className="btn btn-close" onClick={onClose} title={t.card.speed.closeTitle} aria-label={t.card.speed.closeAria}><Icon name="x"/></button>
-      </footer>
-    </div>
-  ), document.body);
 }

@@ -1,6 +1,6 @@
 import express from 'express';
 import { heldForRisk } from './riskscreen.js';
-import { canAutoStart } from './mode.js';
+import { canAutoStart, modeQuestionOpen } from './mode.js';
 import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -499,7 +499,7 @@ function awaitingYou(t) {
   if (chatsOf(t).some((c) => c.pending && !c.closedAt)) reasons.push('pregunta');
   if (t.pending) reasons.push(t.pending.kind === 'plan' ? 'plan' : 'pregunta');
   if (t.state === 'plan_ready') reasons.push('plan');
-  if (t.mode === 'unconfirmed') reasons.push('modo');
+  if (modeQuestionOpen(t)) reasons.push('modo');
   if (waitsForStart(t)) reasons.push('review');
   // Comments or an outsider's review that wait for a yes or a no.
   else if (waitingOnYou(t) || draftsWaiting(t)) reasons.push('review');

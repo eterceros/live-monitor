@@ -33,10 +33,10 @@ test('maximizedAfter: restores when its panel closes or another opens; survives 
   assert.equal(maximizedAfter(null, prev, { ...prev, log: 'x' }), null);
 });
 
-test('escapeClaimed: dialogs, viewer, preview, popovers, slash menu, microphone and speech keep their Escape', () => {
+test('escapeClaimed: dialogs, viewer, popovers, slash menu, microphone and speech keep their Escape', () => {
   const doc = (present) => ({ querySelector: (sel) => (present.includes(sel) ? {} : null) });
   assert.equal(escapeClaimed(doc([])), false);
-  for (const sel of ['[role="dialog"]', '.viewer-backdrop', '.qa-preview', '.ui-popover', '.cp-cmd-menu', '.mic.listening']) {
+  for (const sel of ['[role="dialog"]', '.viewer-backdrop', '.ui-popover', '.cp-cmd-menu', '.mic.listening']) {
     assert.ok(ESCAPE_OWNERS.includes(sel), sel);
     assert.equal(escapeClaimed(doc([sel])), true, sel);
   }
@@ -178,11 +178,8 @@ test('isScrollIntent: the reader scrolling, not the browser moving a scroll by i
   assert.match(app, /if \(isScrollIntent\(e, big\)\) readerScrolled\.current = true;/);
 });
 
-test('maximized QA offers no hover lens for videos (the inline one is bigger), and closes one left open', () => {
+test('maximized QA keeps the same way into the evidence viewer', () => {
   const qa = src('components/BrowserQaPanel.jsx');
-  assert.match(qa, /\{!maximized && <span className="qa-hot" \{\.\.\.preview\.bind\(e\)\} \/>\}/);
-  assert.match(qa, /\{!maximized && \(\n\s*<button type="button" className="qa-zoom"/);
-  assert.match(qa, /if \(maximized && preview\.open\?\.kind === 'video'\) preview\.close\(\);/);
-  // Screenshots keep their lens.
-  assert.match(qa, /className="qa-shot" title=\{e\.name\} \{\.\.\.preview\.bind\(e\)\}/);
+  assert.doesNotMatch(qa, /maximized &&[^\n]*qa-zoom/);
+  assert.match(qa, /className="qa-shot" title=\{e\.name\}/);
 });

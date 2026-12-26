@@ -2,8 +2,9 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import Icon from './Icon.jsx';
 import { api } from '../api.js';
 import { serviceUrl } from '../serviceUrl.js';
-import EvidencePreview, { QaVideo, SpeedBar, useQaSpeed } from './EvidencePreview.jsx';
-import { PREVIEW_ID, useHoverPreview } from './useHoverPreview.js';
+import { QaVideo, SpeedBar, useQaSpeed } from './EvidencePreview.jsx';
+import EvidenceCarousel, { popViewerEntry, pushViewerEntry } from './EvidenceCarousel.jsx';
+import { orderEvidence } from './evidenceOrder.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { qaNoteKey, qaRunErrorOf, qaClearedForRun, qaShownFromPoll, qaStopErrorOf, STOP_ERROR_MS } from './qaNote.js';
 import { fill, plural } from '../i18n/index.js';
@@ -186,15 +187,32 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
     return urls.current.get(key);
   }, [task.issue, runId]);
 
-  // The lens and the speed. The preview is fed the live list, so a re-run that
-  // replaces the files closes it instead of showing a file that no longer exists.
   const [rate, setRate] = useQaSpeed();
-  const preview = useHoverPreview(evidence, task.issue);
-  // A video's lens open when the panel goes big closes: maximized, the video
-  // has no lens (see `player`). Screenshots keep theirs.
+  // The full-screen viewer: the path it opened on, or null while closed. Back
+  // on the thumbnail of the last one seen when it closes.
+  const [viewing, setViewing] = useState(null);
+  const body = useRef(null);
+  const seen = useRef(null);
+  // Another task, or the panel going away, with the viewer up: it closes and
+  // takes its history entry with it, or the next Back would do nothing.
+  useEffect(() => () => { setViewing(null); popViewerEntry(); }, [task.project, task.issue]);
+  // A new pass empties the evidence under the viewer: it must not stay «open»
+  // and come back by itself when a file of the same name arrives.
   useEffect(() => {
-    if (maximized && preview.open?.kind === 'video') preview.close();
-  }, [maximized, preview.open]);
+    if (viewing && !evidence.length) { setViewing(null); popViewerEntry(); }
+  }, [viewing, evidence.length]);
+  const openViewer = (path) => { pushViewerEntry(); setViewing(path); };
+  const closeViewer = useCallback((path) => { seen.current = path; setViewing(null); }, []);
+  useEffect(() => {
+    if (viewing || !seen.current) return;
+    const el = [...(body.current?.querySelectorAll('[data-ev]') ?? [])].find((n) => n.dataset.ev === seen.current);
+    seen.current = null;
+    // «Other screenshots» is folded: nothing inside it takes the focus.
+    const fold = el?.closest('details');
+    if (fold) fold.open = true;
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [viewing]);
 
   // The small players, by path, so the big view can take their position and
   // give it back. A scenario video belongs to every step of its scenario, so
@@ -247,9 +265,10 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
     : null);
   const shot = (e) => (
     <figure key={e.path} className="qa-shot-fig">
-      <a href={url(e.path)} target="_blank" rel="noreferrer" className="qa-shot" title={e.name} {...preview.bind(e)}>
+      <button type="button" className="qa-shot" title={e.name} aria-label={fill(t.card.qa.viewer.open, { name: e.name })}
+        data-ev={e.path} onClick={() => openViewer(e.path)}>
         <img src={url(e.path)} alt={e.name} loading="lazy" />
-      </a>
+      </button>
       {taken(e)}
     </figure>
   );
@@ -259,28 +278,11 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
     <figure key={e.path} className="qa-video">
       <div className="qa-video-frame">
         <QaVideo src={url(e.path)} rate={rate} onEl={register(e.path, owner)} controls playsInline preload="metadata" />
-        {/* The hot zone stops 44 px short of the bottom: the native controls
-            are still the video's own, not the lens's. */}
-        {/* Not while maximized: the inline video is already bigger than the
-            lens would be, and the lens would reopen under the pointer right
-            after Escape closed it. */}
-        {!maximized && <span className="qa-hot" {...preview.bind(e)} />}
       </div>
       <div className="qa-video-bar">
-        {/* Wide touch screens only (CSS): there the hot zone is click-through so
-            the native play button works, and this is the way to the zoomed view.
-            Outside the video, so it never clashes with iOS's own controls. */}
-        {!maximized && (
-          <button type="button" className="qa-zoom" aria-label={t.card.qa.zoomAria} data-qa-anchor=""
-            aria-describedby={preview.open?.path === e.path ? PREVIEW_ID : undefined}
-            onClick={(ev) => {
-              const frame = ev.currentTarget.closest('figure')?.querySelector('.qa-video-frame');
-              preview.openAt(e, frame ?? ev.currentTarget, ev.currentTarget);
-            }}><Icon name="maximize"/> {t.card.qa.zoom}</button>
-        )}
-        {/* Also here, not only in the big view: a video at 0,25× with no
-            visible control is a mystery, and this copy is the one the keyboard
-            can reach — the portal lives at the end of `body`. */}
+        <button type="button" className="qa-zoom" aria-label={t.card.qa.zoomAria} data-ev={e.path}
+          onClick={() => openViewer(e.path)}><Icon name="maximize"/> {t.card.qa.zoom}</button>
+        {/* A video at 0,25× with no visible control is a mystery. */}
         <SpeedBar rate={rate} onRate={setRate} />
       </div>
       {caption}
@@ -380,7 +382,7 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         </div>
       </header>
 
-      <div className="subpanel-body">
+      <div className="subpanel-body" ref={body}>
         {info && !info.globalOn && (
           <p className="sp-note">{t.card.qa.offNote}</p>
         )}
@@ -468,19 +470,13 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         <RunHistory project={task.project} issue={task.issue} kind="qa" onViewLog={onViewLog} />
       </div>
 
-      {preview.open && preview.anchor && (
-        <EvidencePreview
-          item={preview.open}
-          anchor={preview.anchor}
-          src={url(preview.open.path)}
-          rate={rate}
-          onRate={setRate}
-          onClose={preview.close}
-          onEnter={preview.keep}
-          onLeave={preview.leave}
-          handover={handover}
-        />
-      )}
+      {viewing && evidence.length > 0 && (() => {
+        const items = orderEvidence(evidence, plan?.steps, results?.steps);
+        return (
+          <EvidenceCarousel items={items} start={Math.max(0, items.findIndex((e) => e.path === viewing))} url={url}
+            rate={rate} onRate={setRate} onClose={closeViewer} handover={handover} />
+        );
+      })()}
     </section>
   );
 }

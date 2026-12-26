@@ -275,35 +275,6 @@ mark.hit { background: rgba(79, 142, 247, 0.3); color: inherit; border-radius: 2
 }
 .qa-shot:hover img { border-color: var(--accent); }
 
-/* ---------- the lens: the evidence at a size you can read ---------- */
-/* Inline would leave the line box's descender gap under the player, and the
-   hot zone's 44 px would stop short of the controls it must leave alone. */
-.qa-hot { position: absolute; left: 0; right: 0; top: 0; bottom: 44px; cursor: zoom-in; }
-/* Taps must reach the <video> on every touch screen (its native play button
-   sits in the centre); the phone fix, whatever the width. */
-@media (hover: none) and (pointer: coarse) {
-  .qa-hot { pointer-events: none; }
-}
-/* The zoom button lives in the bar under the video, outside it, and shows only
-   on wide touch screens; phones use the player's own fullscreen. */
-.qa-zoom { display: none; }
-@media (hover: none) and (pointer: coarse) and (min-width: 781px) {
-  .qa-zoom {
-    display: inline-flex; align-items: center; justify-content: center;
-    min-width: 40px; min-height: 40px; padding: 0 10px;
-    font-size: var(--fs-md); color: var(--text);
-    background: var(--card); border: 1px solid var(--card-border); border-radius: var(--r-md);
-    cursor: pointer;
-  }
-}
-
-/* On a phone the panel is the whole width, so a 60vw view would *shrink* what
-   it is meant to enlarge: the in-panel player is already ~95vw. */
-@media (max-width: 780px) {
-  .qa-preview-body.is-image img { max-width: min(92vw, 900px); }
-  .qa-preview-body.is-video video { width: min(92vw, 960px); }
-}
-
 /* Claude's chat bubbles render Markdown: the blocks bring their own spacing */
 .bubble-md .md > :first-child { margin-top: 0; }
 .bubble-md .md > :last-child { margin-bottom: 0; }

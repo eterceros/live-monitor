@@ -7,6 +7,7 @@ export default {
   noOpenTasks: 'There are no open tasks in this project.',
   pollNow: 'Check now',
   openColumn: 'Open {label}',
+  foldColumn: 'Collapse {label}',
   viewRight: 'Show the columns on the right: {names}',
   moreColumns: { one: '{n} more column', other: '{n} more columns' },
   moreApps: { one: '{n} app running in those columns', other: '{n} apps running in those columns' },

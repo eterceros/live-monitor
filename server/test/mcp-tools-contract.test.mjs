@@ -8,9 +8,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { planChangeMcpServers } from '../src/planchange.js';
 import { opencodeMcpServers, MAX_TASK_CHARS, DEFAULT_SANDBOX } from '../src/opencode.js';
+import { boardMcpServers, DEFAULT_TAIL, MAX_TAIL } from '../src/boardlogs.js';
 
-// The board's own MCP tools (`mcp__plan__propose_change`, `mcp__opencode__delegate`)
-// as the Claude session sees them: listed and called over MCP, not by calling the
+// The board's own MCP tools (`mcp__plan__propose_change`, `mcp__opencode__delegate`,
+// `mcp__board__list_tasks`, `mcp__board__task_log`) as the Claude session sees them: listed and called over MCP, not by calling the
 // handler directly. zod turns the schemas into the JSON Schema the model reads,
 // and the MCP SDK validates the arguments before the handler runs; a zod or
 // @modelcontextprotocol/sdk upgrade can change either without any other test failing.
@@ -154,4 +155,60 @@ test('opencode: invalid arguments never start opencode', async () => {
     assert.equal(await refused(client, 'delegate', bad), true, JSON.stringify(bad).slice(0, 80));
   }
   assert.equal(machine.calls.length, 0);
+});
+
+const boardDeps = (tasks = []) => ({ self: { project: 'hfs', issue: 7 }, tasks: () => tasks });
+const boardTask = {
+  issue: 7, project: 'hfs', title: 'seven', state: 'running', updatedAt: '2026-01-02T00:00:00Z',
+  log: [
+    { ts: 't1', phase: 'plan', line: 'first' },
+    { ts: 't2', phase: 'fix', line: 'second Boom' },
+  ],
+};
+
+test('board: list_tasks and task_log advertise their schemas, both read only', async () => {
+  const client = await connect(boardMcpServers(boardDeps()).board);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['list_tasks', 'task_log']);
+  const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+  for (const t of tools) {
+    assert.equal(t.annotations?.readOnlyHint, true, t.name);
+    assert.equal(t.inputSchema.type, 'object', t.name);
+  }
+  assert.deepEqual(Object.keys(byName.list_tasks.inputSchema.properties ?? {}), []);
+  const s = byName.task_log.inputSchema;
+  assert.deepEqual(s.required ?? [], []);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(s.properties).map(([k, v]) => [k, v.type])),
+    { issue: 'integer', grep: 'string', phase: 'string', run: 'string', tail: 'integer' },
+  );
+  assert.ok(s.properties.tail.description.includes(`default ${DEFAULT_TAIL}, at most ${MAX_TAIL}`));
+});
+
+test('board: valid calls answer from the tasks, errors come back as MCP error results', async () => {
+  const client = await connect(boardMcpServers(boardDeps([boardTask])).board);
+  const list = await client.callTool({ name: 'list_tasks', arguments: {} });
+  assert.notEqual(list.isError, true, JSON.stringify(list.content));
+  assert.match(list.content[0].text, /#7 \[running\].*seven/);
+
+  const log = await client.callTool({ name: 'task_log', arguments: { grep: 'boom', phase: 'fix', tail: 1 } });
+  assert.notEqual(log.isError, true, JSON.stringify(log.content));
+  assert.match(log.content[0].text, /second Boom/);
+  assert.doesNotMatch(log.content[0].text, /first/);
+
+  const missing = await client.callTool({ name: 'task_log', arguments: { issue: 8 } });
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0].text, /No task #8/);
+});
+
+test('board: invalid task_log arguments are refused before reading any task', async () => {
+  let reads = 0;
+  const client = await connect(boardMcpServers({
+    self: { project: 'hfs', issue: 7 },
+    tasks: () => { reads += 1; return [boardTask]; },
+  }).board);
+  for (const bad of [{ issue: '7' }, { issue: 1.5 }, { grep: 3 }, { phase: 1 }, { run: 2 }, { tail: 'all' }, { tail: 2.5 }]) {
+    assert.equal(await refused(client, 'task_log', bad), true, JSON.stringify(bad));
+  }
+  assert.equal(reads, 0);
 });

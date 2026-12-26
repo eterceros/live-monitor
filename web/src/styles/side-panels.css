@@ -185,61 +185,24 @@
 .qa-loose summary { cursor: pointer; color: var(--muted); }
 .qa-loose summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ---------- the lens: the evidence at a size you can read ---------- */
+/* ---------- the video's bar, and the way into the full-screen viewer ---------- */
 
-.qa-video-frame { position: relative; }
-/* Inline would leave the line box's descender gap under the player, and the
-   hot zone's 44 px would stop short of the controls it must leave alone. */
 .qa-video-frame video { display: block; }
-/* The hot zone stops short of the native controls, which stay the video's. */
-.qa-hot { position: absolute; left: 0; right: 0; top: 0; bottom: 44px; cursor: zoom-in; }
-/* Taps must reach the <video> on every touch screen (its native play button
-   sits in the centre): the phone fix, whatever the width. */
-@media (hover: none) and (pointer: coarse) {
-  .qa-hot { pointer-events: none; }
+.qa-shot { padding: 0; border: 0; background: none; cursor: zoom-in; }
+.qa-zoom {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 0 12px;
+  font: inherit; font-size: var(--fs-ui); font-weight: 500; color: var(--text);
+  background: var(--tint-neutral); border: none; border-radius: var(--r-sm);
+  cursor: pointer;
 }
-/* The zoom button lives in the bar under the video, outside it, and shows only
-   on wide touch screens; phones use the player's own fullscreen. */
-.qa-zoom { display: none; }
-@media (hover: none) and (pointer: coarse) and (min-width: 781px) {
-  .qa-zoom {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    min-width: 40px; min-height: 40px; padding: 0 12px;
-    font: inherit; font-size: var(--fs-ui); font-weight: 500; color: var(--text);
-    background: var(--tint-neutral); border: none; border-radius: var(--r-sm);
-    cursor: pointer;
-  }
-  .qa-zoom:hover { background: var(--tint-neutral-hover); }
-  .qa-zoom:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-}
+.qa-zoom:hover { background: var(--tint-neutral-hover); }
+.qa-zoom:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (pointer: coarse) { .qa-zoom { min-width: 40px; min-height: 40px; } }
 .qa-video-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
 /* The speed switch is the shared segmented control; this only sets where it sits. */
 .sp-speed { flex: none; }
-
-/* Portalled to <body>: `.side` is a stacking context and would cap this at 10.
-   The ladder it belongs to: this 30 · dialogs 40 · the file viewer 45. */
-.qa-preview {
-  position: fixed; z-index: 30;
-  display: flex; flex-direction: column;
-  max-width: calc(100vw - 16px);
-  padding: 6px; border-radius: var(--r-lg);
-  background: var(--col); border: none;
-  box-shadow: var(--shadow-modal), inset 0 0 0 1px var(--info-border);
-}
-.qa-preview-body { border-radius: var(--r-sm); background: var(--bg); }
-/* Not `object-fit: contain`: a 1280×6000 capture would come out a stamp. It
-   keeps its width and is scrolled through; `contain` stops the wheel from
-   chaining to the panel, which would close the view under the pointer. */
-.qa-preview-body.is-image { max-height: 80vh; overflow: auto; overscroll-behavior: contain; }
-.qa-preview-body.is-image img { display: block; max-width: min(60vw, 900px); width: auto; height: auto; }
-.qa-preview-body.is-video { overflow: hidden; }
-.qa-preview-body.is-video video { display: block; width: min(60vw, 960px); max-height: 70vh; background: var(--bg); }
-.qa-preview-foot {
-  display: flex; align-items: center; gap: 10px;
-  padding: 6px 2px 0; font-size: var(--fs-sm); color: var(--muted);
-}
-.qa-preview-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- phone: the panel is the whole screen ---------- */
 
@@ -250,11 +213,6 @@
     width: 44px; min-width: 44px; height: 44px; min-height: 44px;
     margin: -8px -8px -8px 0; font-size: var(--fs-lg);
   }
-  .qa-preview-body.is-image img { max-width: min(92vw, 900px); }
-  .qa-preview-body.is-video video { width: min(92vw, 960px); }
-  /* vh then dvh: the visible height of a phone, not the one with the URL bar away. */
-  .qa-preview-body.is-image { max-height: 80vh; max-height: 80dvh; }
-  .qa-preview-body.is-video video { max-height: 70vh; max-height: 70dvh; }
   .subpanel { min-width: 0; }
   .subpanel img, .subpanel video, .subpanel pre { max-width: 100%; }
 }

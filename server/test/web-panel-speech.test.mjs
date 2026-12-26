@@ -126,7 +126,7 @@ test('each screenshot and video says when it was taken (takenAt), chat style; a 
   const qa = src('components/BrowserQaPanel.jsx');
   assert.match(qa, /const taken = \(e\) => \(parseTs\(e\.takenAt\)/, 'nothing for a file with no (or no valid) stamp');
   assert.match(qa, /\{e\.kind === 'video' \? t\.card\.qa\.recordedAt : t\.card\.qa\.takenAt\} <DateStamp ts=\{e\.takenAt\} \/>/);
-  assert.match(qa, /<img src=\{url\(e\.path\)\} alt=\{e\.name\} loading="lazy" \/>\n\s*<\/a>\n\s*\{taken\(e\)\}/, 'under each screenshot');
+  assert.match(qa, /<img src=\{url\(e\.path\)\} alt=\{e\.name\} loading="lazy" \/>\n\s*<\/button>\n\s*\{taken\(e\)\}/, 'under each screenshot');
   assert.match(qa, /\{caption\}\n\s*\{taken\(e\)\}\n\s*<\/figure>/, 'under each video');
   for (const [lang, s] of Object.entries({ en, es, fr, de })) {
     for (const k of ['takenAt', 'recordedAt']) {
