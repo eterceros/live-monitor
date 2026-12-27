@@ -11,6 +11,7 @@ export default {
   mic: {
     stop: 'Detener el dictado',
     start: 'Dictar por voz',
+    startOpen: 'Dictar por voz (el micrófono sigue abierto)',
   },
   markdown: {
     copyToClipboard: 'Copiar al portapapeles',
@@ -24,6 +25,13 @@ export default {
     insecure: 'Sin HTTPS el navegador no da acceso al micrófono (getUserMedia ni existe en http). Funciona en localhost; desde el móvil hace falta https.',
     denied: 'Permiso de micrófono denegado.',
     failed: 'No se pudo escuchar ({detail}).',
+    deaf: 'El micrófono no llegó a escuchar. Tócalo otra vez.',
+    interrupted: 'El dictado se interrumpió (otra pestaña o aplicación puede haber tomado el micrófono). Tócalo otra vez.',
+    quiet: 'Todavía no oigo nada. Si estás hablando, para el micrófono y tócalo otra vez.',
+    quietPhone: 'No oigo nada. En un iPhone el micrófono se queda sordo un minuto o más después de cerrar un dictado: espera un minuto y tócalo otra vez, o dicta con la tecla de micrófono del teclado de iOS.',
+    restPhone: 'El iPhone cerró el dictado hace un momento y puede que aún no oiga. Si no se escribe nada, espera un minuto o dicta con la tecla de micrófono del teclado de iOS.',
+    standby: 'El micrófono del iPhone sigue abierto; nada de lo que oye se escribe ni se envía. Se cierra solo a los 90 segundos.',
+    closeNow: 'Cerrarlo ahora',
   },
   upgradeCheck: {
     noCheck: 'el tablero no devolvió ninguna comprobación',

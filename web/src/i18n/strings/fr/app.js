@@ -11,6 +11,7 @@ export default {
   mic: {
     stop: 'Arrêter la dictée',
     start: 'Dicter à la voix',
+    startOpen: 'Dicter à la voix (le microphone est toujours ouvert)',
   },
   markdown: {
     copyToClipboard: 'Copier dans le presse-papiers',
@@ -24,6 +25,13 @@ export default {
     insecure: 'Sans HTTPS, le navigateur ne donne pas accès au microphone (getUserMedia n’existe même pas en http). Ça marche sur localhost ; depuis un mobile, il faut https.',
     denied: 'Autorisation du microphone refusée.',
     failed: 'Impossible d’écouter ({detail}).',
+    deaf: 'Le microphone n’a pas commencé à écouter. Touchez-le de nouveau.',
+    interrupted: 'La dictée a été interrompue (un autre onglet ou une autre application a peut-être pris le microphone). Touchez-le de nouveau.',
+    quiet: 'Je n’entends encore rien. Si vous parlez, arrêtez le microphone et touchez-le de nouveau.',
+    quietPhone: 'Je n’entends rien. Sur un iPhone, le microphone reste sourd une minute ou plus après la fermeture d’une dictée : attendez une minute et touchez-le de nouveau, ou dictez avec la touche microphone du clavier iOS.',
+    restPhone: 'L’iPhone a fermé la dictée il y a un instant et n’entend peut-être pas encore. Si rien ne s’écrit, attendez une minute ou dictez avec la touche microphone du clavier iOS.',
+    standby: 'Le microphone de l’iPhone est toujours ouvert ; rien de ce qu’il entend n’est écrit ni envoyé. Il se ferme tout seul au bout de 90 secondes.',
+    closeNow: 'Le fermer maintenant',
   },
   upgradeCheck: {
     noCheck: 'le tableau n’a renvoyé aucune vérification',

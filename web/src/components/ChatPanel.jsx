@@ -7,6 +7,7 @@ import {
 import { sameTask } from '../taskKey.js';
 import { latestPhaseModel, modelEffortLabel, taskMeta } from '../status.js';
 import { useDictation, dictationSupport, useStopDictationOnEscape, typingKey } from '../useDictation.js';
+import { mic } from '../mic.js';
 import { useSpeech, speechSupport, primeSpeech } from '../useSpeech.js';
 import { useHandsFree } from '../useHandsFree.js';
 import { VoiceReplayContext, lastSpokenReply } from '../voiceReplay.js';
@@ -23,6 +24,7 @@ import LiveDot from './ui/LiveDot.jsx';
 import Popover, { usePopover } from './ui/Popover.jsx';
 import ActivityGroup from './ActivityGroup.jsx';
 import MicButton from './MicButton.jsx';
+import MicStandby from './MicStandby.jsx';
 import CreateTaskDialog from './CreateTaskDialog.jsx';
 import QuestionDialog from './QuestionDialog.jsx';
 import BackgroundStrip, { runCount } from './BackgroundStrip.jsx';
@@ -363,6 +365,9 @@ export default function ChatPanel({
   const fileInput = useRef(null);
   const dictation = useDictation({ onText: setText });
   const micSupport = dictationSupport();
+  // Whether the microphone took part in the message being written (see `send`).
+  const usedMic = useRef(false);
+  if (dictation.listening) usedMic.current = true;
   // Dictating, the first Escape stops the microphone and keeps what was heard
   // (the dialogs do the same); the next one is free for the voice or the panel.
   useStopDictationOnEscape(dictation);
@@ -475,7 +480,8 @@ export default function ChatPanel({
       if (voiceOnRef.current && said?.role === 'assistant') {
         noteReplyRef.current();
         const { spoken } = splitVoice(said.text);
-        if (spoken.length) speechRef.current.speak(spoken);
+        // Not over a dictation, here or in a dialog: the reply stays to be replayed.
+        if (spoken.length) speechRef.current.speak(spoken, { unasked: true });
       }
     };
     const onUpdate = (ev) => {
@@ -555,9 +561,14 @@ export default function ChatPanel({
     // Sent by hand, the microphone is done: a recogniser still listening would
     // write the sent text back into the box with its next result. (The
     // hands-free loop only sends once its dictation has ended.)
+    const dictated = usedMic.current || mic.dictating();
+    usedMic.current = false;
     dictation.abort();
-    // Sent from a tap or a key: the moment a phone lets the page speak (see primeSpeech).
-    if (voiceOn && voiceSupported) primeSpeech();
+    // Sent from a tap or a key: the moment a phone lets the page speak — but
+    // not for a message the microphone took part in (stopped by hand, by the
+    // hands-free loop or by this very send): the silent word is kept out of
+    // the microphone's way (see primeSpeech).
+    if (voiceOn && voiceSupported && !dictated) primeSpeech();
     // `/clear` is not a message: it asks, and the server empties the chat.
     if (isClearCommand(body) && !files.length) {
       if (await emptyChat(chat)) setText('');
@@ -623,7 +634,6 @@ export default function ChatPanel({
   const replay = (id, blocks) => {
     handsFree.end();
     dictation.abort();
-    primeSpeech();   // the tap that lets a phone speak
     speech.stop();
     setReplayId(id);
     speech.speak(blocks);
@@ -633,9 +643,9 @@ export default function ChatPanel({
   // the chat is saying (the reply that asked comes first), and nothing is cut —
   // not the hands-free loop, not a dictation (then it says nothing at all).
   const announce = (id, blocks) => {
-    if (dictation.listening) return;
+    if (dictation.listening || mic.dictating()) return;
     setReplayId(id);
-    speech.speak(blocks);
+    speech.speak(blocks, { unasked: true });
   };
   const replayValue = {
     supported: voiceSupported, speaking: speech.speaking, replayId, replay, stop: stopSpeaking,
@@ -1049,7 +1059,9 @@ export default function ChatPanel({
 
       {/* A phone has no tooltips, so an unusable mic has to say why on screen. */}
       {ready && !micSupport.ok && <p className="dictation-error"><Icon name="mic" /> {micSupport.reason}</p>}
-      {dictation.error && <p className="dictation-error">{dictation.error}</p>}
+      {dictation.error && <p className="dictation-error" role="alert">{dictation.error}</p>}
+      {dictation.notice && <p className="dictation-error dictation-notice" role="status">{dictation.notice}</p>}
+      <MicStandby listening={dictation.listening} />
 
       <div className="cp-composer">
         {/* The grip goes inside the box it resizes, hanging from its top edge. */}
@@ -1166,6 +1178,7 @@ export default function ChatPanel({
             <MicButton
               className="cp-tool"
               listening={dictation.listening}
+              hearing={dictation.hearing}
               support={micSupport}
               disabled={!ready}
               onToggle={() => {

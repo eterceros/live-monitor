@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { mockSocket } from './mockBoard.js';
+import { SPEECH_FAKES } from './speechFakes.js';
 
 // The microphone, the voice and the question dialog, in a real browser: the
 // chat panel and the dialog are mounted by panel.jsx with a fake task, the
@@ -8,61 +9,16 @@ import { mockSocket } from './mockBoard.js';
 // microphone stops when a message goes out by hand, Escape stops it, the
 // dialog takes files (clip and Ctrl+V) and reads its question and options.
 
-const SPEECH_FAKES = () => {
-  // A recogniser the test speaks into with window.__hear(text). After abort()
-  // a real one delivers nothing more, and neither does this one.
-  window.__recs = [];
-  class FakeRecognition {
-    constructor() { this.aborted = false; this.stopped = false; this.started = false; window.__recs.push(this); }
-    start() { this.started = true; }
-    stop() { this.stopped = true; setTimeout(() => this.onend?.(), 0); }
-    abort() { this.aborted = true; setTimeout(() => { this.onerror?.({ error: 'aborted' }); this.onend?.(); }, 0); }
-  }
-  window.SpeechRecognition = FakeRecognition;
-  window.webkitSpeechRecognition = FakeRecognition;
-  window.__live = () => [...window.__recs].reverse().find((r) => r.started && !r.aborted && !r.stopped);
-  // To the newest recogniser, live or not: what a late result would do.
-  window.__hearAny = (text) => {
-    const r = window.__recs[window.__recs.length - 1];
-    const result = [{ transcript: text }];
-    result.isFinal = false;
-    r?.onresult?.({ resultIndex: 0, results: [result] });
-  };
-  window.__hear = (text) => {
-    const r = window.__live();
-    if (!r) return false;
-    const result = [{ transcript: text }];
-    result.isFinal = false;
-    r.onresult?.({ resultIndex: 0, results: [result] });
-    return true;
-  };
-  // A synthesiser that records what it is asked to say; each sentence lasts
-  // `window.__sayMs`, long enough to see a «stop» button.
-  window.__spoken = [];
-  window.__cancels = 0;
-  window.__sayMs = 1500;
-  const synth = {
-    speaking: false, pending: false, current: null,
-    speak(u) {
-      if (String(u.text).trim()) window.__spoken.push(u.text);
-      this.speaking = true;
-      this.current = u;
-      setTimeout(() => u.onstart?.(), 0);
-      u.__timer = setTimeout(() => { if (this.current === u) { this.speaking = false; this.current = null; } u.onend?.(); }, String(u.text).trim() ? window.__sayMs : 0);
-    },
-    cancel() {
-      window.__cancels += 1;
-      const u = this.current;
-      this.current = null;
-      this.speaking = false;
-      if (u) { clearTimeout(u.__timer); u.onerror?.({ error: 'interrupted' }); }
-    },
-    getVoices: () => [],
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
-};
+// What the fakes model, and why, is in speechFakes.js. The engine answers a
+// little after it is asked, as a real one does, so words are spoken into it
+// with `hear`, which waits for the session to be capturing.
+const hear = (page, text) => page.waitForFunction((t) => window.__hear(t), text, { timeout: 5000 });
+
+// Whatever a test does, no recogniser is ever started on top of another.
+test.afterEach(async ({ page }) => {
+  const mic = await page.evaluate(() => window.__mic ?? null).catch(() => null);
+  if (mic) expect(mic.overlaps).toBe(0);
+});
 
 async function mount(page, { query = '', voiceDefault = false, messages = [], chatVoice = null } = {}) {
   const calls = [];
@@ -104,7 +60,7 @@ test.describe('the chat composer', () => {
     const mic = page.locator('button.cp-tool.mic');
     await mic.click();
     await expect(mic).toHaveAttribute('aria-pressed', 'true');
-    expect(await page.evaluate(() => window.__hear('hello there'))).toBe(true);
+    await hear(page, 'hello there');
     await expect(box).toHaveValue('hello there');
     await box.press('Enter');
     await expect.poll(() => log(page)).toEqual([expect.objectContaining({ kind: 'send', text: 'hello there' })]);
@@ -123,7 +79,7 @@ test.describe('the chat composer', () => {
     await mount(page);
     const mic = page.locator('button.cp-tool.mic');
     await mic.click();
-    await page.evaluate(() => window.__hear('by the button'));
+    await hear(page, 'by the button');
     await expect(page.locator('textarea.cp-input')).toHaveValue('by the button');
     await page.locator('button.cp-send').click();
     await expect.poll(() => log(page)).toEqual([expect.objectContaining({ text: 'by the button' })]);
@@ -136,7 +92,7 @@ test.describe('the chat composer', () => {
     const box = page.locator('textarea.cp-input');
     const mic = page.locator('button.cp-tool.mic');
     await mic.click();
-    await page.evaluate(() => window.__hear('keep this'));
+    await hear(page, 'keep this');
     await expect(box).toHaveValue('keep this');
     await page.keyboard.press('Escape');
     await expect(mic).toHaveAttribute('aria-pressed', 'false');
@@ -154,7 +110,7 @@ test.describe('the plan review dialog', () => {
     const mic = dialog.locator('button.mic');
     await mic.click();
     await expect(mic).toHaveAttribute('aria-pressed', 'true');
-    await page.evaluate(() => window.__hear('dictated'));
+    await hear(page, 'dictated');
     await expect(box).toHaveValue('dictated');
     await box.press('End');
     await expect(mic).toHaveAttribute('aria-pressed', 'true');   // moving the caret is not typing
@@ -180,7 +136,7 @@ test.describe('the question dialog', () => {
     const box = dialog(page).locator('textarea.option-input');
     const mic = dialog(page).locator('button.mic');
     await mic.click();
-    await page.evaluate(() => window.__hear('dictated'));
+    await hear(page, 'dictated');
     await expect(box).toHaveValue('dictated');
     await box.press('End');
     await expect(mic).toHaveAttribute('aria-pressed', 'true');   // moving the caret is not typing
@@ -199,7 +155,7 @@ test.describe('the question dialog', () => {
     await dialog(page).locator('.option-other').click();
     const mic = dialog(page).locator('button.mic');
     await mic.click();
-    await page.evaluate(() => window.__hear('my own way'));
+    await hear(page, 'my own way');
     await expect(dialog(page).locator('textarea.option-input')).toHaveValue('my own way');
     await dialog(page).locator('.modal-foot .btn-primary').click();
     await expect.poll(() => log(page)).toEqual([{ kind: 'answer', answers: { 'Which approach?': 'my own way' }, attached: [] }]);

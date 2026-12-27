@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Markdown from './Markdown.jsx';
 import MicButton from './MicButton.jsx';
+import MicStandby from './MicStandby.jsx';
 import { useDictation, dictationSupport, useStopDictationOnEscape, typingKey } from '../useDictation.js';
 import { useAutoGrow } from '../useAutoGrow.js';
 import Icon from './Icon.jsx';
@@ -148,13 +149,15 @@ export default function PlanReview({
               onKeyDown={(e) => { if (dictation.listening && typingKey(e)) dictation.abort(); }}
             />
             <MicButton
-              className="mic-inline" listening={dictation.listening} support={micSupport}
+              className="mic-inline" listening={dictation.listening} hearing={dictation.hearing} support={micSupport}
               onToggle={() => dictation.toggle(feedback)}
             />
           </div>
           {/* A phone has no tooltips, so an unusable mic has to say why on screen. */}
           {!micSupport.ok && <p className="dictation-error"><Icon name="mic" /> {micSupport.reason}</p>}
-          {dictation.error && <p className="dictation-error">{dictation.error}</p>}
+          {dictation.error && <p className="dictation-error" role="alert">{dictation.error}</p>}
+          {dictation.notice && <p className="dictation-error dictation-notice" role="status">{dictation.notice}</p>}
+          <MicStandby listening={dictation.listening} />
         </>
       )}
 

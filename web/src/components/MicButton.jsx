@@ -1,6 +1,7 @@
 import React from 'react';
 import Icon from './Icon.jsx';
 import { useStrings } from '../i18n/useStrings.js';
+import { useMicOpen } from '../useDictation.js';
 
 /**
  * The microphone, wherever it is dictated into: the composer and the two
@@ -15,17 +16,21 @@ import { useStrings } from '../i18n/useStrings.js';
  * deselect itself on every click.
  *
  * Listening is told by the glyph (a stop square instead of the microphone) and
- * by `aria-pressed`, besides the red and the pulse of `chat.css`.
+ * by `aria-pressed`, besides the red and the pulse of `chat.css`. The red and
+ * the pulse wait for `hearing` — the engine saying it is capturing — so a
+ * microphone that is still opening (`opening`) does not look as if it listened.
  */
 export default function MicButton({
-  listening, support, disabled = false, onToggle, stopPropagation = false, className = '',
+  listening, hearing = true, support, disabled = false, onToggle, stopPropagation = false, className = '',
 }) {
   const t = useStrings();
-  const label = listening ? t.app.mic.stop : t.app.mic.start;
+  // An iPhone's microphone stays on between dictations (mic.js): at rest the button says so.
+  const standby = useMicOpen() && !listening;
+  const label = listening ? t.app.mic.stop : standby ? t.app.mic.startOpen : t.app.mic.start;
   return (
     <button
       type="button"
-      className={`btn btn-icon btn-sm mic ${listening ? 'listening' : ''} ${className}`.replace(/\s+/g, ' ').trim()}
+      className={`btn btn-icon btn-sm mic ${listening ? 'listening' : ''} ${listening && !hearing ? 'opening' : ''} ${standby ? 'standby' : ''} ${className}`.replace(/\s+/g, ' ').trim()}
       disabled={disabled || !support.ok}
       aria-pressed={listening}
       aria-label={label}

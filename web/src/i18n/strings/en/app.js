@@ -11,6 +11,7 @@ export default {
   mic: {
     stop: 'Stop dictation',
     start: 'Dictate by voice',
+    startOpen: 'Dictate by voice (the microphone is still open)',
   },
   markdown: {
     copyToClipboard: 'Copy to clipboard',
@@ -24,6 +25,13 @@ export default {
     insecure: 'Without HTTPS the browser gives no access to the microphone (getUserMedia does not even exist over http). It works on localhost; from a phone you need https.',
     denied: 'Microphone permission denied.',
     failed: 'Could not listen ({detail}).',
+    deaf: 'The microphone did not start listening. Tap it again.',
+    interrupted: 'The dictation was interrupted (another tab or app may have taken the microphone). Tap it again.',
+    quiet: 'I cannot hear anything yet. If you are speaking, stop the microphone and tap it again.',
+    quietPhone: 'I cannot hear anything. On an iPhone the microphone stays deaf for a minute or more after a dictation has been closed: wait a minute and tap it again, or dictate with the microphone key of the iOS keyboard.',
+    restPhone: 'The iPhone closed the dictation a moment ago and may not hear yet. If nothing is written, wait a minute or dictate with the microphone key of the iOS keyboard.',
+    standby: 'The iPhone\'s microphone is still open; nothing it hears is written or sent. It closes by itself after 90 seconds.',
+    closeNow: 'Close it now',
   },
   upgradeCheck: {
     noCheck: 'the board returned no check',

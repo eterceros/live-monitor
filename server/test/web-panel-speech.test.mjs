@@ -63,7 +63,7 @@ test('one voice per page: a new owner silences the previous one, once', () => {
 
 test('useSpeech: claims the voice, and the callbacks of a cancelled sentence are disowned', () => {
   const s = src('useSpeech.js');
-  assert.match(s, /import \{ claimVoice, releaseVoice, voiceOwner \} from '\.\/speechOwner\.js';/);
+  assert.match(s, /import \{ claimVoice, releaseVoice, someoneSpeaking, voiceOwner \} from '\.\/speechOwner\.js';/);
   const speakBody = s.slice(s.indexOf('const speak = useCallback'), s.indexOf('}, [next]);'));
   assert.match(speakBody, /claimVoice\(me\.current\);/);
   assert.match(s, /utterance\.onend = \(\) => \{ if \(current\(\)\) next\(\); \};/);
@@ -138,7 +138,7 @@ test('each screenshot and video says when it was taken (takenAt), chat style; a 
 
 test('panel speech falls back to the board\'s language; the question dialogs keep the chat\'s rule', () => {
   const dv = src('components/DialogVoice.jsx');
-  assert.match(dv, /const say = \(blocks\) => speech\.speak\(blocks, boardLang \? \{ fallbackLang: locale\(\) \} : undefined\);/);
+  assert.match(dv, /const say = \(blocks, unasked = false\) => speech\.speak\(blocks, \{ fallbackLang: boardLang \? locale\(\) : null, unasked \}\);/);
   assert.match(src('components/BrowserQaPanel.jsx'), /<DialogVoice stopOnEscape boardLang>/);
   assert.match(src('components/DemoPanel.jsx'), /<DialogVoice stopOnEscape boardLang>/);
   assert.match(src('App.jsx'), /<DialogVoice>/, 'App\'s dialogs: no boardLang');
