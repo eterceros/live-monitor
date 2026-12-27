@@ -6,6 +6,7 @@ import SegmentedControl from '../ui/SegmentedControl.jsx';
 import SettingRow from '../ui/SettingRow.jsx';
 import StateButton from '../ui/StateButton.jsx';
 import RequiredPluginsDialog from '../RequiredPluginsDialog.jsx';
+import QaCaptureRow from './QaCaptureRow.jsx';
 import { usePlugins } from '../../usePlugins.js';
 import { DUO_OPTIONS, TRI_OPTIONS, projectTriState, triToProject } from '../../settingState.js';
 import { THEME_OPTIONS, onThemeChange, readTheme, writeTheme } from '../../theme.js';
@@ -35,6 +36,7 @@ const PROJECT_ROWS = [
   projectRow('autoStart', 'rocket'),
   projectRow('approvePlan', 'note'),
   projectRow('browserQa', 'compass', 'Browser QA'), // i18n-ok: a phase name, the same in every language
+  projectRow('qaCompare', 'copy'),
   projectRow('fixGaps', 'bandage'),
   projectRow('fullTests', 'flask'),
   projectRow('resolveConflicts', 'branch'),
@@ -216,6 +218,9 @@ export default function SettingsMenu({
                 </SettingRow>
               );
             })}
+
+            <QaCaptureRow eff={eff} note={sourceOf} reset={resetBtn}
+              save={(patch) => (hasProject ? saveProjectSetting(patch) : saveSettings(patch))} />
 
             <SettingRow layout="inline" icon="note"
               name={<Named name={t.topbar.settings.commentAuthorsName} sub={hasProject ? sourceOf('commentAuthors') : null} />}

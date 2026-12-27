@@ -294,3 +294,29 @@
   .demo-section { padding-right: 48px; }
   .demo-section > .demo-section-listen { margin: -6px 0 0; }
 }
+
+/* ---------- Browser QA on other devices, and before/after ---------- */
+
+.qa-devices { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.qa-devices h4, .qa-devices h5 { margin: 0 0 4px; font-size: var(--fs-base); }
+.qa-devices h5 { margin-top: 14px; font-size: var(--fs-sm); }
+.qa-devices > .muted { margin: 0 0 8px; font-size: var(--fs-sm); }
+.qa-devices-pick { flex-wrap: wrap; margin-bottom: 10px; }
+.qa-devices-steps { margin: 0; padding: 0; list-style: none; }
+.qa-devices-steps > li + li { margin-top: 16px; }
+.qa-pair { display: grid; gap: 10px; margin-top: 8px; }
+.qa-pair.is-two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.qa-pair-cell { display: flex; flex-direction: column; gap: 4px; margin: 0; min-width: 0; }
+.qa-pair-cell > figcaption { font-size: var(--fs-xs); font-weight: 600; }
+.qa-pair .qa-shot, .subpanel-qa.is-maximized .qa-pair .qa-shot { width: 100%; }
+/* Full width and from the top, so a pair reads at the same scale; the viewer has the rest of a long page. */
+.qa-pair .qa-shot img, .subpanel-qa.is-maximized .qa-pair .qa-shot img {
+  display: block; width: 100%; height: auto; max-height: 420px; object-fit: cover; object-position: top;
+}
+.subpanel-qa.is-maximized .qa-pair .qa-shot img { max-height: 72vh; }
+.qa-pair-none {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 94px; margin: 0; padding: 12px; box-sizing: border-box;
+  border: 1px dashed var(--line); border-radius: var(--r-sm);
+  color: var(--muted); font-size: var(--fs-sm); text-align: center;
+}

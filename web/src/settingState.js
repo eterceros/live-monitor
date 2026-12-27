@@ -139,7 +139,7 @@ export function taskTriState(task, key) {
 
 /**
  * Keys that are on unless the value is explicitly `false`; the rest (approvePlan,
- * fixGaps, fullTests, artifactConfirm, applyClearPoints) are on only when exactly `true`.
+ * fixGaps, fullTests, artifactConfirm, applyClearPoints, qaCompare) are on only when exactly `true`.
  */
 const DEFAULT_ON = new Set(['autoStart', 'browserQa', 'demo', 'resolveConflicts']);
 

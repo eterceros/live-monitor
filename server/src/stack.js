@@ -1,4 +1,4 @@
-import { store } from './store.js';
+import { store } from './stack-side.js';
 import { StoppedByUser, outsideRunControl } from './stop.js';
 import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';

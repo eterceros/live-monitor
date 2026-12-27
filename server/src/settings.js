@@ -84,6 +84,9 @@ const OVERRIDABLE = {
   artifactConfirm: (value) => Boolean(value),
   readComments: (value) => Boolean(value),
   commentAuthors: (value) => commentAuthorList(value),
+  qaDevices: (value) => choiceList('qaDevices', value, QA_DEVICES),
+  qaThemes: (value) => choiceList('qaThemes', value, QA_THEMES),
+  qaCompare: (value) => Boolean(value),
   applyClearPoints: (value) => Boolean(value),
 };
 
@@ -102,8 +105,18 @@ function commentAuthorList(value) {
   return [...new Set(list)];
 }
 
+/** Browser QA's extra captures: what `qareplay.js` knows how to open. */
+export const QA_DEVICES = Object.freeze(['phone', 'tablet', 'desktop']);
+export const QA_THEMES = Object.freeze(['light', 'dark']);
+
+/** A list of known names, each once and in the order of `known`; empty means «as always». */
+function choiceList(key, value, known) {
+  if (!Array.isArray(value) || value.some((v) => !known.includes(v))) throw new Error(`${key} must be a list of: ${known.join(', ')}`);
+  return known.filter((v) => value.includes(v));
+}
+
 /** A stable order to apply a project patch in, so a rejected patch fails the same way twice. */
-const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors', 'applyClearPoints'];
+const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors', 'applyClearPoints', 'qaDevices', 'qaThemes', 'qaCompare'];
 
 /** The session roles whose model and effort the board can override. */
 export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments', 'decide']);
@@ -426,6 +439,15 @@ class Settings extends EventEmitter {
   /** {@link Settings#browserQa} for one project. */
   browserQaFor(id) { return this.valueFor(id, 'browserQa') !== false; }
 
+  /** The devices Browser QA also captures, besides the session's own desktop: none unless it says otherwise. */
+  qaDevicesFor(id) { return this.valueFor(id, 'qaDevices') ?? []; }
+
+  /** The appearances (light, dark) of those captures. */
+  qaThemesFor(id) { return this.valueFor(id, 'qaThemes') ?? []; }
+
+  /** Whether Browser QA also captures the base, for before/after pairs: off unless it says otherwise. */
+  qaCompareFor(id) { return this.valueFor(id, 'qaCompare') === true; }
+
   /** {@link Settings#approvePlan} for one project. */
   approvePlanFor(id) { return this.valueFor(id, 'approvePlan') === true; }
 
@@ -557,6 +579,9 @@ class Settings extends EventEmitter {
     if (patch.demo !== undefined) this.values.demo = OVERRIDABLE.demo(patch.demo);
     if (patch.artifactConfirm !== undefined) this.values.artifactConfirm = OVERRIDABLE.artifactConfirm(patch.artifactConfirm);
     if (patch.applyClearPoints !== undefined) this.values.applyClearPoints = OVERRIDABLE.applyClearPoints(patch.applyClearPoints);
+    for (const key of ['qaDevices', 'qaThemes', 'qaCompare']) {
+      if (patch[key] !== undefined) this.values[key] = OVERRIDABLE[key](patch[key]);
+    }
     if (required) this.values.requiredPlugins = required;
     return this.#persist();
   }

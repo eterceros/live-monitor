@@ -12,6 +12,8 @@ import DialogVoice from './DialogVoice.jsx';
 import ListenButton from './ListenButton.jsx';
 import MaximizeButton from './MaximizeButton.jsx';
 import QaProgress from './QaProgress.jsx';
+import QaDevices, { placeLabel } from './QaDevices.jsx';
+import { ownEvidence, variantIdOf } from './qaReplay.js';
 import SegmentedBar from './SegmentedBar.jsx';
 import { qaStepStates } from './qaProgress.js';
 import { useDialog } from '../useDialog.jsx';
@@ -170,7 +172,9 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   const plan = qa?.plan ?? qa?.initial ?? null;
   const results = qa?.results ?? null;
   const byStep = new Map((results?.steps ?? []).map((s) => [s.id, s]));
-  const evidence = qa?.evidence ?? [];
+  // The steps show what the session recorded; its replays have a section of their own.
+  const everything = qa?.evidence ?? [];
+  const evidence = ownEvidence(everything);
   // A scenario video names several steps, so it is listed under each of them.
   // Tolerates the old stored shape (`step`, no `steps`) still in tasks.json.
   const idsOf = (e) => e.steps ?? (e.step ? [e.step] : []);
@@ -199,8 +203,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   // A new pass empties the evidence under the viewer: it must not stay «open»
   // and come back by itself when a file of the same name arrives.
   useEffect(() => {
-    if (viewing && !evidence.length) { setViewing(null); popViewerEntry(); }
-  }, [viewing, evidence.length]);
+    if (viewing && !everything.length) { setViewing(null); popViewerEntry(); }
+  }, [viewing, everything.length]);
   const openViewer = (path) => { pushViewerEntry(); setViewing(path); };
   const closeViewer = useCallback((path) => { seen.current = path; setViewing(null); }, []);
   useEffect(() => {
@@ -458,6 +462,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
           </details>
         )}
 
+        <QaDevices evidence={everything} replay={qa?.replay} steps={plan?.steps ?? []} url={url} onOpen={openViewer} player={player} />
+
         {live && (
           <p className="sp-hint">
             {t.card.qa.servers}{' '}
@@ -470,8 +476,13 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         <RunHistory project={task.project} issue={task.issue} kind="qa" onViewLog={onViewLog} />
       </div>
 
-      {viewing && evidence.length > 0 && (() => {
-        const items = orderEvidence(evidence, plan?.steps, results?.steps);
+      {viewing && everything.length > 0 && (() => {
+        // A replay is looked at with its own device's; the verdict is not about it.
+        const from = everything.find((e) => e.path === viewing);
+        const items = from?.device
+          ? orderEvidence(everything.filter((e) => e.device && variantIdOf(e) === variantIdOf(from)), plan?.steps)
+            .map((e) => ({ ...e, scenario: placeLabel(t, e) }))
+          : orderEvidence(evidence, plan?.steps, results?.steps);
         return (
           <EvidenceCarousel items={items} start={Math.max(0, items.findIndex((e) => e.path === viewing))} url={url}
             rate={rate} onRate={setRate} onClose={closeViewer} handover={handover} />

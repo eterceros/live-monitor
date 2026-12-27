@@ -458,7 +458,10 @@ export default defineConfig({
  * returned to the caller stays the short relative one: that is what
  * `QA_RESULTS`'s `evidence` and `listEvidence`'s tagging already expect.
  */
-export function qaHelpers({ maxWaitMinutes = 45, resultsDir }) {
+export function qaHelpers({ maxWaitMinutes = 45, resultsDir, paceMs = 0 }) {
+  // A replay runs at full speed and a full-page capture shrinks the recorded
+  // page for a moment: without a pause around it, that is all its video shows.
+  const pause = paceMs ? `  await page.waitForTimeout(${paceMs});\n` : '';
   return `// Written by hfs-monitor. Helpers for waits that would otherwise fill a video with nothing.
 import { expect, type Page, type BrowserContext } from '@playwright/test';
 import { createHash } from 'node:crypto';
@@ -520,8 +523,8 @@ export async function waitWithoutBrowser(
 /** A screenshot named after the step, for the evidence list. */
 export async function evidence(page: Page, name: string): Promise<string> {
   const file = \`results/\${name}.png\`;
-  await page.screenshot({ path: \`\${RESULTS_DIR}/\${name}.png\`, fullPage: true });
-  return file;
+${pause}  await page.screenshot({ path: \`\${RESULTS_DIR}/\${name}.png\`, fullPage: true });
+${pause}  return file;
 }
 
 export { expect };
@@ -609,9 +612,21 @@ export function listEvidence(files, { steps = [] } = {}) {
       // The id must be delimited on both sides, so `q1` never claims `q10`.
       // `+` and whitespace delimit ids inside a scenario title.
       const named = ids.filter((id) => new RegExp(`(^|[-_/+\\s])${escape(id)}([-_./+\\s]|$)`).test(f));
-      return { path: f, name: base, kind, steps: named };
+      return { path: f, name: base, kind, steps: named, ...replayPlace(f) };
     })
     .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Which device, appearance and side a replayed file shows (`qareplay.js`), read off its path; `{}` for the session's own. */
+export function replayPlace(file) {
+  const m = /^replays\/[^/]+\/(before|after)\/(phone|tablet|desktop)-(light|dark)\//.exec(file);
+  return m ? { side: m[1], device: m[2], theme: m[3] } : {};
+}
+
+/** The replayed files of steps an earlier attempt proved: they are kept with the evidence those steps cite. */
+export function carriedReplays(evidence, carried) {
+  const ids = new Set(carried.map((c) => c.step.id));
+  return (evidence ?? []).filter((e) => e.device && e.steps?.length && e.steps.every((id) => ids.has(id))).map((e) => e.path);
 }
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
