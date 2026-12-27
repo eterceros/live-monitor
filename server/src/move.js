@@ -1220,6 +1220,10 @@ async function removePlaceNow(task, machineName) {
     // The carry cites files under `dir`, which just got deleted.
     task.qa = { ...task.qa, dir: null, evidence: [], videos: {}, carry: null };
   }
+  if (task.a11y?.dir && task.a11y.machine === machineName) {
+    await machine.fs.rm(task.a11y.dir, { retries: 3 }).catch((e) => store.addLog(task, 'a11y', `⚠️ could not delete the accessibility reports: ${e.message}`));
+    delete task.a11y;
+  }
   task.places[machineName].worktreePath = null;
   if (active) task.worktreePath = null;
   store.addLog(task, 'worktree', `worktree on ${machineName} deleted; the branch and the sessions are kept`);

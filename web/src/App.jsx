@@ -8,6 +8,7 @@ import InstallDepsDialog from './components/InstallDepsDialog.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import DemoPanel from './components/DemoPanel.jsx';
 import BrowserQaPanel from './components/BrowserQaPanel.jsx';
+import A11yDialog from './components/A11yDialog.jsx';
 import LogPanel from './components/LogPanel.jsx';
 import TimelinePanel from './components/TimelinePanel.jsx';
 import MetricsDialog from './components/MetricsDialog.jsx';
@@ -149,6 +150,7 @@ export default function App() {
   const [chatView, setChatView] = useState(null);
   const [demoIssue, setDemoIssue] = useState(null);
   const [qaIssue, setQaIssue] = useState(null);
+  const [a11yIssue, setA11yIssue] = useState(null);
   const [logIssue, setLogIssue] = useState(null);
   // The one run the log shows (from a run history's «view log»), or null for all of it.
   const [logRunId, setLogRunId] = useState(null);
@@ -1073,6 +1075,7 @@ export default function App() {
       : visible.find((t) => t.issue === chatView.issue && t.project === chatView.project) ?? null;
   const demoTask = visible.find((t) => t.issue === demoIssue) ?? null;
   const qaTask = visible.find((t) => t.issue === qaIssue) ?? null;
+  const a11yTask = visible.find((t) => t.issue === a11yIssue) ?? null;
   const logTask = visible.find((t) => t.issue === logIssue) ?? null;
   const timelineTask = visible.find((t) => t.issue === timelineIssue) ?? null;
   const crTask = crView ? visible.find((t) => t.issue === crView.issue && (!crView.project || t.project === crView.project)) ?? null : null;
@@ -1373,6 +1376,7 @@ export default function App() {
           // Like a chat: a panel opened while the side is a rail must be seen.
           onDemo={(issue) => { setDemoIssue(issue); side.expand(); }}
           onQa={(issue) => { setQaIssue(issue); side.expand(); }}
+          onA11y={setA11yIssue}
           onSetBrowserQa={(issue, mode) => api.setBrowserQa(activeProject, issue, mode).catch(say)}
           onSetDemo={(issue, mode) => api.setDemo(activeProject, issue, mode).catch(say)}
           onLog={(issue) => { setLogIssue(issue); setLogRunId(null); side.expand(); }}
@@ -1535,6 +1539,14 @@ export default function App() {
           project={installFor.project} name={projectName(installFor.project)} focusMachine={installFor.focusMachine}
           onApplied={installFor.then ? machinesApplied(installFor) : undefined}
           onClose={() => setInstallFor(null)}
+        />
+      )}
+      {a11yTask && (
+        <A11yDialog
+          key={taskKey(a11yTask)}
+          task={a11yTask}
+          onStartStack={(issue) => api.startStack(a11yTask.project, issue).catch(say)}
+          onClose={() => setA11yIssue(null)}
         />
       )}
       {metricsOpen && <MetricsDialog project={activeProject} onClose={() => setMetricsOpen(false)} />}

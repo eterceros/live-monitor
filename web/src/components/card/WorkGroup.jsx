@@ -49,7 +49,7 @@ const QA_VERDICT_ICON = { pass: 'check-circle', fail: 'x-circle', unverified: 'a
 export default function WorkGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
   const { qaChecked, qaTotal } = m;
-  const { onDemo, onLog, onTimeline, onQa } = h;
+  const { onDemo, onLog, onTimeline, onQa, onA11y } = h;
   const verdictIcon = QA_VERDICT_ICON[task.qaVerdict];
   return (
     <CardSection title={t.card.work.title} aside={(
@@ -74,6 +74,13 @@ export default function WorkGroup({ task, m, h, compact = false, variant = 'expa
           {task.qaBusy && <LiveDot />}
         </button>
       </div>
+      {onA11y && (
+        <div className="tcw-row">
+          <button type="button" className="btn btn-sm tcw-btn" onClick={() => onA11y(task.issue)} title={t.a11y.buttonTitle}>
+            <Icon name="accessibility" /> <span>{t.a11y.button}</span>
+          </button>
+        </div>
+      )}
       {task.qaVerdict === 'unverified' && (
         <p className="tcw-qa-note"
           title={t.card.work.qaNote}>

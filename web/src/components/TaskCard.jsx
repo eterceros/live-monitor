@@ -162,7 +162,7 @@ export default function TaskCard({
   task, compact, parsed, inflightKeys, onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onBootstrapRepo, onChangeBase, onDeleteWorktree,
   onCreateWorktree, onStartStack, onStopStack, onStart, onToggleManual,
   onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp,
-  machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
+  machines = [], onSetMachine, onQa, onA11y, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
   onSetPlanChangeApproval = null, onStopTask = null,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
@@ -422,7 +422,7 @@ export default function TaskCard({
   const h = {
     onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onDeleteWorktree, onCreateWorktree,
     onStartStack, onStopStack, onStart, onToggleManual, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onSetMode,
-    onMergeMain, onPush, onMergeHelp, machines, onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr,
+    onMergeMain, onPush, onMergeHelp, machines, onSetMachine, onQa, onA11y, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr,
     onCloseIssue, onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onMove, onRetryMove,
     onDiscardMove, onDeletePlace, onRenewLogin, onOpenSettings, onSetPlanChangeApproval, onStopTask,
   };
