@@ -70,6 +70,9 @@ const load = () => mergeInto(JSON.parse(readFileSync(CONFIG_FILE, 'utf8')), read
  */
 export const config = load();
 
+/** Where task apps and phone shares get their ports when nobody chose a range. */
+export const DEFAULT_PORT_RANGE = { from: 18080, to: 18200 };
+
 export const configEvents = new EventEmitter();
 
 /** Values baked in before any reload can reach them. */

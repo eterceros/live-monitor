@@ -6,13 +6,12 @@ import { serviceEnv } from './stack-env.js';
 import { taskEnv, isTaskWorktree } from './taskenv.js';
 import { recordComposeProjects } from './taskdocker.js';
 import { configSectionFor, projectOf } from './projects.js';
-import { config } from './config.js';
+import { config, DEFAULT_PORT_RANGE } from './config.js';
 import { repoStackText, repoStackKnown, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
-const DEFAULT_PORT_RANGE = { from: 18080, to: 18200 };
 /** Lockfiles whose content decides whether `installCommand` must run again. */
 const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'requirements.txt'];
 /** The install marker: a name inside the worktree's git dir (never in the tree). */

@@ -56,7 +56,7 @@ import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from '.
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
 import { startStackFresh, stopStack, publicStack, stackConfig } from './stack.js';
 import { repoStackEvents } from './repo-stack.js';
-import { phoneState, publicPhoneShare, openPhoneShare, closePhoneShare } from './phoneshare.js';
+import { phoneState, checkNetworks, publicPhoneShare, openPhoneShare, closePhoneShare } from './phoneshare.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
 import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
@@ -1900,7 +1900,9 @@ app.post('/api/projects/:project/tasks/:issue/places/:machine/delete', withTask(
 app.post('/api/projects/:project/tasks/:issue/stack/start', action((issue) => startStackFresh(issue)));
 app.post('/api/projects/:project/tasks/:issue/stack/stop', action((issue) => stopStack(issue)));
 // The task's app on a phone of the same network: off until a person opens it (`phoneshare.js`).
-app.get('/api/projects/:project/tasks/:issue/phone', withTask((task, _req, res) => {
+app.get('/api/projects/:project/tasks/:issue/phone', withTask(async (task, req, res) => {
+  // Asking Windows takes seconds: the dialog draws first and asks again with `?wait=1`.
+  if (req.query.wait) await checkNetworks();
   res.set('Cache-Control', 'no-store').json(phoneState(task));
 }));
 app.post('/api/projects/:project/tasks/:issue/phone', withTask(async (task, req, res) => {

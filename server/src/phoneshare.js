@@ -1,6 +1,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import { execFile } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { store } from './store.js';
 import { config } from './config.js';
@@ -32,6 +33,10 @@ export const DEFAULT_MINUTES = 60;
 export const KEY_PATH = '/__phone/';
 const COOKIE_PREFIX = 'lm_phone_';
 const MAX_CONNECTIONS = 200;
+/** Connections one device may hold open before showing the key. */
+export const MAX_KEYLESS = 20;
+/** How long the class of the networks is believed; a public one shortly, for who has just marked it as private. */
+const NETWORKS_MS = { private: 60_000, public: 5_000 };
 const PROBE_MS = 1500;
 const SWEEP_MS = 30_000;
 
@@ -63,8 +68,51 @@ export function phoneAddresses(interfaces = os.networkInterfaces()) {
   return out.sort((a, b) => rank[a.kind] - rank[b.kind]);
 }
 
-/** Test seam: which addresses there are, and the clock. */
-export const phoneHooks = { addresses: () => phoneAddresses(), now: () => Date.now() };
+/** `category|interface` lines -> interface name -> 'public' | 'private'. */
+export function parseNetworks(stdout) {
+  const out = new Map();
+  for (const [, category, name] of String(stdout).matchAll(/^(\d)\|(.+?)\r?$/gm)) {
+    if (out.get(name) !== 'public') out.set(name, category === '0' ? 'public' : 'private');
+  }
+  return out;
+}
+
+/** How Windows classes each connected network; empty where it cannot be known. */
+const readNetworks = () => new Promise((resolve) => {
+  if (process.platform !== 'win32') return resolve(new Map());
+  const script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; '
+    + 'Get-NetConnectionProfile | ForEach-Object { "$([int]$_.NetworkCategory)|$($_.InterfaceAlias)" }';
+  return execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 60_000 },
+    (error, stdout) => resolve(error ? new Map() : parseNetworks(stdout)));
+});
+
+/** Test seam: this machine's addresses and networks, the clock, and how long a connection may go without the key. */
+export const phoneHooks = {
+  addresses: () => phoneAddresses(), networks: readNetworks, now: () => Date.now(), keylessMs: 10_000,
+};
+
+let networks = null;          // { at, byName }
+let readingNetworks = null;
+const networksFresh = () => networks !== null
+  && phoneHooks.now() - networks.at < NETWORKS_MS[[...networks.byName.values()].includes('public') ? 'public' : 'private'];
+
+/** Learns the class of the networks, unless it was read a moment ago. */
+export async function checkNetworks() {
+  if (networksFresh()) return;
+  readingNetworks ??= phoneHooks.networks()
+    .then((byName) => { networks = { at: phoneHooks.now(), byName }; })
+    .finally(() => { readingNetworks = null; });
+  await readingNetworks;
+}
+
+/** Test hook: forget what was read. */
+export const forgetNetworks = () => { networks = null; };
+
+/** 'public', 'private', 'unknown', 'checking', or null for Tailscale, which encrypts the way. */
+function networkOf({ name, kind }) {
+  if (kind === 'tailnet') return null;
+  return networksFresh() ? networks.byName.get(name) ?? 'unknown' : 'checking';
+}
 
 // --- the shares --------------------------------------------------------------
 
@@ -89,7 +137,6 @@ function close(share, why) {
   if (shares.get(share.taskKey) !== share) return;
   shares.delete(share.taskKey);
   clearTimeout(share.timer);
-  relayedPorts.delete(share.port);
   // Open sockets too (a page's WebSocket would outlive the end by hours).
   for (const s of share.sockets) s.destroy();
   share.server.close(() => releasePorts(machines().local, [share.port]));
@@ -135,12 +182,12 @@ export function phoneState(task) {
       port: s.port,
       forward: isLoopback(s.host) ? `localhost:${s.port}` : `${s.host}:${s.port}`,
     })),
-    addresses: phoneHooks.addresses(),
+    addresses: phoneHooks.addresses().map((a) => ({ ...a, network: networkOf(a) })),
     minutes: PHONE_MINUTES,
     defaultMinutes: DEFAULT_MINUTES,
     platform: process.platform,
     share: share ? {
-      service: share.service, label: share.label, address: share.address, kind: share.kind,
+      service: share.service, label: share.label, address: share.address, kind: share.kind, network: share.network,
       port: share.port, url: urlOf(share), until: share.until, openPort: share.openPort,
     } : null,
   };
@@ -156,7 +203,7 @@ const accepts = (port, host) => new Promise((resolve) => {
 });
 
 /** Opens the share of a task, replacing the one it had. */
-export async function openPhoneShare(task, { service, address, minutes = DEFAULT_MINUTES } = {}) {
+export async function openPhoneShare(task, { service, address, minutes = DEFAULT_MINUTES, confirmPublic = false } = {}) {
   const taskKey = keyOf(task);
   if (!PHONE_MINUTES.includes(minutes)) throw refuse('bad_minutes', `minutes must be one of ${PHONE_MINUTES.join(', ')}`, 400);
   const from = phoneHooks.addresses().find((a) => a.address === address);
@@ -174,12 +221,16 @@ export async function openPhoneShare(task, { service, address, minutes = DEFAULT
   const local = machines().local;
   let port = null;
   try {
+    // Who accepted a public network has nothing left to be asked.
+    if (confirmPublic !== true) await checkNetworks();
+    const network = confirmPublic === true ? 'public' : networkOf(from);
+    if (network === 'public' && confirmPublic !== true) throw refuse('public_network', 'That network is public: confirm it first');
     if (!(await accepts(Number(target.port), target.hostname))) throw refuse('not_answering', 'The app does not answer on its port');
     // An app that listens on every interface was reachable without this, and stays so.
     const openPort = isLoopback(target.hostname) && await accepts(Number(target.port), address);
     port = await findFreePort(local, { portRange: config.stack?.portRange });
     const share = {
-      taskKey, service, label: svc.label ?? service, address, kind: from.kind, port, openPort,
+      taskKey, service, label: svc.label ?? service, address, kind: from.kind, network, port, openPort,
       // `href` is compared with the service's own `url`, so it keeps its spelling.
       target: { href: svc.url, origin: target.origin, host: target.host, hostname: target.hostname, port: Number(target.port) },
       key: randomBytes(16).toString('base64url'),
@@ -258,6 +309,9 @@ function relay(share) {
     return Boolean(why);
   };
   const known = (req) => cookiesOf(req).some((c) => cookieName(c) === cookie && same(c.slice(c.indexOf('=') + 1), share.key));
+  // Connections that have not shown the key yet -> the timer that ends each.
+  const keyless = new Map();
+  const admit = (s) => { clearTimeout(keyless.get(s)); keyless.delete(s); };
   const say = (res, status, text) => {
     res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', connection: 'close' });
     res.end(`${text}\n`);
@@ -269,6 +323,7 @@ function relay(share) {
     if (req.headers.host !== own || !req.url.startsWith('/')) return say(res, 403, 'Unknown host.');
     if (req.url.startsWith(KEY_PATH)) {
       if (!same(req.url.slice(KEY_PATH.length), share.key)) return say(res, 403, 'This code is no longer valid. Scan the current one.');
+      admit(req.socket);
       const left = Math.max(1, Math.floor((share.until - phoneHooks.now()) / 1000));
       res.writeHead(303, {
         location: '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
@@ -277,6 +332,7 @@ function relay(share) {
       return res.end();
     }
     if (!known(req)) return say(res, 403, 'Scan the QR code of the board to open this app.');
+    admit(req.socket);
 
     const up = http.request({
       host: share.target.hostname, port: share.target.port, method: req.method, path: req.url,
@@ -302,9 +358,11 @@ function relay(share) {
     const origin = req.headers.origin;
     if (String(req.headers.upgrade).toLowerCase() !== 'websocket' || req.headers.host !== own || !req.url.startsWith('/')
       || !known(req) || (origin !== undefined && origin !== `http://${own}`)) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      // Closed whole: after `end` alone the other side could keep its half open.
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n', () => socket.destroy());
       return;
     }
+    admit(socket);
     const up = net.connect({ host: share.target.hostname, port: share.target.port }, () => {
       const headers = { ...appHeaders(share, req), connection: 'Upgrade', upgrade: 'websocket' };
       const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('');
@@ -318,7 +376,15 @@ function relay(share) {
   });
 
   server.maxConnections = MAX_CONNECTIONS;
-  server.on('connection', (s) => { share.sockets.add(s); s.on('close', () => share.sockets.delete(s)); });
+  server.on('connection', (s) => {
+    share.sockets.add(s);
+    s.on('close', () => { share.sockets.delete(s); admit(s); });
+    // Node takes its own handler off a socket it upgrades: a reset would end the board.
+    s.on('error', () => s.destroy());
+    // Per device, so that one of them cannot keep the phone out.
+    if ([...keyless.keys()].filter((o) => o.remoteAddress === s.remoteAddress).length >= MAX_KEYLESS) { s.destroy(); return; }
+    keyless.set(s, setTimeout(() => s.destroy(), phoneHooks.keylessMs));
+  });
   return server;
 }
 

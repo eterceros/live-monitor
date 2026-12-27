@@ -21,6 +21,9 @@ export function firewallCommands({ port, kind }) {
   ];
 }
 
+/** Removes the rule of every share there was: by then nobody knows which ports had one. */
+export const FIREWALL_CLEANUP = "Remove-NetFirewallRule -DisplayName 'live-monitor phone *'"; // i18n-ok: a command
+
 const withCode = (text, holes) => splitAround(text, holes)
   .map((p) => (p.hole ? <code key={p.key}>{p.text}</code> : <React.Fragment key={p.key}>{p.text}</React.Fragment>));
 
@@ -46,6 +49,7 @@ export default function PhoneDialog({ task, onClose }) {
   const [service, setService] = useState(null);
   const [address, setAddress] = useState(null);
   const [minutes, setMinutes] = useState(null);
+  const [confirmed, setConfirmed] = useState(null);   // the public address the person accepted
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [note, setNote] = useState('');
@@ -66,11 +70,24 @@ export default function PhoneDialog({ task, onClose }) {
     return () => { gone = true; };
   }, [task.project, task.issue, mark]);
 
+  // The class of the networks comes late (Windows takes seconds to say it).
+  const checking = Boolean(state && !state.share && state.addresses.some((a) => a.network === 'checking'));
+  useEffect(() => {
+    if (!checking) return undefined;
+    let gone = false;
+    api.phone(task.project, task.issue, { wait: true }).then((s) => { if (!gone) take(s); }, (e) => { if (!gone) failed(e); });
+    return () => { gone = true; };
+  }, [task.project, task.issue, checking]);
+
   const run = async (call) => {
     setBusy(true);
     setError(null);
     setNote('');
-    try { take(await call()); } catch (e) { failed(e); } finally { setBusy(false); }
+    try { take(await call()); } catch (e) {
+      failed(e);
+      // It became public after this window read it: show the warning to accept.
+      if (e.data?.code === 'public_network') await api.phone(task.project, task.issue).then(take, () => null);
+    } finally { setBusy(false); }
   };
   const share = state?.share ?? null;
   const services = state?.services ?? [];
@@ -78,9 +95,11 @@ export default function PhoneDialog({ task, onClose }) {
   // What was picked may be gone since (another network, another start).
   const pickedService = services.find((s) => s.name === service) ?? services.find((s) => s.healthy) ?? services[0];
   const pickedAddress = addresses.find((a) => a.address === address) ?? addresses[0];
-  const can = state?.running && pickedService && pickedAddress;
+  const network = pickedAddress?.network;
+  const accepted = network === 'public' && confirmed === pickedAddress.address;
+  const can = state?.running && pickedService && pickedAddress && network !== 'checking' && (network !== 'public' || accepted);
   const enable = () => run(() => api.phoneOpen(task.project, task.issue, {
-    service: pickedService.name, address: pickedAddress.address, minutes: minutes ?? state.defaultMinutes,
+    service: pickedService.name, address: pickedAddress.address, minutes: minutes ?? state.defaultMinutes, confirmPublic: accepted,
   }));
   const copy = async () => setNote((await copyText(share.url)) ? t.copied : t.copyFailed);
   const usb = services.find((s) => s.name === (share?.service ?? pickedService?.name));
@@ -121,6 +140,17 @@ export default function PhoneDialog({ task, onClose }) {
                 </label>
               ))}
             </fieldset>
+            {network === 'checking' && <p className="phone-note" role="status">{t.network.checking}</p>}
+            {network === 'unknown' && <p className="phone-note" role="status">{t.network.unknown}</p>}
+            {network === 'public' && (
+              <div className="phone-note phone-public" role="alert">
+                <p><Icon name="alert-triangle" /> {t.network.public}</p>
+                <label>
+                  <input type="checkbox" checked={accepted} onChange={(e) => setConfirmed(e.target.checked ? pickedAddress.address : null)} />
+                  <span>{t.network.confirm}</span>
+                </label>
+              </div>
+            )}
             <label>{t.duration}
               <select value={minutes ?? state.defaultMinutes} onChange={(e) => setMinutes(Number(e.target.value))}>
                 {state.minutes.map((n) => <option key={n} value={n}>{fill(t.minutes, { n })}</option>)}
@@ -140,6 +170,7 @@ export default function PhoneDialog({ task, onClose }) {
           </div>
         </div>
       )}
+      {(share?.network === 'public' || share?.network === 'unknown') && <p className="phone-note">{t.network[share.network]}</p>}
       <p className="phone-status" role="status">{note}</p>
       {error && <p className="dlg-c-error" role="alert"><Icon name="alert-triangle" /> {error}</p>}
       {share?.openPort && <p className="phone-note">{fill(t.openPort, { label: share.label, port: usb?.port ?? '' })}</p>}
@@ -170,6 +201,13 @@ export default function PhoneDialog({ task, onClose }) {
           <p>{fill(t.troubleOther, { label: share.label })}</p>
           <p>{fill(state.platform === 'win32' ? t.firewallWindows : t.firewallOther, { port: share.port })}</p>
           {state.platform === 'win32' && firewallCommands(share).map((c) => <pre key={c} tabIndex={0}><code>{c}</code></pre>)}
+        </details>
+      )}
+      {state?.platform === 'win32' && !share && (
+        <details className="phone-note">
+          <summary>{t.cleanupTitle}</summary>
+          <p>{t.cleanup}</p>
+          <pre tabIndex={0}><code>{FIREWALL_CLEANUP}</code></pre>
         </details>
       )}
     </Dialog>

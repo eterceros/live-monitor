@@ -140,4 +140,6 @@
 .phone-note summary { cursor: pointer; font-weight: 600; }
 .phone-note code { font-family: var(--font-mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .phone-note pre { margin: 6px 0; padding: 8px; white-space: pre-wrap; background: var(--surface-3); border-radius: var(--r-sm); user-select: all; }
+.phone-public { margin: 0; background: var(--tint-danger); }
+.phone-public label { display: flex; align-items: flex-start; gap: 8px; min-height: 40px; font-weight: 600; cursor: pointer; }
 @media (pointer: coarse) { .phone-form select { height: 44px; } }

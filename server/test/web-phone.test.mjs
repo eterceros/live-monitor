@@ -55,3 +55,20 @@ test('every refusal of the server has its words, in every language', () => {
     assert.match(cat.card.phone.insecureTitle, /\(http\)/);
   }
 });
+
+test('a public network is warned about and must be accepted, in every language', () => {
+  assert.match(dialog, /network !== 'checking' && \(network !== 'public' \|\| accepted\)/);
+  assert.match(dialog, /confirmPublic: accepted/);
+  assert.match(dialog, /type="checkbox" checked=\{accepted\}/);
+  for (const [lang, cat] of Object.entries({ es, en, fr, de })) {
+    for (const key of ['checking', 'public', 'unknown', 'confirm']) assert.ok(cat.card.phone.network[key], `${lang}: ${key}`);
+    assert.match(cat.card.phone.network.public, /http/);
+  }
+});
+
+test('the firewall rule can be removed after the share ended, whatever its port', () => {
+  const created = dialog.match(/`(live-monitor phone )\$\{port\}`/)[1];
+  assert.match(dialog, new RegExp(`Remove-NetFirewallRule -DisplayName '${created}\\*'`));
+  assert.match(dialog, /platform === 'win32' && !share && \(/);
+  for (const cat of [es, en, fr, de]) assert.ok(cat.card.phone.cleanup && cat.card.phone.cleanupTitle);
+});

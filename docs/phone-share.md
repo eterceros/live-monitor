@@ -24,12 +24,16 @@ The app sees `Host` and `Origin` as if it had been opened on its own machine
 | It is offered to the Internet | Only private IPv4 ranges and Tailscale's are offered, never `0.0.0.0`. |
 | The relay is used to reach the board | The target is fixed when it opens; the board's own port is refused, and so are absolute URLs, `CONNECT` and unknown `Host` names. |
 | The app receives the board's access cookie | Browsers share cookies between ports of one address. The relay removes the board's cookie and its own before the app sees the request. |
-| The app's page writes to the board with that cookie | While a share is open the board refuses writes and WebSockets whose `Origin` has the share's port. |
+| The app's page writes to the board with that cookie | The board refuses writes and WebSockets whose `Origin` has a port of `config.stack.portRange`, shared or not: the page stays loaded on the phone after its share ends or the board restarts. The only exception is an `Origin` equal to the request's `Host`, which is a board running as a task's app. |
+| Someone holds connections open without the key | 20 per device and 10 seconds each; a refused WebSocket is closed whole. |
+| The key is captured on a public network | The board asks Windows how it classes the network. On a public one it opens only after the person confirms; when the class cannot be known, the dialog says so. |
 
 ## What remains
 
 - It is plain http. Someone who can read the network's traffic sees the pages
   and the key. Do not use real passwords.
+- The firewall rule the dialog suggests stays until the person removes it; the
+  dialog gives the command, also after the share ends.
 - Whoever has the code or the link can use the app until it closes.
 - An app that trusts requests from its own machine will trust the phone.
 - An app that already listens on every interface was reachable before and still

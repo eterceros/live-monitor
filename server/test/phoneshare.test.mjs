@@ -10,14 +10,19 @@ import { once } from 'node:events';
 import { WebSocketServer, WebSocket } from 'ws';
 import { store } from '../src/store.js';
 import { config } from '../src/config.js';
-import { relayedPorts, socketRefusal, accessGuard } from '../src/access.js';
+import { socketRefusal, accessGuard } from '../src/access.js';
 import {
   phoneAddresses, phoneHooks, phoneState, publicPhoneShare, openPhoneShare, closePhoneShare, sweepPhoneShares, KEY_PATH,
+  parseNetworks, checkNetworks, forgetNetworks, MAX_KEYLESS,
 } from '../src/phoneshare.js';
 
 const HERE = { address: '127.0.0.1', name: 'test', kind: 'lan' };
-const realNow = phoneHooks.now;
-beforeEach(() => { phoneHooks.addresses = () => [HERE]; phoneHooks.now = realNow; });
+const { now: realNow, keylessMs } = phoneHooks;
+beforeEach(() => {
+  for (const t of tasks) closePhoneShare(t);
+  Object.assign(phoneHooks, { addresses: () => [HERE], networks: async () => new Map([['test', 'private']]), now: realNow, keylessMs });
+  forgetNetworks();
+});
 
 const seen = [];
 const app = http.createServer((req, res) => {
@@ -244,24 +249,128 @@ test('what is refused, each with its code and nothing left open', async () => {
   assert.equal(publicPhoneShare(task), null);
 });
 
-test('a page of the relay cannot write to the board, though it shares its address', async () => {
+/** What the board answers to a write and to a WebSocket of a page of `origin`: null is served. */
+function boardSays(origin, host = `127.0.0.1:${config.port}`) {
+  const socket = { remoteAddress: '127.0.0.1' };
+  const headers = { host, origin };
+  let write = null;
+  const req = { method: 'POST', path: '/api/x', query: {}, socket, headers, get: (h) => headers[h] };
+  const res = { status: (s) => { write = s; return res; }, json: () => res };
+  accessGuard(req, res, () => {});
+  return [write, socketRefusal({ url: '/ws', socket, headers })];
+}
+const REFUSED = [403, 'origin'];
+const SERVED = [null, null];
+
+test('a page of the relay cannot write to the board, also once its share is closed', async () => {
   const task = running();
   const share = await open(task);
   const origin = `http://127.0.0.1:${share.port}`;
-  const socket = { remoteAddress: '127.0.0.1' };
-  const upgrade = { url: '/ws', socket, headers: { host: `127.0.0.1:${config.port}`, origin } };
-  const guard = () => {
-    let status = null;
-    const headers = { ...upgrade.headers };
-    const req = { method: 'POST', path: '/api/x', query: {}, socket, headers, get: (h) => headers[h] };
-    const res = { status: (s) => { status = s; return res; }, json: () => res };
-    accessGuard(req, res, () => { status = 'next'; });
-    return status;
-  };
-  assert.equal(socketRefusal(upgrade), 'origin');
-  assert.equal(guard(), 403);
+  assert.deepEqual(boardSays(origin), REFUSED);
   closePhoneShare(task);
-  assert.equal(relayedPorts.has(share.port), false);
-  assert.equal(socketRefusal(upgrade), null, 'as before once it is closed');
-  assert.equal(guard(), 'next');
+  assert.deepEqual(boardSays(origin), REFUSED, 'the page is still loaded on the phone');
+});
+
+test('the whole range of app ports is refused, as after a restart; the board’s own page is not', (t) => {
+  const before = config.stack;
+  t.after(() => { config.stack = before; });
+  config.stack = undefined;
+  for (const port of [18080, 18200]) assert.deepEqual(boardSays(`http://127.0.0.1:${port}`), REFUSED, `default range, ${port}`);
+  for (const port of [18079, 18201]) assert.deepEqual(boardSays(`http://127.0.0.1:${port}`), SERVED, `outside it, ${port}`);
+  config.stack = { portRange: { from: 20000, to: 20001 } };
+  assert.deepEqual(boardSays('http://127.0.0.1:20001'), REFUSED);
+  assert.deepEqual(boardSays('http://127.0.0.1:18080'), SERVED);
+  // A board that runs as a task's app, seen from its own page and from another app.
+  assert.deepEqual(boardSays('http://localhost:20000', 'localhost:20000'), SERVED);
+  assert.deepEqual(boardSays('http://localhost:20001', 'localhost:20000'), REFUSED);
+  assert.deepEqual(boardSays('http://127.0.0.1:20000', 'localhost:20000'), REFUSED);
+});
+
+const UPGRADE = (share) => `GET /hmr HTTP/1.1\r\nHost: 127.0.0.1:${share.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`;
+/** A client that never closes its own half. */
+const stubborn = async (share) => {
+  const s = net.connect({ port: share.port, host: '127.0.0.1', allowHalfOpen: true });
+  s.on('error', () => {});
+  await once(s, 'connect');
+  return s;
+};
+/** Whether the other side is gone for good: writing to a half-open one goes on working. */
+async function cut(s) {
+  for (let i = 0; i < 40 && !s.destroyed; i += 1) {
+    s.write('x');
+    await new Promise((r) => { setTimeout(r, 25); });
+  }
+  return s.destroyed;
+}
+
+test('a refused WebSocket is closed whole, and a reset does not end the board', async () => {
+  const share = await open(running());
+  const s = await stubborn(share);
+  let answer = '';
+  s.on('data', (d) => { answer += d; });
+  s.write(UPGRADE(share));
+  await once(s, 'end');
+  assert.match(answer, /^HTTP\/1\.1 403/);
+  assert.equal(await cut(s), true);
+  for (let i = 0; i < 10; i += 1) {
+    const r = await stubborn(share);
+    r.write(UPGRADE(share));
+    r.resetAndDestroy();
+  }
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.equal((await at(share)).status, 403, 'still serving');
+});
+
+test('without the key a connection lasts little and a device holds few; with it, neither applies', async () => {
+  phoneHooks.keylessMs = 400;
+  const share = await open(running());
+  const cookie = await scan(share);
+  const ws = new WebSocket(`ws://127.0.0.1:${share.port}/hmr`, { headers: { cookie } });
+  await once(ws, 'open');
+  const stream = await at(share, '/stream', { headers: { cookie } });
+  const reader = stream.body.getReader();
+  await reader.read();
+
+  const idle = await Promise.all(Array.from({ length: MAX_KEYLESS + 5 }, () => stubborn(share)));
+  const closed = idle.map((s) => { s.resume(); return once(s, 'end'); });
+  await Promise.race(closed);
+  await new Promise((r) => { setTimeout(r, 50); });
+  assert.ok(idle.filter((s) => s.readableEnded).length >= 5, 'the ones over the limit go at once');
+  await Promise.all(closed);
+  assert.equal((await at(share, '/', { headers: { cookie } })).status, 200, 'there is room again');
+
+  await new Promise((r) => { setTimeout(r, 500); });
+  ws.send('hi');
+  assert.equal(String((await once(ws, 'message'))[0]), 'echo hi');
+  assert.equal(await Promise.race([reader.read().then(() => 'ended', () => 'cut'), new Promise((r) => { setTimeout(r, 50, 'going'); })]), 'going');
+});
+
+test('a public network needs a confirmation, and one of unknown class says so', async () => {
+  const task = running();
+  const code = (over) => openPhoneShare(task, { service: 'web', address: '127.0.0.1', minutes: 15, ...over }).then((s) => s.share.network, (e) => e.code);
+  const network = () => phoneState(task).addresses[0].network;
+  assert.equal(network(), 'checking');
+  phoneHooks.networks = async () => new Map([['test', 'public']]);
+  await checkNetworks();
+  assert.equal(network(), 'public');
+  assert.equal(await code(), 'public_network');
+  assert.equal(await code({ confirmPublic: 'yes' }), 'public_network');
+  assert.equal(phoneState(task).share, null);
+  assert.equal(await code({ confirmPublic: true }), 'public');
+
+  // Marked as private in Windows meanwhile: seen a few seconds later.
+  phoneHooks.networks = async () => new Map([['test', 'private']]);
+  phoneHooks.now = () => realNow() + 6_000;
+  assert.equal(await code(), 'private');
+  forgetNetworks();
+  phoneHooks.networks = async () => new Map();
+  assert.equal(await code(), 'unknown');
+  phoneHooks.addresses = () => [{ ...HERE, kind: 'tailnet' }];
+  assert.equal(network(), null, 'Tailscale encrypts the way');
+});
+
+test('what Windows says of each interface; the worst one counts', () => {
+  assert.deepEqual([...parseNetworks('0|Wi-Fi 2\r\n1|Conexión|1\r\n2|Office\r\n0|Twice\r\n1|Twice\r\nnoise\r\n')],
+    [['Wi-Fi 2', 'public'], ['Conexión|1', 'private'], ['Office', 'private'], ['Twice', 'public']]);
+  assert.equal(parseNetworks('').size, 0);
 });
