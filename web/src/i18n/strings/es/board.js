@@ -4,6 +4,10 @@
 export default {
   // Board.jsx
   loadingTasks: 'Cargando tareas',
+  loadSlow: 'El tablero sigue cargando. La conexión va lenta.',
+  loadFailed: 'No se pudo cargar el tablero. Se está reintentando.',
+  staleSlow: 'Los datos pueden estar desactualizados. El tablero sigue actualizándose.',
+  staleFailed: 'Los datos pueden estar desactualizados. No se pudo actualizar el tablero. Se está reintentando.',
   columnsNav: 'Columnas',
   columnsLabel: 'Columnas del tablero',
   noOpenTasks: 'No hay tareas abiertas en este proyecto.',

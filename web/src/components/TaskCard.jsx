@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { taskMeta, isStoppedTask, modeMeta, BUSY_STATES, moveStepLabel, phaseLabel, latestPhaseModel } from '../status.js';
 import Icon from './Icon.jsx';
-import { cardId } from '../taskKey.js';
+import { cardId, taskKey } from '../taskKey.js';
 import { actionKey } from '../inflight.js';
 import { highlightNumberRange, highlightRanges } from '../boardFilter.js';
 import LoginCard from './LoginCard.jsx';
@@ -17,6 +17,7 @@ import UnitBar from './charts/UnitBar.jsx';
 import './prPicker.css';
 import DecisionGroup from './card/DecisionGroup.jsx';
 import WorkGroup, { ChatButton, PlanButton } from './card/WorkGroup.jsx';
+import { TaskWaitNote } from './TaskWait.jsx';
 import CodeGroup, { ReadyButton, PrLink } from './card/CodeGroup.jsx';
 import EnvGroup, { PlacesList } from './card/EnvGroup.jsx';
 import AppBand from './card/AppBand.jsx';
@@ -166,6 +167,7 @@ export default function TaskCard({
   onSetPlanChangeApproval = null, onStopTask = null,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
   quota = null, quotaNow = null, onRenewLogin = null, onOpenSettings = null, onAuthorise = null,
+  onExpanded = null, hydrateErrors = null, onRetryHydrate = null,
 }) {
   const strs = useStrings();
   const t = strs.board.card;
@@ -222,6 +224,14 @@ export default function TaskCard({
   // the pointer on the card for the chosen delay opens it only while it is over it.
   const [expanded, setExpanded] = useState(false);
   const pinned = useRef(false);
+  // A finished task may be held reduced: open, the card asks for it whole (App).
+  const finished = task.state === 'done';
+  useEffect(() => {
+    if (!expanded || !finished || !onExpanded) return undefined;
+    const key = taskKey(task);
+    onExpanded(key, true);
+    return () => onExpanded(key, false);
+  }, [expanded, finished, task.project, task.issue, onExpanded]);
   // Set when the user collapses with the button: the pointer is still over the
   // card, so hover must not re-open it until the pointer leaves.
   const suppressHover = useRef(false);
@@ -753,6 +763,8 @@ export default function TaskCard({
 
       {expanded ? (
         <div className="tc-groups" id={`${cid}-controls`}>
+          {/* A reduced task draws all of these but its model and its plan: only a failure to bring them is told. */}
+          {hydrateErrors?.has(taskKey(task)) && <TaskWaitNote error={hydrateErrors.get(taskKey(task))} onRetry={() => onRetryHydrate?.(taskKey(task))} />}
           <DecisionGroup task={task} m={m} h={h} compact={compact} />
           <WorkGroup task={task} m={m} h={h} compact={compact} />
           {/* Side by side on a phone (card.css `.tc-pair`); a group that renders nothing leaves the other the full row. */}

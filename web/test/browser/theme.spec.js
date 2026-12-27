@@ -1,11 +1,12 @@
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // The colour theme (theme.js + tokens.css): applied on <html data-theme>
 // before React renders, from the choice stored in this browser. Same mocks as
 // app.spec.js: /api answers 503 and /ws is idle, so no real board is reached.
 
 const mock = async (page) => {
-  await page.routeWebSocket('**/ws', () => {});
+  await mockSocket(page);
   await page.route('**/api/**', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{}' }));
 };
 

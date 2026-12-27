@@ -161,6 +161,16 @@ export default {
     text: 'Les discussions, les tâches et les données du projet sont conservées et reviennent à la réimportation. Il est seulement retiré de la liste des projets.',
     confirm: 'Retirer',
   },
+  hydrate: {
+    loading: 'Chargement de la tâche complète…',
+    failed: 'Impossible de charger la tâche complète : {error}',
+    // By the message `fetchTask` (hydrate.js) throws with.
+    reasons: {
+      cut: 'la connexion a été coupée en cours de route',
+      timeout: 'le tableau a cessé de répondre',
+      unreadable: 'la réponse n’est pas une tâche (y a-t-il un proxy entre les deux ?)',
+    },
+  },
   side: {
     resize: 'Glisse pour changer la largeur',
     closePanel: 'Fermer le panneau',

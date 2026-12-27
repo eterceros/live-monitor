@@ -26,7 +26,7 @@ test('source pins: api.js sends on open and resets the dedupe per socket', () =>
   const api = src('api.js');
   assert.match(api, /export function reportView/);
   assert.match(api, /sentView = null;/);
-  assert.match(api, /socket\.onopen = \(\) => \{[^}]*flushView\(\)/);
+  assert.match(api, /onOpen: \(\) => \{[^}]*flushView\(\)/);
   assert.match(api, /readyState !== WebSocket\.OPEN/);
 });
 

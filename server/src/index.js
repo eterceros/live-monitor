@@ -80,6 +80,9 @@ import { userPluginsRouter, userPluginHooks, pluginEvents, startPluginChecks, no
 import { warmBoardPlugins } from './boardplugin.js';
 import { quotaState, quotaEvents, resumeQuotaOnBoot } from './quota.js';
 import { dataHealth, dataHealthEvents } from './datahealth.js';
+import { staticAssets, sendJson, wsDeflate } from './compress.js';
+import { startHeartbeat, startTick, createDedupe } from './wsguard.js';
+import { slimTask } from './slimtask.js';
 import { startSnapshotTimer, snapshotTimerActive } from './snapshots.js';
 import { usageState, usageEvents, usageRouter, usageHooks, startUsageProbe } from './usage.js';
 import { installCrashGuard } from './crashguard.js';
@@ -189,7 +192,8 @@ claudeHooks.onInit = noteInit;
 // The probe opens a Claude session, however short: never during an upgrade.
 usageHooks.paused = upgradeHoldsNewWork;
 app.use(usageRouter());
-app.use(express.static(path.join(ROOT, 'web', 'dist')));
+// The built web, compressed and with its hashed files cached for good.
+app.use(staticAssets(path.join(ROOT, 'web', 'dist')));
 
 /**
  * What a board needs to draw a card. The histories are deliberately left out:
@@ -318,6 +322,8 @@ const publicTask = (t, known = machines()) => {
     advisorPlan: undefined,
     triagePlan: undefined,
     triageSummary: undefined,
+    // The «close the gaps» rounds with their whole verdict: the pipeline's too.
+    gaps: undefined,
     // Same reason as `prBody` above, and the reason `GET …/close/draft`
     // exists: a closing comment is a document — four sections with file paths
     // in them — and shipping it with every card, on every tool call, to every
@@ -546,7 +552,13 @@ const holderSummary = (h) => {
  */
 const openingProject = (projects = listProjects()) => projects.length ? (projects.find((p) => !p.restricted) ?? null)?.id ?? null : null;
 
+// Orders what a board learns over HTTP against what arrives on its socket: every
+// snapshot and task message is stamped, and the older one is dropped. Seeded
+// with the clock so it keeps growing across restarts.
+let seq = Date.now();
+
 const snapshot = (known = machines(), projects = listProjects(), ids = new Set(projects.map((p) => p.id))) => ({
+  seq: ++seq,
   // `machines()` once for the whole list, not once per task.
   // Only listed projects: a removed project's `tasks.<id>.json` stays on disk
   // (and loaded in the store) but is not on the board.
@@ -583,11 +595,17 @@ const snapshot = (known = machines(), projects = listProjects(), ids = new Set(p
   usage: usageState(),
 });
 
+/** The same snapshot, finished tasks reduced: only for a page that can ask for the whole one. */
+const slimmed = (snap) => ({ ...snap, tasks: snap.tasks.map(slimTask) });
+
 // Every project's tasks, as they have always been: the web holds the whole
 // snapshot and filters it by the project it is showing. Splitting the initial
 // state per project would mean a second round trip on every switch, and the
 // account-wide numbers it carries (`active`, `quota`, `usage`) are global anyway.
-app.get('/api/tasks', (_req, res) => res.json(snapshot()));
+app.get('/api/tasks', (req, res) => {
+  dedupe.clear(); // this reader learns the state outside the broadcasts
+  return sendJson(req, res, slimmed(snapshot()));
+});
 
 /** A trimmed non-empty string from a request field, else null. */
 const pickText = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -595,6 +613,7 @@ const pickText = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 app.get('/api/projects', (_req, res) => res.json({ projects: listProjects() }));
 
 app.get('/api/projects/:project/tasks', (req, res) => {
+  dedupe.clear();
   if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
   const known = machines();
   return res.json({ tasks: store.all().filter((t) => t.project === req.params.project).map((t) => publicTask(t, known)) });
@@ -733,7 +752,8 @@ app.post('/api/projects', async (req, res) => {
     assertOwnWorktreeRoot(toSave, listProjects());
     const saved = saveProjects([...listProjects(), toSave]);
     forgetRemovedProject({ id: toSave.id, repoPath });
-    broadcast({ type: 'snapshot', ...snapshot() });
+    dedupe.clear();
+    broadcastSnapshot();
     // Not awaited: the import never waits on a runner. `sweep` never rejects.
     void sweep(undefined, toSave.id);
     const project = saved.find((p) => p.id === toSave.id);
@@ -782,7 +802,8 @@ app.post('/api/projects/:project/gh-account', async (req, res) => {
       ghUser: pickText(body.ghUser),
       assignee: pickText(body.assignee) ?? undefined,
     });
-    broadcast({ type: 'snapshot', ...snapshot() });
+    dedupe.clear();
+    broadcastSnapshot();
     const warnings = await accountWarnings(saved);
     return res.json(warnings.length ? { ...saved, warnings } : saved);
   } catch (e) {
@@ -882,7 +903,8 @@ app.post('/api/projects/:project/restricted', (req, res) => {
   }
   try {
     const saved = setProjectRestricted(req.params.project, body.restricted);
-    broadcast({ type: 'snapshot', ...snapshot() });
+    dedupe.clear();
+    broadcastSnapshot();
     return res.json(saved);
   } catch (e) {
     return res.status(400).json({ error: e.message });
@@ -896,7 +918,8 @@ app.delete('/api/projects/:project', (req, res) => {
   if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
   try {
     removeProject(req.params.project);
-    broadcast({ type: 'snapshot', ...snapshot() });
+    dedupe.clear();
+    broadcastSnapshot();
     return res.json({ ok: true });
   } catch (e) {
     return res.status(400).json({ error: e.message });
@@ -1024,6 +1047,11 @@ app.post('/api/chat-tabs/close', (req, res) => {
   }
 });
 
+// The whole card of one task: a snapshot sends finished tasks reduced (`slimtask.js`).
+app.get('/api/projects/:project/tasks/:issue', withTask((task, req, res) => {
+  dedupe.clear();
+  return sendJson(req, res, { task: publicTask(task), seq: ++seq });
+}));
 app.get('/api/projects/:project/tasks/:issue/log', withTask((task, _req, res) => res.json({ log: task.log })));
 // The Browser QA and demo executions of one task, newest first (`runs.js`):
 // metadata only, never results or evidence. `?kind=qa|demo` narrows it.
@@ -2103,32 +2131,59 @@ function action(fn) {
 }
 
 const server = createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: wsDeflate });
+startHeartbeat(wss);
+startTick(wss);
 
 function broadcast(payload) {
-  const data = JSON.stringify(payload);
+  const data = JSON.stringify(payload.type === 'task' ? { ...payload, seq: ++seq } : payload);
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) client.send(data);
+  }
+}
+
+/**
+ * The whole state to every board, each in the form it can read: a tab from
+ * before `?snap=0` cannot fetch what a reduced task leaves out. Both forms come
+ * from one snapshot, so they share its `seq`, and only the ones needed are built.
+ */
+function broadcastSnapshot() {
+  const open = [...wss.clients].filter((c) => c.readyState === WebSocket.OPEN);
+  if (!open.length) return;
+  const snap = snapshot();
+  for (const slim of [true, false]) {
+    const group = open.filter((c) => Boolean(c.slimSnapshots) === slim);
+    if (!group.length) continue;
+    const data = JSON.stringify({ type: 'snapshot', ...(slim ? slimmed(snap) : snap) });
+    for (const client of group) client.send(data);
   }
 }
 
 // A task is announced at once the first time, then at most once per window: a
 // chat turn touches its task per tool call, and each announcement serializes the
 // whole card for every open board. The trailing send carries the latest state,
-// so nothing is lost, only merged.
-const TASK_BROADCAST_WINDOW_MS = 250;
+// so nothing is lost, only merged. A card identical to the last one sent (a poll
+// that found nothing new still touches its task) is not sent again.
+const dedupe = createDedupe();
+function sendTask(t, known) {
+  const task = publicTask(t, known);
+  if (dedupe.changed(refOf(t), task)) broadcast({ type: 'task', task });
+}
+const TASK_BROADCAST_WINDOW_MS = 1000;
 const taskWindows = new Map();
+function openTaskWindow(task) {
+  const win = { again: false };
+  taskWindows.set(task, win);
+  setTimeout(() => {
+    taskWindows.delete(task);
+    if (win.again) { openTaskWindow(task); sendTask(task); }
+  }, TASK_BROADCAST_WINDOW_MS).unref?.();
+}
 store.on('task', (task) => {
   const open = taskWindows.get(task);
   if (open) { open.again = true; return; }
-  broadcast({ type: 'task', task: publicTask(task) });
-  const win = { again: false, timer: null };
-  win.timer = setTimeout(() => {
-    taskWindows.delete(task);
-    if (win.again) broadcast({ type: 'task', task: publicTask(task) });
-  }, TASK_BROADCAST_WINDOW_MS);
-  win.timer.unref?.();
-  taskWindows.set(task, win);
+  openTaskWindow(task);
+  sendTask(task);
 });
 // `project` is the store's own last argument (`store.js`), forwarded, not
 // guessed here: only the store knows which file the task came out of. The two
@@ -2156,13 +2211,13 @@ settings.on('change', (values) => {
   if (sig === taskSettingsSig) return;
   taskSettingsSig = sig;
   const known = machines();
-  for (const t of store.all()) broadcast({ type: 'task', task: publicTask(t, known) });
+  for (const t of store.all()) sendTask(t, known);
 });
 taskSettingsSig = taskSettingsSigOf(settings.snapshot());
 // A runner's `.board/stack.json` is read in the background: redraw its cards.
 repoStackEvents.on('change', ({ project }) => {
   const known = machines();
-  for (const t of store.all()) if (t.project === project) broadcast({ type: 'task', task: publicTask(t, known) });
+  for (const t of store.all()) if (t.project === project) sendTask(t, known);
 });
 pollEvents.on('poll', (poll) => broadcast({ type: 'poll', poll }));
 // A clone or install changing status or step, on any machine; never its log lines.
@@ -2190,9 +2245,21 @@ wss.on('connection', (socket, request) => {
     else socket.close(4403, 'Host u Origin no permitido');
     return;
   }
-  socket.send(JSON.stringify({ type: 'snapshot', ...snapshot() }));
   socket.on('close', () => dropViewer(socket));
   socket.on('error', () => dropViewer(socket));
+  dedupe.clear();
+  // A web that fetches the state over HTTP says so with `?snap=0`; an older tab
+  // still gets it here, and always with whole tasks (`broadcastSnapshot`).
+  socket.slimSnapshots = new URL(request.url, 'http://board').searchParams.get('snap') === '0';
+  if (!socket.slimSnapshots) {
+    try {
+      socket.send(JSON.stringify({ type: 'snapshot', ...snapshot() }));
+    } catch (e) {
+      // Left open with nothing sent, the board would wait forever: close it so it retries.
+      console.error('[ws] snapshot failed:', e);
+      socket.close(1011, 'snapshot failed');
+    }
+  }
   socket.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw.toString());

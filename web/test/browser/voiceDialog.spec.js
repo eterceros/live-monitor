@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // The microphone, the voice and the question dialog, in a real browser: the
 // chat panel and the dialog are mounted by panel.jsx with a fake task, the
@@ -74,7 +75,7 @@ async function mount(page, { query = '', voiceDefault = false, messages = [], ch
   if (chatVoice !== null) {
     await page.addInitScript((on) => localStorage.setItem('hfsmon-voice-chats', JSON.stringify({ c1: on })), chatVoice);
   }
-  await page.routeWebSocket('**/ws', () => {});
+  await mockSocket(page);
   await page.route('**/api/**', async (route) => {
     const req = route.request();
     const url = new URL(req.url());

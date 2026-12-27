@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // Each machine's colour on the cards: three machines, three different bars and chips.
 for (const theme of ['dark', 'light']) {
@@ -6,7 +7,7 @@ for (const theme of ['dark', 'light']) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.addInitScript((th) => localStorage.setItem('hfsmon-theme', JSON.stringify(th)), theme);
-    await page.routeWebSocket('**/ws', () => {});
+    await mockSocket(page);
     await page.route('**/api/**', (r) => r.fulfill({ json: {} }));
     await page.goto('/test/browser/panel.html?mount=cards');
     const chips = page.locator('.tc-machine-chip');

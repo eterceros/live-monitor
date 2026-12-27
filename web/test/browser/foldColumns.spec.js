@@ -1,8 +1,9 @@
 import { test, expect } from '@playwright/test';
+import { mockSnapshot, mockSocket } from './mockBoard.js';
 
 // An empty phase column folds into a rail: it opens with a click and folds back
-// with the chevron in its header. The board gets one task from an idle mock of
-// /ws; /api answers 503, so no board on this machine is touched.
+// with the chevron in its header. The board gets one task from a mock of
+// GET /api/tasks; the rest of /api answers 503 and /ws is idle, so no board on this machine is touched.
 
 const task = {
   project: 'demo', issue: 1, state: 'assigned', mode: 'auto',
@@ -13,14 +14,13 @@ async function openBoard(page) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(() => localStorage.setItem('hfsmon-lang', 'en'));
-  await page.routeWebSocket('**/ws', (ws) => {
-    ws.send(JSON.stringify({
-      type: 'snapshot', tasks: [task], projects: [{ id: 'demo', name: 'Demo' }],
-      activeProject: 'demo', settings: {}, models: [], machines: [],
-      github: { repo: 'acme/demo', assignee: 'dev' }, project: 'demo',
-    }));
-  });
+  await mockSocket(page);
   await page.route('**/api/**', (r) => r.fulfill({ status: 503, contentType: 'application/json', body: '{}' }));
+  await mockSnapshot(page, {
+    tasks: [task], projects: [{ id: 'demo', name: 'Demo' }],
+    activeProject: 'demo', settings: {}, models: [], machines: [],
+    github: { repo: 'acme/demo', assignee: 'dev' }, project: 'demo',
+  });
   await page.goto('/');
   return errors;
 }

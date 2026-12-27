@@ -161,6 +161,16 @@ export default {
     text: 'The chats, tasks and data of the project are kept and come back when you import it again. It is only removed from the project list.',
     confirm: 'Remove',
   },
+  hydrate: {
+    loading: 'Loading the whole task…',
+    failed: 'Could not load the whole task: {error}',
+    // By the message `fetchTask` (hydrate.js) throws with.
+    reasons: {
+      cut: 'the connection was lost half way',
+      timeout: 'the board stopped answering',
+      unreadable: 'the answer is not a task (is there a proxy in between?)',
+    },
+  },
   side: {
     resize: 'Drag to change the width',
     closePanel: 'Close the panel',

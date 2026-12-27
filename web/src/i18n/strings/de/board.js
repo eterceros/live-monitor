@@ -2,6 +2,10 @@
 export default {
   // Board.jsx
   loadingTasks: 'Aufgaben werden geladen',
+  loadSlow: 'Das Board wird noch geladen. Die Verbindung ist langsam.',
+  loadFailed: 'Das Board konnte nicht geladen werden. Neuer Versuch läuft.',
+  staleSlow: 'Die Daten sind möglicherweise veraltet. Das Board wird noch aktualisiert.',
+  staleFailed: 'Die Daten sind möglicherweise veraltet. Das Board konnte nicht aktualisiert werden. Neuer Versuch läuft.',
   columnsNav: 'Spalten',
   columnsLabel: 'Spalten des Boards',
   noOpenTasks: 'In diesem Projekt gibt es keine offenen Aufgaben.',

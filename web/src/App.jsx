@@ -44,6 +44,9 @@ import { someoneSpeaking } from './speechOwner.js';
 import { useDialog } from './useDialog.jsx';
 import { lastChatOf, rememberChat } from './lastChat.js';
 import { pickActiveProject, readActiveProject, rememberActiveProject, rememberNoProject } from './activeProject.js';
+import { applySnapshot, createHydrator } from './hydrate.js';
+import { noteTask } from './taskSeq.js';
+import { TaskWaitDialog, TaskWaitNote, TaskWaitPanel } from './components/TaskWait.jsx';
 import { waitForElement, focusTarget, LOCATE_WAIT_MS } from './locateCard.js';
 import { cardId, holderKey, holderTabEntry, keyOf, parseHolderTab, taskKey } from './taskKey.js';
 import { parseQuery, matchTask, isExempt } from './boardFilter.js';
@@ -185,6 +188,7 @@ export default function App() {
   // The settings menu (opened from the bar, and from a card's «Ajustes»), and whether the first snapshot has landed.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [loadState, setLoadState] = useState(null);
   // The move dialog: { issue, to } — `to` is null for «Mover a…», a machine for «↩ volver».
   const [moveDialog, setMoveDialog] = useState(null);
   // The SDK/CLI/runner upgrade: its live state, and whether its dialog is open.
@@ -208,6 +212,24 @@ export default function App() {
   // restarted board legitimately starts over with `checkedAt: null`.
   const acceptSnapshot = useRef(false);
   const writeUpgrade = (next) => setUpgrade((u) => mergeUpgrade(u, typeof next === 'function' ? next(u) : next));
+  // Finished tasks held whole because something open reads them (hydrate.js).
+  const wantedRef = useRef(new Set());
+  const [expandedKeys, setExpandedKeys] = useState(() => new Set());
+  const onExpanded = useCallback((key, open) => setExpandedKeys((prev) => {
+    const next = new Set(prev);
+    if (open) next.add(key); else next.delete(key);
+    return next;
+  }), []);
+  const [hydrateErrors, setHydrateErrors] = useState(() => new Map());
+  const hydratorRef = useRef(null);
+  if (!hydratorRef.current) {
+    hydratorRef.current = createHydrator({
+      accept: noteTask,
+      apply: (key, full) => setTasks((prev) => prev.map((x) => (taskKey(x) === key ? full : x))),
+      onErrors: setHydrateErrors,
+    });
+  }
+  const hydrator = hydratorRef.current;
   const wsRef = useRef(null);
   const side = useSidePanel();
   const { ask, notice } = useDialog();
@@ -228,8 +250,9 @@ export default function App() {
           window.dispatchEvent(new CustomEvent('board-connected'));
         }
       },
+      onLoadState: setLoadState,
       snapshot: (msg) => {
-        setTasks(msg.tasks);
+        setTasks((prev) => applySnapshot(prev, msg.tasks, wantedRef.current));
         setLoaded(true);
         setProjectChats(msg.projectChats ?? []);
         // A board whose server does not send the registry yet: the tasks still
@@ -1174,6 +1197,19 @@ export default function App() {
     }
     return keys;
   }, [chatTask, dialogTask, movingTask, demoTask, qaTask, logTask, timelineTask, crTask, projectTabs, visible]);
+  // What must be whole: everything open, and the finished cards lengthened.
+  const wantedKeys = [...new Set([
+    ...openKeys, ...expandedKeys,
+    ...[decideView, repliesView].filter(Boolean).map((v) => keyOf(v.project, v.issue)),
+  ])].sort().join('\n');
+  useEffect(() => {
+    wantedRef.current = new Set(wantedKeys ? wantedKeys.split('\n') : []);
+    hydrator.sync(tasks, wantedRef.current);
+  }, [tasks, wantedKeys]);
+  const waitProps = (task) => ({ task, error: hydrateErrors.get(taskKey(task)), onRetry: () => hydrator.retry(taskKey(task)) });
+  // On screen from before a reconnection, and its fresh copy could not be had.
+  const staleFailed = [...new Set([chatTask, crTask, timelineTask, demoTask, qaTask])]
+    .find((x) => x?.stale && hydrateErrors.has(taskKey(x)));
   const boardTasks = useMemo(
     () => (parsed
       ? visible.filter((t) => isExempt(t, { awaitingKeys, openKeys }) || matchTask(t, parsed))
@@ -1218,6 +1254,42 @@ export default function App() {
   // A file named in that chat resolves against its task: its worktree on
   // each machine comes first.
   useFileViewerScope(chatTask ? { project: chatTask.project, issue: chatTask.issue, chatId: shownChatId, machine: chatTask.machine ?? null } : null);
+
+  const taskOf = (view) => (view ? visible.find((x) => x.issue === view.issue && x.project === view.project) ?? null : null);
+  const decideTaskNow = taskOf(decideView);
+  const repliesTask = taskOf(repliesView);
+  // The chat's strip of tabs, over the chat or over the wait for its task.
+  const chatTabs = chatTask && (
+    <TaskTabs
+      machines={machines}
+      tabs={projectTabs}
+      tasks={visible}
+      holders={holders}
+      activeKey={taskKey(chatTask)}
+      // On the active tab this keeps the chat on screen and pins
+      // the tab back if another device had closed it.
+      onSelect={(project, issue) => openChat(
+        project, issue,
+        issue === chatTask.issue && project === chatTask.project
+          ? chatView.chatId
+          : lastChatOf(keyOf(project, issue)),
+      )}
+      onClose={closeTaskTab}
+      onSelectHolder={(project, machine) => openProjectChat(
+        project, machine,
+        chatTask.kind === 'project' && chatTask.project === project && chatTask.machine === machine
+          ? chatView.chatId
+          : lastChatOf(holderKey(project, machine)),
+      )}
+      onCloseHolder={closeProjectTab}
+      // A second collapse tab, at the right end of the strip: the
+      // one on the panel's left edge is far away when it is wide.
+      onCollapse={collapseSide}
+      phone={side.phone}
+      maximized={maxPanel === 'chat'}
+      onMaximize={() => toggleMax('chat')}
+    />
+  );
 
   return (
     <div
@@ -1279,7 +1351,11 @@ export default function App() {
         <Board
           tasks={boardTasks}
           locateReq={locateReq}
+          onExpanded={onExpanded}
+          hydrateErrors={hydrateErrors}
+          onRetryHydrate={hydrator.retry}
           loading={!loaded}
+          loadState={loadState}
           polling={buscando}
           onPollNow={runPoll}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -1427,7 +1503,8 @@ export default function App() {
         <NoProjectState onManage={() => setManageOpen(true)} onImport={() => setImportOpen(true)} />
       )}
 
-      {movingTask && (
+      {movingTask?.slim && <TaskWaitDialog {...waitProps(movingTask)} onClose={() => setMoveDialog(null)} />}
+      {movingTask && !movingTask.slim && (
         <MoveDialog
           key={`${moveDialog.issue}:${moveDialog.to ?? ''}`}
           task={movingTask}
@@ -1492,7 +1569,8 @@ export default function App() {
       )}
 
       {/* A task's own dialogs, from its card: a session's question, or the plan to approve. */}
-      {dialogTask && taskDialog.kind === 'answer' && dialogTask.pending?.kind === 'question' && (
+      {dialogTask?.slim && <TaskWaitDialog {...waitProps(dialogTask)} onClose={() => setTaskDialog(null)} />}
+      {dialogTask && !dialogTask.slim && taskDialog.kind === 'answer' && dialogTask.pending?.kind === 'question' && (
         <DialogVoice>
           <QuestionDialog
             questions={dialogTask.pending.questions}
@@ -1508,7 +1586,7 @@ export default function App() {
           />
         </DialogVoice>
       )}
-      {dialogTask && taskDialog.kind === 'plan' && dialogTask.workPlan && !dialogTask.workPlan.slim && (
+      {dialogTask && !dialogTask.slim && taskDialog.kind === 'plan' && dialogTask.workPlan && !dialogTask.workPlan.slim && (
         <PlanReview
           plan={dialogTask.workPlan}
           who={`#${dialogTask.issue}`}
@@ -1524,7 +1602,7 @@ export default function App() {
       {/* The parked PR: editing its title or body here publishes it. Once the
           server learns a PR number the park is gone, and so is this. Keyed by
           the park's time as well, so a new refusal remounts the window. */}
-      {dialogTask && taskDialog.kind === 'pr' && dialogTask.prPark && (
+      {dialogTask && !dialogTask.slim && taskDialog.kind === 'pr' && dialogTask.prPark && (
         <PrTitleDialog
           key={`${dialogTask.issue}:${dialogTask.prPark.at ?? ''}`}
           task={dialogTask}
@@ -1534,7 +1612,7 @@ export default function App() {
       {/* Closing the issue with no PR: the agent proposes, the person edits,
           the person publishes. Keyed by `draftedAt` as well, so a fresh draft
           remounts the window instead of leaving the old one on screen. */}
-      {dialogTask && taskDialog.kind === 'close' && (
+      {dialogTask && !dialogTask.slim && taskDialog.kind === 'close' && (
         <CloseIssueDialog
           key={`${dialogTask.issue}:${dialogTask.closing?.draftedAt ?? ''}`}
           task={dialogTask}
@@ -1555,41 +1633,15 @@ export default function App() {
             aria-label={side.phone ? t.app.side.closePanel : side.collapsed ? t.app.side.expandPanel : t.app.side.collapsePanel}>
             {side.phone ? <Icon name="x"/> : side.collapsed ? <Icon name="chevron-left"/> : <Icon name="chevron-right"/>}
           </button>
-          {chatTask && (
+          {staleFailed && <TaskWaitNote {...waitProps(staleFailed)} />}
+          {chatTask?.slim && (
+            <TaskWaitPanel {...waitProps(chatTask)} tabs={chatTabs} maximized={maxPanel === 'chat'} onClose={() => setChatView(null)} />
+          )}
+          {chatTask && !chatTask.slim && (
             <ChatPanel
               task={chatTask}
               chatId={chatView.chatId}
-              tabs={(
-                <TaskTabs
-                  machines={machines}
-                  tabs={projectTabs}
-                  tasks={visible}
-                  holders={holders}
-                  activeKey={taskKey(chatTask)}
-                  // On the active tab this keeps the chat on screen and pins
-                  // the tab back if another device had closed it.
-                  onSelect={(project, issue) => openChat(
-                    project, issue,
-                    issue === chatTask.issue && project === chatTask.project
-                      ? chatView.chatId
-                      : lastChatOf(keyOf(project, issue)),
-                  )}
-                  onClose={closeTaskTab}
-                  onSelectHolder={(project, machine) => openProjectChat(
-                    project, machine,
-                    chatTask.kind === 'project' && chatTask.project === project && chatTask.machine === machine
-                      ? chatView.chatId
-                      : lastChatOf(holderKey(project, machine)),
-                  )}
-                  onCloseHolder={closeProjectTab}
-                  // A second collapse tab, at the right end of the strip: the
-                  // one on the panel's left edge is far away when it is wide.
-                  onCollapse={collapseSide}
-                  phone={side.phone}
-                  maximized={maxPanel === 'chat'}
-                  onMaximize={() => toggleMax('chat')}
-                />
-              )}
+              tabs={chatTabs}
               maximized={maxPanel === 'chat'}
               onMaximize={() => toggleMax('chat')}
               onSelectChat={(id) => {
@@ -1619,7 +1671,8 @@ export default function App() {
               models={models}
             />
           )}
-          {qaTask && (
+          {qaTask?.slim && <TaskWaitPanel {...waitProps(qaTask)} maximized={maxPanel === 'qa'} onClose={() => setQaIssue(null)} />}
+          {qaTask && !qaTask.slim && (
             <BrowserQaPanel
               task={qaTask}
               maximized={maxPanel === 'qa'}
@@ -1629,7 +1682,8 @@ export default function App() {
               onStartStack={(issue) => api.startStack(qaTask.project, issue).catch(say)}
             />
           )}
-          {demoTask && (
+          {demoTask?.slim && <TaskWaitPanel {...waitProps(demoTask)} maximized={maxPanel === 'demo'} onClose={() => setDemoIssue(null)} />}
+          {demoTask && !demoTask.slim && (
             <DemoPanel
               task={demoTask}
               maximized={maxPanel === 'demo'}
@@ -1639,7 +1693,8 @@ export default function App() {
               onStartStack={(issue) => api.startStack(demoTask.project, issue).catch(say)}
             />
           )}
-          {crTask && (
+          {crTask?.slim && <TaskWaitPanel {...waitProps(crTask)} onClose={() => setCrView(null)} />}
+          {crTask && !crTask.slim && (
             <ChangeRequestPanel
               task={crTask}
               reviewId={crView.reviewId}
@@ -1669,24 +1724,27 @@ export default function App() {
             />
           )}
           {logTask && <LogPanel task={logTask} runId={logRunId ?? undefined} onShowAll={() => setLogRunId(null)} onClose={() => { setLogIssue(null); setLogRunId(null); }} />}
-          {timelineTask && <TimelinePanel task={timelineTask} onClose={() => setTimelineIssue(null)} />}
+          {timelineTask?.slim && <TaskWaitPanel {...waitProps(timelineTask)} onClose={() => setTimelineIssue(null)} />}
+          {timelineTask && !timelineTask.slim && <TimelinePanel task={timelineTask} onClose={() => setTimelineIssue(null)} />}
         </aside>
       )}
-      {decideView && visible.some((x) => x.issue === decideView.issue && x.project === decideView.project) && (
+      {decideTaskNow?.slim && <TaskWaitDialog {...waitProps(decideTaskNow)} onClose={() => setDecideView(null)} />}
+      {decideTaskNow && !decideTaskNow.slim && (
         <DecideDialog
           key={`${decideView.project}#${decideView.issue}#${decideView.reviewId}`}
-          task={visible.find((x) => x.issue === decideView.issue && x.project === decideView.project)}
+          task={decideTaskNow}
           reviewId={decideView.reviewId}
           onClose={() => setDecideView(null)}
         />
       )}
-      {repliesView && visible.some((x) => x.issue === repliesView.issue && x.project === repliesView.project) && (() => {
+      {repliesTask?.slim && <TaskWaitDialog {...waitProps(repliesTask)} onClose={() => setRepliesView(null)} />}
+      {repliesTask && !repliesTask.slim && (() => {
         const { project, issue, reviewId } = repliesView;
         const publishKey = actionKey('publish', project, `${issue}:${reviewId}`);
         return (
           <RepliesDialog
             key={`${project}#${issue}#${reviewId}`}
-            task={visible.find((x) => x.issue === issue && x.project === project)}
+            task={repliesTask}
             reviewId={reviewId}
             pending={pending.has(publishKey)}
             onClose={() => setRepliesView(null)}

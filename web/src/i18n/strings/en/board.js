@@ -2,6 +2,10 @@
 export default {
   // Board.jsx
   loadingTasks: 'Loading tasks',
+  loadSlow: 'The board is still loading. The connection is slow.',
+  loadFailed: 'The board could not be loaded. Trying again.',
+  staleSlow: 'The data may be out of date. The board is still updating.',
+  staleFailed: 'The data may be out of date. The board could not be updated. Trying again.',
   columnsNav: 'Columns',
   columnsLabel: 'Board columns',
   noOpenTasks: 'There are no open tasks in this project.',
