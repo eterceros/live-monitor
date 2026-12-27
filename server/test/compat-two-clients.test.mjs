@@ -48,13 +48,23 @@ after(async () => { if (child?.exitCode === null) { child.kill(); await new Prom
 const READS = { nothing: null, list: '/api/tasks', project: '/api/projects/hfs/tasks', one: (n) => `/api/projects/hfs/tasks/${n}` };
 for (const issue of [20, 21]) for (const [name, r] of Object.entries(READS)) for (const readAt of ['B', 'A']) {
   test(`#${issue} A→B→A inside a second, reader: ${name} at ${readAt}`, async (t) => {
-    await rename(issue, 'A'); await sleep(2300);
-    const socks = [await client('/ws?snap=0'), await client('/ws')]; t.after(() => socks.forEach((s) => s.ws.close()));
-    const read = async () => { if (!r) return null; const b = await (await fetch(base + (typeof r === 'function' ? r(issue) : r))).json(); return titleOf(b.task ?? b.tasks.find((x) => x.issue === issue)); };
-    await rename(issue, 'B'); if (readAt === 'B' && r) assert.equal(await read(), 'B');
-    await rename(issue, 'A'); if (readAt === 'A' && r) assert.equal(await read(), 'A');
-    await sleep(1400);
-    for (const s of socks) { assert.deepEqual(s.titles(issue), ['B', 'A']); const q = s.msgs.filter((m) => m.type === 'task').map((m) => m.seq); assert.deepEqual(q, [...q].sort((a, b) => a - b)); }
+    // The board may touch a task on its own at any time (a poll whose `gh` failed
+    // writes to its log). That opens the 1 s window, and B is then rightly merged
+    // into A. Such a round still has to end on A, but it is not the one under
+    // test: play it again until B goes out at once.
+    for (let round = 1; ; round += 1) {
+      await rename(issue, 'A'); await sleep(2300);
+      const socks = [await client('/ws?snap=0'), await client('/ws')]; t.after(() => socks.forEach((s) => s.ws.close()));
+      const read = async () => { if (!r) return null; const b = await (await fetch(base + (typeof r === 'function' ? r(issue) : r))).json(); return titleOf(b.task ?? b.tasks.find((x) => x.issue === issue)); };
+      await rename(issue, 'B'); if (readAt === 'B' && r) assert.equal(await read(), 'B');
+      await rename(issue, 'A'); if (readAt === 'A' && r) assert.equal(await read(), 'A');
+      await sleep(1400);
+      for (const s of socks) { assert.equal(s.titles(issue).at(-1), 'A', 'A is always delivered'); const q = s.msgs.filter((m) => m.type === 'task').map((m) => m.seq); assert.deepEqual(q, [...q].sort((a, b) => a - b)); }
+      const seen = socks.map((s) => s.titles(issue));
+      if (seen.every((titles) => titles.join() === 'B,A')) break;
+      assert.ok(round < 5, `B never went out at once: ${JSON.stringify(seen)}`);
+      socks.forEach((s) => s.ws.close());
+    }
   });
 }
 test('the leading edge already sent A; B is seen only by the reader; back to A', async (t) => {

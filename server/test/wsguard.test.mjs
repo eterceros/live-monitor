@@ -64,24 +64,48 @@ test('heartbeat: an idle silent client goes after two missed pongs, not one', as
   assert.equal(peer.isClosed(), true);
 });
 
-for (const deflate of [false, true]) {
-  test(`heartbeat: a slow download of one large message is never cut (${deflate ? 'compressed' : 'plain'})`, async (t) => {
-    const { wss, port } = await serve(t, { perMessageDeflate: deflate ? { threshold: 1024 } : false });
-    const peer = await rawPeer(t, wss, port, { deflate });
-    peer.client.send(randomBytes(24 * 1024 * 1024).toString('base64'));
-    // About 64 KB per 5 ms at most: many intervals for the whole message.
-    let got = 0;
-    peer.socket.on('data', (b) => { got += b.length; peer.socket.pause(); setTimeout(() => peer.socket.resume(), 5); });
-    // Huge minBytesPerSecond: only the movement of the socket can save it.
-    t.after(startHeartbeat(wss, { intervalMs: 150, minBytesPerSecond: 1e12 }));
-    // Broadcasts piling up behind it make `bufferedAmount` grow, not shrink.
-    const chatter = setInterval(() => { if (peer.client.readyState === WebSocket.OPEN) peer.client.send('x'.repeat(500)); }, 20);
-    t.after(() => clearInterval(chatter));
-    await sleep(1200);
-    assert.equal(peer.isClosed(), false, `cut after ${got} bytes`);
-    assert.ok(peer.client.bufferedAmount > 0, 'the download was still going on');
-  });
+/** 32 MB to a client that reads about 64 KB per 5 ms at most, with broadcasts piling up behind. */
+async function slowDownload(t, { deflate, blind = false, ...heartbeat }) {
+  const { wss, port } = await serve(t, { perMessageDeflate: deflate ? { threshold: 1024 } : false });
+  const peer = await rawPeer(t, wss, port, { deflate });
+  if (blind) Object.defineProperty(peer.client._socket._handle, 'writeQueueSize', { get: () => 0 });
+  peer.client.send(randomBytes(24 * 1024 * 1024).toString('base64'));
+  let got = 0;
+  peer.socket.on('data', (b) => { got += b.length; peer.socket.pause(); setTimeout(() => peer.socket.resume(), 5); });
+  t.after(startHeartbeat(wss, { intervalMs: 150, ...heartbeat }));
+  // They make `bufferedAmount` grow, not shrink.
+  const chatter = setInterval(() => { if (peer.client.readyState === WebSocket.OPEN) peer.client.send('x'.repeat(500)); }, 20);
+  t.after(() => clearInterval(chatter));
+  await sleep(1200);
+  assert.equal(peer.isClosed(), false, `cut after ${got} bytes`);
+  assert.ok(got < 24 * 1024 * 1024, 'the download was still going on');
 }
+
+// The guarantee, on every system: what is owed buys the time. `blind` is Windows,
+// where `writeQueueSize` stays at 0 while the client downloads.
+for (const deflate of [false, true]) for (const blind of [false, true]) {
+  test(`heartbeat: a slow download of one large message is never cut (${deflate ? 'compressed' : 'plain'}${blind ? ', progress not visible' : ''})`,
+    (t) => slowDownload(t, { deflate, blind }));
+}
+
+// Huge minBytesPerSecond: only the movement of the socket can save it.
+for (const deflate of [false, true]) {
+  test(`heartbeat: where the system shows progress, that alone keeps a download (${deflate ? 'compressed' : 'plain'})`,
+    { skip: process.platform === 'win32' && 'writeQueueSize is always 0 on Windows' },
+    (t) => slowDownload(t, { deflate, minBytesPerSecond: 1e12 }));
+}
+
+test('heartbeat: broadcasts with accents to a client that vanished are not progress', async (t) => {
+  const { wss, port } = await serve(t, { perMessageDeflate: false });
+  const peer = await rawPeer(t, wss, port);
+  peer.socket.pause();
+  peer.client.send('x'.repeat(24 * 1024 * 1024)); // fills the kernel: the rest queues here
+  t.after(startHeartbeat(wss, { intervalMs: 80, minBytesPerSecond: 1e12 }));
+  const chatter = setInterval(() => { if (peer.client.readyState === WebSocket.OPEN) peer.client.send('ñandú — '.repeat(100)); }, 10);
+  t.after(() => clearInterval(chatter));
+  await sleep(900);
+  assert.equal(peer.isClosed(), true);
+});
 
 test('heartbeat: a client that stops reading halfway is terminated', async (t) => {
   const { wss, port } = await serve(t, { perMessageDeflate: false });
@@ -108,11 +132,15 @@ test('heartbeat: data already handed to the kernel buys time in proportion', asy
 
 test('heartbeat: a snapshot of 400 kB at 1 kB/s fits by default, and a dead client still goes', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  // All of it already in the kernel: nothing here sees it move.
-  const cutAfter = (bytesWritten) => {
+  // Nothing here sees it move: either the kernel holds all of it and node calls
+  // the write complete, or (`pending`) node still counts it whole.
+  const cutAfter = (bytesWritten, { pending = false } = {}) => {
     let cut = false;
+    const held = pending ? bytesWritten : 0;
     const client = {
-      readyState: WebSocket.OPEN, bufferedAmount: 0, _socket: { bytesWritten, writableLength: 0 },
+      readyState: WebSocket.OPEN,
+      bufferedAmount: held,
+      _socket: { bytesWritten, writableLength: held, _bytesDispatched: bytesWritten, _handle: { writeQueueSize: 0 } },
       on() {}, ping() {}, terminate() { cut = true; },
     };
     const stop = startHeartbeat({ clients: new Set([client]) });
@@ -122,8 +150,10 @@ test('heartbeat: a snapshot of 400 kB at 1 kB/s fits by default, and a dead clie
     return s;
   };
   assert.equal(cutAfter(200), 90, 'idle: two missed pongs');
-  const slow = cutAfter(400_000);
-  assert.ok(slow > 600 && slow < 1000, `cut after ${slow} s`);
+  for (const pending of [false, true]) {
+    const slow = cutAfter(400_000, { pending });
+    assert.ok(slow > 600 && slow < 1000, `cut after ${slow} s (pending: ${pending})`);
+  }
   assert.equal(cutAfter(1e9), 30 * 60 + 30, 'half an hour at most');
 });
 

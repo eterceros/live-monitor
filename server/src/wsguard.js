@@ -14,26 +14,33 @@ const MAX_SILENCE_MS = 30 * 60_000;
 /**
  * What the socket still holds. `bufferedAmount` alone does not move while one
  * large message goes out (node counts a write until it is whole), and it grows
- * with every broadcast queued behind it; `writeQueueSize` is what libuv has
- * left of the write in flight. It is internal to node, hence the guards.
+ * with every broadcast queued behind it. `_bytesDispatched` (writes handed to
+ * libuv, one after the other) and `writeQueueSize` (what libuv has left of the
+ * current one) show more. Both are internal to node, hence the guards, and on
+ * Windows the second says nothing: the kernel takes a write of any size whole.
+ * So movement can only buy time here; what is owed decides (`startHeartbeat`).
+ *
+ * `bufferedAmount` and `writableLength` count a queued string in characters and
+ * `bytesWritten` in bytes: never subtract one from the other.
  */
 function sending(client) {
   const socket = client._socket;
   const buffered = client.bufferedAmount;
   return {
     buffered,
-    // Bytes of finished writes: only grows.
-    finished: (socket?.bytesWritten ?? 0) - (socket?.writableLength ?? 0),
+    // Everything given to the socket so far, queued or gone, in bytes.
+    given: socket?.bytesWritten ?? 0,
+    dispatched: socket?._bytesDispatched ?? 0,
     inFlight: socket?._handle?.writeQueueSize ?? 0,
     // Still being compressed here: the wait is ours, not the client's.
-    compressing: buffered > (socket?.writableLength ?? 0),
+    compressing: Math.max(0, buffered - (socket?.writableLength ?? 0)),
   };
 }
 
 // With nothing waiting before, a write that finishes only proves the kernel had
 // room: a dead peer accepts pings that way too.
-const moved = (before, now) => now.compressing || (before.buffered > 0
-  && (now.buffered < before.buffered || now.finished > before.finished || now.inFlight < before.inFlight));
+const moved = (before, now) => now.compressing > 0 || (before.buffered > 0
+  && (now.buffered < before.buffered || now.dispatched > before.dispatched || now.inFlight < before.inFlight));
 
 function every(intervalMs, fn) {
   const timer = setInterval(fn, intervalMs);
@@ -58,7 +65,7 @@ export function startHeartbeat(wss, {
       let peer = peers.get(client);
       const now = sending(client);
       if (!peer) {
-        peer = { waiting: false, missed: 0, allowed: MISSED_PONGS, queued: 0, last: now };
+        peer = { waiting: false, missed: 0, allowed: MISSED_PONGS, given: 0, last: now };
         peers.set(client, peer);
         client.on('pong', () => { peer.waiting = false; });
       } else if (peer.waiting) {
@@ -68,11 +75,12 @@ export function startHeartbeat(wss, {
       peer.last = now;
       // One ping at a time: its pong proves that everything before it arrived.
       if (peer.waiting) continue;
-      const queued = now.finished + now.buffered;
-      const owed = Math.max(0, queued - peer.queued);
+      const owed = now.given + now.compressing - peer.given;
       const patienceMs = Math.min(maxSilenceMs, (owed / minBytesPerSecond) * 1000);
       peer.allowed = Math.max(MISSED_PONGS, Math.ceil(patienceMs / intervalMs));
-      peer.queued = queued;
+      // Without what is being compressed: its final size is not known yet, and
+      // counting too much here would leave the next download short of time.
+      peer.given = now.given;
       peer.missed = 0;
       peer.waiting = true;
       client.ping();
