@@ -163,12 +163,20 @@ export function allowedHost(req) {
   return false;
 }
 
+/**
+ * Ports where the board relays a task's app to a phone (`phoneshare.js`). Such a
+ * page has this machine's address as its host and, cookies having no port, the
+ * device cookie with it: only the port tells it from the board's own page.
+ */
+export const relayedPorts = new Set();
+
 /** An `Origin`, when present, must also name this board. `null`, empty or garbage does not. */
 function allowedOrigin(origin) {
   if (origin === undefined) return true;             // curl and other non-browser clients
   let name = '';
   try {
-    name = hostName(new URL(String(origin)).host);
+    const url = new URL(String(origin));
+    name = relayedPorts.has(Number(url.port)) ? '' : hostName(url.host);
   } catch {
     name = '';
   }

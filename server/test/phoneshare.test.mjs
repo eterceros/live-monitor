@@ -1,0 +1,267 @@
+// «Open on the phone» (`phoneshare.js`), against real sockets: an app that
+// listens on 127.0.0.1 only, and the relay on this machine's loopback standing
+// in for its network address, so no test opens a port to the network.
+import './isolate.mjs';
+import { test, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { once } from 'node:events';
+import { WebSocketServer, WebSocket } from 'ws';
+import { store } from '../src/store.js';
+import { config } from '../src/config.js';
+import { relayedPorts, socketRefusal, accessGuard } from '../src/access.js';
+import {
+  phoneAddresses, phoneHooks, phoneState, publicPhoneShare, openPhoneShare, closePhoneShare, sweepPhoneShares, KEY_PATH,
+} from '../src/phoneshare.js';
+
+const HERE = { address: '127.0.0.1', name: 'test', kind: 'lan' };
+const realNow = phoneHooks.now;
+beforeEach(() => { phoneHooks.addresses = () => [HERE]; phoneHooks.now = realNow; });
+
+const seen = [];
+const app = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+    if (req.url === '/away') { res.writeHead(302, { location: `http://127.0.0.1:${app.address().port}/there?x=1` }); return res.end(); }
+    if (req.url === '/stream') { res.write('first'); return undefined; }          // never ends
+    res.setHeader('set-cookie', ['a=1', 'b=2']);
+    return res.end(`app:${req.url}`);
+  });
+});
+const wss = new WebSocketServer({ server: app });
+wss.on('connection', (ws, req) => { seen.push({ ws: true, headers: req.headers }); ws.on('message', (m) => ws.send(`echo ${m}`)); });
+app.listen(0, '127.0.0.1');
+await once(app, 'listening');
+const appPort = app.address().port;
+
+const tasks = [];
+after(() => {
+  for (const t of tasks) closePhoneShare(t);
+  for (const c of wss.clients) c.terminate();
+  app.closeAllConnections();
+  app.close();
+});
+
+let n = 700;
+const service = (port, extra = {}) => ({ label: 'Web', port, host: '127.0.0.1', url: `http://127.0.0.1:${port}`, localUrl: `http://127.0.0.1:${port}`, healthy: true, ...extra });
+function running(services = { web: service(appPort) }) {
+  n += 1;
+  const task = store.addTask({ number: n, title: `t${n}`, labels: [], url: 'x', closed: false }, 'hfs');
+  task.stack = { status: 'running', error: null, host: '127.0.0.1', services };
+  tasks.push(task);
+  return task;
+}
+const open = async (task, over = {}) => (await openPhoneShare(task, { service: 'web', address: '127.0.0.1', minutes: 15, ...over })).share;
+const at = (share, path = '/', { headers = {}, ...opts } = {}) => fetch(`http://127.0.0.1:${share.port}${path}`, { redirect: 'manual', headers, ...opts });
+async function scan(share) {
+  const res = await fetch(share.url, { redirect: 'manual' });
+  return res.headers.get('set-cookie').split(';')[0];
+}
+const refused = (port) => new Promise((resolve) => {
+  const s = net.connect(port, '127.0.0.1');
+  s.on('connect', () => { s.destroy(); resolve(false); });
+  s.on('error', () => resolve(true));
+});
+const raw = (port, text) => new Promise((resolve) => {
+  const s = net.connect(port, '127.0.0.1', () => s.write(text));
+  let out = '';
+  s.on('data', (d) => { out += d; });
+  s.on('close', () => resolve(out));
+  s.on('error', () => resolve(out));
+});
+
+test('the addresses offered: private IPv4 only, the likeliest first', () => {
+  const v4 = (address, mac = '11:22:33:44:55:66', internal = false) => ({ address, family: 'IPv4', internal, mac });
+  const list = phoneAddresses({
+    'vEthernet (WSL)': [v4('172.20.0.1')],
+    'Ethernet 2': [v4('192.168.56.1', '0a:00:27:00:00:0b')],
+    Tailscale: [v4('100.101.1.2')],
+    'Wi-Fi': [{ address: 'fe80::1', family: 'IPv6', internal: false }, v4('192.168.1.20')],
+    Loopback: [v4('127.0.0.1', '00:00:00:00:00:00', true)],
+    Public: [v4('8.8.4.4'), v4('172.32.0.1'), v4('100.128.0.1'), v4('169.254.3.4')],
+  });
+  assert.deepEqual(list.map((a) => [a.address, a.kind]), [
+    ['192.168.1.20', 'lan'], ['100.101.1.2', 'tailnet'], ['172.20.0.1', 'virtual'], ['192.168.56.1', 'virtual'],
+  ]);
+});
+
+test('off by default, and the card never carries the key', async () => {
+  const task = running();
+  assert.equal(phoneState(task).share, null);
+  assert.equal(publicPhoneShare(task), null);
+  const share = await open(task);
+  assert.match(share.url, new RegExp(`^http://127\\.0\\.0\\.1:${share.port}${KEY_PATH}[\\w-]{22}$`));
+  assert.deepEqual(Object.keys(publicPhoneShare(task)).sort(), ['service', 'until']);
+  assert.doesNotMatch(JSON.stringify(task), new RegExp(share.url.split('/').pop()), 'nothing is written with the task');
+});
+
+test('without the key nothing reaches the app; with it the page opens as its own', async () => {
+  const share = await open(running());
+  seen.length = 0;
+  assert.equal((await at(share)).status, 403);
+  assert.equal((await at(share, `${KEY_PATH}wrong`)).status, 403);
+  assert.equal((await at(share, '/', { headers: { cookie: `lm_phone_${share.port}=wrong` } })).status, 403);
+  assert.equal(seen.length, 0);
+
+  const first = await fetch(share.url, { redirect: 'manual' });
+  assert.equal(first.status, 303);
+  assert.equal(first.headers.get('location'), '/');
+  assert.match(first.headers.get('set-cookie'), /HttpOnly; SameSite=Lax; Max-Age=\d+$/);
+
+  const cookie = await scan(share);
+  const page = await at(share, '/a?b=1', { headers: { cookie } });
+  assert.equal(await page.text(), 'app:/a?b=1');
+  assert.deepEqual(page.headers.getSetCookie(), ['a=1', 'b=2']);
+  assert.equal(seen[0].headers.host, `127.0.0.1:${appPort}`, 'a dev server that checks Host accepts it');
+  assert.equal(seen[0].headers['x-forwarded-host'], `127.0.0.1:${share.port}`);
+});
+
+test('the app gets its own cookies, never the board’s nor the key', async () => {
+  const share = await open(running());
+  const cookie = await scan(share);
+  seen.length = 0;
+  await at(share, '/', { headers: { cookie: `hfsmon_token=secret; mine=1; ${cookie}; lm_phone_1=x`, 'x-hfsmon-token': 'secret' } });
+  assert.equal(seen[0].headers.cookie, 'mine=1');
+  assert.doesNotMatch(JSON.stringify(seen[0].headers), /secret/);
+});
+
+test('bodies, the app’s redirects and its Origin check survive the relay', async () => {
+  const share = await open(running());
+  const cookie = await scan(share);
+  seen.length = 0;
+  const own = `http://127.0.0.1:${share.port}`;
+  await at(share, '/save', { method: 'POST', body: 'hello', headers: { cookie, origin: own } });
+  assert.deepEqual([seen[0].method, seen[0].body, seen[0].headers.origin], ['POST', 'hello', `http://127.0.0.1:${appPort}`]);
+  await at(share, '/save', { method: 'POST', body: 'x', headers: { cookie, origin: 'http://evil.example' } });
+  assert.equal(seen[1].headers.origin, 'http://evil.example', 'a foreign Origin is not laundered');
+  assert.equal((await at(share, '/away', { headers: { cookie } })).headers.get('location'), '/there?x=1');
+});
+
+test('only that app: another Host, an absolute target or CONNECT lead nowhere', async () => {
+  const share = await open(running());
+  const cookie = await scan(share);
+  seen.length = 0;
+  const host = `Host: 127.0.0.1:${share.port}\r\nCookie: ${cookie}\r\nConnection: close\r\n\r\n`;
+  assert.match(await raw(share.port, `GET / HTTP/1.1\r\nHost: evil.example:${share.port}\r\nCookie: ${cookie}\r\nConnection: close\r\n\r\n`), /^HTTP\/1\.1 403/);
+  assert.match(await raw(share.port, `GET http://127.0.0.1:${config.port}/api/tasks HTTP/1.1\r\n${host}`), /^HTTP\/1\.1 403/);
+  assert.equal(await raw(share.port, `CONNECT 127.0.0.1:${config.port} HTTP/1.1\r\n${host}`), '');
+  assert.equal(seen.length, 0);
+});
+
+test('a WebSocket needs the key and this page’s Origin, and ends with the share', async () => {
+  const task = running();
+  const share = await open(task);
+  const cookie = await scan(share);
+  const dial = (headers) => new WebSocket(`ws://127.0.0.1:${share.port}/hmr`, { headers });
+  for (const headers of [{}, { cookie, origin: 'http://evil.example' }]) {
+    const [err] = await once(dial(headers), 'error');
+    assert.match(err.message, /403/);
+  }
+  const ws = dial({ cookie, origin: `http://127.0.0.1:${share.port}` });
+  await once(ws, 'open');
+  ws.send('hi');
+  assert.equal(String((await once(ws, 'message'))[0]), 'echo hi');
+  const closed = once(ws, 'close');
+  closePhoneShare(task);
+  await closed;
+  assert.equal(await refused(share.port), true);
+});
+
+test('switching it off cuts a response still going', async () => {
+  const task = running();
+  const share = await open(task);
+  const res = await at(share, '/stream', { headers: { cookie: await scan(share) } });
+  const reader = res.body.getReader();
+  await reader.read();
+  closePhoneShare(task);
+  await assert.rejects(reader.read());
+  assert.equal(phoneState(task).share, null);
+});
+
+test('it expires, also when the timer slept with the laptop', async () => {
+  const task = running();
+  const share = await open(task);
+  const cookie = await scan(share);
+  phoneHooks.now = () => realNow() + 15 * 60_000 + 1;
+  await assert.rejects(at(share, '/', { headers: { cookie } }));
+  assert.equal(publicPhoneShare(task), null);
+  assert.ok(task.log.some((l) => /phone access to Web closed \(expired\)/.test(l.line)));
+  assert.equal(await refused(share.port), true);
+});
+
+test('it ends as soon as the app stops, crashes or is another one', async () => {
+  for (const change of [
+    (t) => { t.stack.status = 'stopping'; },
+    (t) => { t.stack = null; },
+    (t) => { Object.assign(t.stack.services.web, { exited: true, exitCode: 1 }); },
+    (t) => { t.stack.services = { web: service(appPort + 1) }; },
+  ]) {
+    const task = running();
+    const share = await open(task);
+    change(task);
+    store.touch(task);
+    assert.equal(publicPhoneShare(task), null, String(change));
+    assert.equal(await refused(share.port), true);
+  }
+});
+
+test('it ends when the machine leaves that network', async () => {
+  const task = running();
+  await open(task);
+  phoneHooks.addresses = () => [];
+  sweepPhoneShares();
+  assert.equal(publicPhoneShare(task), null);
+});
+
+test('opening again replaces the share: the old code is dead', async () => {
+  const task = running();
+  const old = await open(task);
+  const cookie = await scan(old);
+  const next = await open(task);
+  assert.notEqual(next.url, old.url);
+  if (next.port !== old.port) assert.equal(await refused(old.port), true);
+  assert.equal((await at(next, '/', { headers: { cookie } })).status, 403);
+});
+
+test('what is refused, each with its code and nothing left open', async () => {
+  const code = async (task, over) => openPhoneShare(task, { service: 'web', address: '127.0.0.1', minutes: 15, ...over }).then(() => 'opened', (e) => e.code);
+  const task = running();
+  assert.equal(await code(task, { minutes: 100000 }), 'bad_minutes');
+  assert.equal(await code(task, { address: '0.0.0.0' }), 'address_gone');
+  assert.equal(await code(task, { service: 'nope' }), 'no_service');
+  assert.equal(await code(task, { service: '__proto__' }), 'no_service');
+  assert.equal(await code(running({ web: service(config.port) })), 'board_port');
+  const dead = net.createServer().listen(0, '127.0.0.1');
+  await once(dead, 'listening');
+  const { port } = dead.address();
+  await new Promise((r) => { dead.close(r); });
+  assert.equal(await code(running({ web: service(port) })), 'not_answering');
+  task.stack.status = 'starting';
+  assert.equal(await code(task), 'not_running');
+  assert.equal(publicPhoneShare(task), null);
+});
+
+test('a page of the relay cannot write to the board, though it shares its address', async () => {
+  const task = running();
+  const share = await open(task);
+  const origin = `http://127.0.0.1:${share.port}`;
+  const socket = { remoteAddress: '127.0.0.1' };
+  const upgrade = { url: '/ws', socket, headers: { host: `127.0.0.1:${config.port}`, origin } };
+  const guard = () => {
+    let status = null;
+    const headers = { ...upgrade.headers };
+    const req = { method: 'POST', path: '/api/x', query: {}, socket, headers, get: (h) => headers[h] };
+    const res = { status: (s) => { status = s; return res; }, json: () => res };
+    accessGuard(req, res, () => { status = 'next'; });
+    return status;
+  };
+  assert.equal(socketRefusal(upgrade), 'origin');
+  assert.equal(guard(), 403);
+  closePhoneShare(task);
+  assert.equal(relayedPorts.has(share.port), false);
+  assert.equal(socketRefusal(upgrade), null, 'as before once it is closed');
+  assert.equal(guard(), 'next');
+});

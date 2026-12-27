@@ -25,6 +25,7 @@ import DialogVoice from './components/DialogVoice.jsx';
 import { readVoiceDefault } from './voicePrefs.js';
 import PlanReview from './components/PlanReview.jsx';
 import MoveDialog from './components/MoveDialog.jsx';
+import PhoneDialog from './components/card/PhoneDialog.jsx';
 import PrTitleDialog from './components/PrTitleDialog.jsx';
 import ReviewerDialog from './components/ReviewerDialog.jsx';
 import { ASK_EVERY_TIME, readyPick, settingsPick } from './reviewerRules.js';
@@ -191,6 +192,7 @@ export default function App() {
   const [loadState, setLoadState] = useState(null);
   // The move dialog: { issue, to } — `to` is null for «Mover a…», a machine for «↩ volver».
   const [moveDialog, setMoveDialog] = useState(null);
+  const [phoneIssue, setPhoneIssue] = useState(null);
   // The SDK/CLI/runner upgrade: its live state, and whether its dialog is open.
   const [upgrade, setUpgrade] = useState(null);
   const [upgradeDialog, setUpgradeDialog] = useState(false);
@@ -513,6 +515,7 @@ export default function App() {
     setCrView(null);
     setTaskDialog(null);
     setMoveDialog(null);
+    setPhoneIssue(null);
   };
 
   const selectProject = (id) => {
@@ -867,6 +870,10 @@ export default function App() {
   useEffect(() => {
     if (moveDialog && !movingTask) setMoveDialog(null);
   }, [moveDialog, movingTask]);
+  const phoneTask = phoneIssue === null ? null : visible.find((t) => t.issue === phoneIssue) ?? null;
+  useEffect(() => {
+    if (phoneIssue !== null && !phoneTask) setPhoneIssue(null);
+  }, [phoneIssue, phoneTask]);
 
   /**
    * «🚀 Arrancar tarea»: confirm, then the board works the task now. The
@@ -1471,6 +1478,7 @@ export default function App() {
           // Rethrown after saying it: the card's band holds «Iniciando…» until the push or the failure.
           onStartStack={(issue) => api.startStack(activeProject, issue).catch((e) => { say(e); throw e; })}
           onStopStack={(issue) => api.stopStack(activeProject, issue).catch(say)}
+          onPhone={setPhoneIssue}
           onDeleteWorktree={async (issue) => {
             const go = await ask({
               title: fill(t.app.deleteWorktree.title, { issue }), icon: 'trash',
@@ -1515,6 +1523,8 @@ export default function App() {
           onClose={() => setMoveDialog(null)}
         />
       )}
+
+      {phoneTask && <PhoneDialog key={phoneTask.issue} task={phoneTask} onClose={() => setPhoneIssue(null)} />}
 
       {modelsOpen && <ModelsDialog onClose={() => setModelsOpen(false)} />}
       {importOpen && (

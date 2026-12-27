@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import Icon from '../Icon.jsx';
 import { serviceUrl } from '../../serviceUrl.js';
 import { appState } from '../../appBand.js';
+import { hhmm } from '../../time.js';
 import { useStrings } from '../../i18n/useStrings.js';
 import { fill } from '../../i18n/index.js';
 
@@ -40,8 +41,8 @@ export function ServiceLink({ service, machine, className = '' }) {
  * with its cause, the servers lost in a restart, a stop that left something
  * running, and the start button with why it cannot be pressed.
  */
-export default function AppBand({ task, machine, hideStopped = false, onStartStack, onStopStack }) {
-  const t = useStrings().card.env;
+export default function AppBand({ task, machine, hideStopped = false, onPhone = null, onStartStack, onStopStack }) {
+  const { env: t, phone: tp } = useStrings().card;
   const whyId = useId();
   const app = appState(task);
   // «Iniciar app» pressed: held as sending until the server's push changes the
@@ -114,6 +115,14 @@ export default function AppBand({ task, machine, hideStopped = false, onStartSta
       {services.length > 0 && (
         <div className="tc-app-ports">
           {services.map((s) => <ServiceLink key={s.label} service={s} machine={machine} />)}
+          {kind === 'running' && onPhone && (
+            <button type="button" className="tc-app-port tc-app-phone" title={tp.openTitle}
+              aria-label={fill(task.phoneShare ? tp.openAriaOn : tp.openAria, { issue: task.issue, time: hhmm(task.phoneShare?.until) ?? '' })}
+              onClick={(e) => { e.stopPropagation(); onPhone(task.issue); }}>
+              <Icon name="smartphone" />
+              <span>{task.phoneShare ? fill(tp.onUntil, { time: hhmm(task.phoneShare.until) }) : tp.open}</span>
+            </button>
+          )}
         </div>
       )}
     </div>

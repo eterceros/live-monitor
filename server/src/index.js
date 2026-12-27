@@ -56,6 +56,7 @@ import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from '.
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
 import { startStackFresh, stopStack, publicStack, stackConfig } from './stack.js';
 import { repoStackEvents } from './repo-stack.js';
+import { phoneState, publicPhoneShare, openPhoneShare, closePhoneShare } from './phoneshare.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
 import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
@@ -391,7 +392,7 @@ const publicTask = (t, known = machines()) => {
     resolveConflicts: t.resolveConflicts ?? 'auto',
     resolveConflictsWanted: resolveConflictsWanted(t),
     conflictRun: t.conflictRun ?? null,
-    hasStack: hasStackOf(t), stack: publicStack(t.stack),
+    hasStack: hasStackOf(t), stack: publicStack(t.stack), phoneShare: publicPhoneShare(t),
     phaseModels: t.phaseModels ?? undefined,
     // A fix plan being made or remade right now; the bubble id and the
     // turned-down text stay on the server.
@@ -1898,6 +1899,18 @@ app.post('/api/projects/:project/tasks/:issue/places/:machine/delete', withTask(
 }));
 app.post('/api/projects/:project/tasks/:issue/stack/start', action((issue) => startStackFresh(issue)));
 app.post('/api/projects/:project/tasks/:issue/stack/stop', action((issue) => stopStack(issue)));
+// The task's app on a phone of the same network: off until a person opens it (`phoneshare.js`).
+app.get('/api/projects/:project/tasks/:issue/phone', withTask((task, _req, res) => {
+  res.set('Cache-Control', 'no-store').json(phoneState(task));
+}));
+app.post('/api/projects/:project/tasks/:issue/phone', withTask(async (task, req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store').json(await openPhoneShare(task, req.body ?? {}));
+  } catch (e) {
+    res.status(e.status ?? 500).json(errorBody(e));
+  }
+}));
+app.post('/api/projects/:project/tasks/:issue/phone/stop', withTask((task, _req, res) => res.json(closePhoneShare(task))));
 
 /**
  * The project chat a `/api/projects/:project/project-chats/:machine/…` route is

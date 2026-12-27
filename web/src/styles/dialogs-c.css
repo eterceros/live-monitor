@@ -110,3 +110,34 @@
   border-radius: var(--r-ctl); background: var(--tint-danger); color: var(--red); font-size: var(--fs-sm);
 }
 .decide-progress-stall p { flex: 1 1 200px; margin: 0; text-align: left; }
+
+/* --- The app on the phone ---------------------------------------------- */
+.phone-form { display: grid; gap: 12px; }
+.phone-form > label { display: grid; gap: 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.phone-form select {
+  height: var(--h-md); max-width: 100%; font: inherit; font-weight: 400; color: var(--text);
+  background: var(--surface-3); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 0 8px;
+}
+.phone-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.phone-form legend { padding: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.phone-address { display: flex; align-items: flex-start; gap: 8px; min-height: 40px; padding: 5px 0; overflow-wrap: anywhere; cursor: pointer; }
+.phone-address input { accent-color: var(--accent); }
+.phone-address small { display: block; color: var(--muted); font-size: var(--fs-xs); }
+.phone-share { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+/* A camera needs black on white, whatever the theme. */
+.phone-qr { flex: none; width: min(232px, 100%); height: auto; }
+.phone-qr-paper { fill: white; }
+.phone-qr-ink { fill: black; }
+.phone-share-text { flex: 1 1 200px; min-width: 0; }
+.phone-share-text p { margin: 0 0 8px; }
+.phone-url { font-family: var(--font-mono); font-size: var(--fs-xs); overflow-wrap: anywhere; user-select: all; }
+.phone-status { min-height: 1.4em; margin: 8px 0 0; font-size: var(--fs-sm); color: var(--text-2); }
+.phone-note { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--r-ctl); background: var(--tint-neutral); font-size: var(--fs-sm); }
+.phone-note h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: var(--fs-sm); }
+.phone-note h3 svg { flex: none; color: var(--amber); }
+.phone-note p, .phone-note ol { margin: 6px 0; }
+.phone-note ol { padding-left: 20px; }
+.phone-note summary { cursor: pointer; font-weight: 600; }
+.phone-note code { font-family: var(--font-mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.phone-note pre { margin: 6px 0; padding: 8px; white-space: pre-wrap; background: var(--surface-3); border-radius: var(--r-sm); user-select: all; }
+@media (pointer: coarse) { .phone-form select { height: 44px; } }

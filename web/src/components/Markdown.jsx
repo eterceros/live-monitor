@@ -13,7 +13,7 @@ import '../viewer/filerefs.css';
  * as often over plain http — a tailnet address, the LAN — as on localhost, so
  * the old `execCommand` path is the fallback that makes the button work there.
  */
-async function copyText(text) {
+export async function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) {
     try {
       await navigator.clipboard.writeText(text);

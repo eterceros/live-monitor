@@ -72,6 +72,9 @@
 .tc-app-port:hover { background: var(--tint-neutral-hover); }
 .tc-app-port.is-pending { background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text-2); }
 
+button.tc-app-port { border: 0; cursor: pointer; }
+.tc-app-phone { font-family: inherit; }
+
 /* serving: solid green, ink and sunk chips on it (--on-app: AA on --app) */
 .tc-app.is-running { background: var(--app); color: var(--on-app); }
 .tc-app.is-running .tc-app-port { background: var(--app-well); color: var(--on-app); }
