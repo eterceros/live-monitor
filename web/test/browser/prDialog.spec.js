@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // «Publicar PR» on a parked PR (#135): the window loads the body the board
 // would publish from GET …/pr/draft, lets you edit it, and sends it with the
@@ -9,7 +10,7 @@ async function open(page, { what = 'body', draft = { status: 200, json: { title:
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const posts = [];
-  await page.routeWebSocket('**/ws', () => {});
+  await mockSocket(page);
   await page.route('**/api/**', (r) => {
     const { pathname } = new URL(r.request().url());
     if (r.request().method() === 'GET' && pathname === '/api/projects/demo/tasks/2918/pr/draft') {

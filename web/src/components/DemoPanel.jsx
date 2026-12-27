@@ -37,7 +37,7 @@ function DemoPanelBody({ task, onClose, onStartStack, maximized = false, onMaxim
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    api.demo(task.project, task.issue).then((r) => { setSteps(r.demoSteps); setWrittenAt(r.demoStepsAt ?? null); setBusy(r.busy); });
+    api.demo(task.project, task.issue).then((r) => { setSteps(r.demoSteps); setWrittenAt(r.demoStepsAt ?? null); setBusy(r.busy); }).catch(() => {});
   }, [task.issue]);
 
   useEffect(() => {
@@ -46,7 +46,7 @@ function DemoPanelBody({ task, onClose, onStartStack, maximized = false, onMaxim
       api.demo(task.project, task.issue).then((r) => {
         if (r.demoSteps) { setSteps(r.demoSteps); setWrittenAt(r.demoStepsAt ?? null); }
         setBusy(r.busy);
-      });
+      }).catch(() => {}); // asked again in 3 s
     }, 3000);
     return () => clearInterval(id);
   }, [busy, task.issue]);

@@ -27,7 +27,7 @@ export default function LogPanel({ task, onClose, runId = null, onShowAll }) {
   const scrollRef = useRef(null);
 
   useEffect(() => {
-    api.log(task.project, task.issue).then((r) => setLog(r.log));
+    api.log(task.project, task.issue).then((r) => setLog(r.log)).catch(() => {});
     // By task, not by issue: two projects can both have a #12.
     const onLog = (ev) => {
       if (sameTask(ev.detail, task)) setLog((prev) => [...prev, ev.detail.entry]);

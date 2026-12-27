@@ -161,6 +161,16 @@ export default {
     text: 'Los chats, las tareas y los datos del proyecto se conservan y vuelven al volver a importarlo. Solo se quita de la lista de proyectos.',
     confirm: 'Quitar',
   },
+  hydrate: {
+    loading: 'Cargando la tarea completa…',
+    failed: 'No se pudo cargar la tarea completa: {error}',
+    // By the message `fetchTask` (hydrate.js) throws with.
+    reasons: {
+      cut: 'la conexión se cortó a medias',
+      timeout: 'el tablero dejó de responder',
+      unreadable: 'la respuesta no es una tarea (¿hay un proxy de por medio?)',
+    },
+  },
   side: {
     resize: 'Arrastra para cambiar el ancho',
     closePanel: 'Cerrar el panel',

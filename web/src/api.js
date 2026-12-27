@@ -1,6 +1,7 @@
 import { authHeaders, withToken } from './token.js';
 import { viewMessage, shouldSend } from './viewReport.js';
 import { noteBoardTime } from './boardClock.js';
+import { createBoardLink, fetchSnapshot } from './loadGuard.js';
 
 // The view this browser last wanted the server to know, and the last one that
 // went out on the current socket (reset on every reconnect, so it is resent).
@@ -34,27 +35,21 @@ export function reportLanguage(language) {
   flushLanguage();
 }
 
+/** One handler per message type, plus `onStatus(up)` and `onLoadState('slow' | 'ok' | 'failed')`. */
 export function connectWs(handlers) {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  let socket;
-  let alive = true;
-
-  const open = () => {
-    socket = new WebSocket(withToken(`${proto}://${location.host}/ws`));
-    liveSocket = socket;
-    sentView = null;
-    socket.onopen = () => { handlers.onStatus?.(true); flushView(); flushLanguage(); };
-    socket.onmessage = (ev) => {
-      noteBoardTime(ev.data, Date.now());
-      const msg = JSON.parse(ev.data);
-      handlers[msg.type]?.(msg);
-    };
-    socket.onclose = () => {
-      handlers.onStatus?.(false);
-      if (alive) setTimeout(open, 2000);
-    };
-  };
-  open();
+  const link = createBoardLink({
+    handlers,
+    // `snap=0`: the snapshot comes over HTTP, the socket only brings changes.
+    connect: () => {
+      liveSocket = new WebSocket(withToken(`${proto}://${location.host}/ws?snap=0`));
+      sentView = null;
+      return liveSocket;
+    },
+    load: (signal, onProgress) => fetchSnapshot('/api/tasks', authHeaders(), { signal, onProgress }),
+    onOpen: () => { flushView(); flushLanguage(); },
+    onData: (data) => noteBoardTime(data, Date.now()),
+  });
 
   return {
     // `project` and `issue` travel as two fields, never as a composite key:
@@ -62,6 +57,7 @@ export function connectWs(handlers) {
     // `owner` is a task, or a project-chat holder summary: a holder has no
     // issue, it travels as `owner: 'project'` plus its machine.
     sendChat(owner, chatId, text, attachments = [], { voice = false } = {}) {
+      const { socket } = link;
       if (socket?.readyState !== WebSocket.OPEN) return;
       const msg = owner.kind === 'project'
         ? { type: 'chat', project: owner.project, owner: 'project', machine: owner.machine, chatId, text, attachments }
@@ -70,10 +66,7 @@ export function connectWs(handlers) {
       if (voice) msg.voice = true;
       socket.send(JSON.stringify(msg));
     },
-    close() {
-      alive = false;
-      socket?.close();
-    },
+    close: () => link.close(),
   };
 }
 
@@ -113,11 +106,12 @@ async function send(url, body, method = 'POST', timeoutMs = 0) {
 /**
  * A GET that fails the way `send` fails: an `Error` carrying `.status` and
  * `.data`, so the caller can tell a refusal (403 from a phone) from a real
- * breakage without parsing the message.
+ * breakage without parsing the message. An answer cut half way, or a proxy's
+ * page, fails too: the callers read fields a `{}` would not have.
  */
 async function get(url) {
   const res = await fetch(url, { headers: authHeaders() });
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch((e) => { if (res.ok) throw e; return {}; });
   if (!res.ok) {
     const e = new Error(data.error ?? res.statusText);
     e.status = res.status;
@@ -160,10 +154,10 @@ async function loginCall(url, ticket, body) {
 }
 
 export const api = {
-  tasks: () => fetch('/api/tasks', { headers: authHeaders() }).then((r) => r.json()),
+  tasks: () => get('/api/tasks'),
   // The registry behind the project selector. The snapshot already carries it;
   // this is for a refresh after an import.
-  projects: () => fetch('/api/projects', { headers: authHeaders() }).then((r) => r.json()),
+  projects: () => get('/api/projects'),
   // Importing a project: the checkout path is the only thing the board cannot
   // deduce. Anything else sent is an answer to something it could not deduce.
   createProject: (body) => send('/api/projects', body),
@@ -185,11 +179,8 @@ export const api = {
   // here ever joins a name to a folder. Only loopback may ask: from a phone it
   // refuses with 403, and the dialog simply does not offer the browser.
   browse: (path = null) => get(`/api/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
-  log: (project, issue) => fetch(`${T(project, issue)}/log`, { headers: authHeaders() }).then((r) => r.json()),
-  chat: (owner, chatId) => fetch(
-    `${B(owner)}/chat${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ''}`,
-    { headers: authHeaders() },
-  ).then((r) => r.json()),
+  log: (project, issue) => get(`${T(project, issue)}/log`),
+  chat: (owner, chatId) => get(`${B(owner)}/chat${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ''}`),
   createChat: (owner, forkFrom = null) => send(`${B(owner)}/chats`, { forkFrom }),
   closeChat: (owner, chatId) => send(`${B(owner)}/chats/${chatId}/close`),
   reopenChat: (owner, chatId) => send(`${B(owner)}/chats/${chatId}/reopen`),
@@ -254,9 +245,9 @@ export const api = {
   setProjectReviewer: (project, body) => send(`/api/projects/${encodeURIComponent(project)}/reviewer`, body),
   decidePlan: (project, issue, body) => send(`${T(project, issue)}/plan/decide`, body),
   uploadAttachment: (owner, file) => send(`${B(owner)}/attachments`, file),
-  demo: (project, issue) => fetch(`${T(project, issue)}/demo`, { headers: authHeaders() }).then((r) => r.json()),
+  demo: (project, issue) => get(`${T(project, issue)}/demo`),
   generateDemo: (project, issue) => send(`${T(project, issue)}/demo`),
-  qa: (project, issue) => fetch(`${T(project, issue)}/qa`, { headers: authHeaders() }).then((r) => r.json()),
+  qa: (project, issue) => get(`${T(project, issue)}/qa`),
   runQa: (project, issue) => send(`${T(project, issue)}/qa/run`),
   stopQa: (project, issue) => send(`${T(project, issue)}/qa/stop`),
   setBrowserQa: (project, issue, mode) => send(`${T(project, issue)}/browser-qa`, { mode }),
@@ -314,8 +305,8 @@ export const api = {
   startTask: (project, issue) => send(`${T(project, issue)}/start`),
   setMode: (project, issue, mode) => send(`${T(project, issue)}/mode`, { mode }),
   setMachine: (project, issue, machine) => send(`${T(project, issue)}/machine`, { machine }),
-  machines: () => fetch('/api/machines', { headers: authHeaders() }).then((r) => r.json()),
-  models: () => fetch('/api/models', { headers: authHeaders() }).then((r) => r.json()),
+  machines: () => get('/api/machines'),
+  models: () => get('/api/models'),
   // Refreshes only the project that is open; with none, the body is empty.
   pollNow: (project) => send('/api/poll', project ? { project } : undefined, 'POST', POLL_TIMEOUT_MS),
   cancelPoll: () => send('/api/poll/cancel', undefined, 'POST', POLL_TIMEOUT_MS),
@@ -345,7 +336,7 @@ export const api = {
     send(`${T(project, issue)}/change-requests/${reviewId}/replies/${encodeURIComponent(threadId)}/explain`, body),
   discardCrReplies: (project, issue, reviewId) =>
     send(`${T(project, issue)}/change-requests/${reviewId}/discard-replies`),
-  preview: () => fetch('/api/preview', { headers: authHeaders() }).then((r) => r.json()),
+  preview: () => get('/api/preview'),
   createWorktree: (project, issue) => send(`${T(project, issue)}/worktree`),
   deleteWorktree: (project, issue) => send(`${T(project, issue)}/worktree/delete`),
   startStack: (project, issue) => send(`${T(project, issue)}/stack/start`),

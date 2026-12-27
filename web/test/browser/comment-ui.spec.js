@@ -4,6 +4,7 @@
 // are mocked: no real board is reached. Names and data are made up.
 import { test, expect } from '@playwright/test';
 import { LOCALES, applyLocale, strings } from '../../src/i18n/index.js';
+import { mockSnapshot, mockSocket } from './mockBoard.js';
 
 const P = 'demo';
 const SHOTS = process.env.COMMENT_UI_SHOTS ?? null;
@@ -69,7 +70,7 @@ const WAITING = Object.entries(SCENARIOS).filter(([, t]) => t.awaitingYou.length
 const theCr = (key) => SCENARIOS[key].changeRequests[0];
 
 const snapshot = (tasks) => ({
-  type: 'snapshot', tasks, projectChats: [], active: 1,
+  tasks, projectChats: [], active: 1,
   settings: { maxActiveTasks: 3, ceiling: 6, machineLimits: {}, projects: {} }, dataHealth: [], github: {}, models: [],
   poll: { running: false }, projects: [{ id: P, name: 'Demo' }], activeProject: P, machines: [{ name: 'local', kind: 'local' }],
   upgrade: null, quota: null, usage: null,
@@ -85,7 +86,7 @@ async function openBoard(page, { lang = 'es', theme = 'dark', tasks = ALL, refus
     localStorage.setItem('hfsmon-lang', JSON.stringify(l));
     localStorage.setItem('hfsmon-theme', JSON.stringify(th));
   }, [lang, theme]);
-  await page.routeWebSocket('**/ws', (ws) => { ws.send(JSON.stringify(snapshot(tasks))); });
+  await mockSocket(page);
   await page.route('**/api/**', (r) => {
     const req = r.request();
     if (req.method() !== 'GET') {
@@ -95,6 +96,7 @@ async function openBoard(page, { lang = 'es', theme = 'dark', tasks = ALL, refus
     }
     return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
+  await mockSnapshot(page, snapshot(tasks));
   await page.goto('/');
   await expect(page.locator('article.tc').first()).toBeVisible();
   return { sent, errors };

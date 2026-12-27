@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // The full-screen evidence viewer of the Browser QA panel, on a desktop and on
 // a touch phone. `SHOTS=1` also writes screenshots.
@@ -43,7 +44,7 @@ async function open(page) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(() => localStorage.setItem('hfsmon-lang', '"en"'));
-  await page.routeWebSocket('**/ws', () => {});
+  await mockSocket(page);
   await page.route('**/api/**', (route) => {
     const { pathname } = new URL(route.request().url());
     const file = pathname.split('/qa/evidence/')[1];

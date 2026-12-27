@@ -2,6 +2,7 @@
 // /api and /ws are mocked: no real board is reached. Names and data are made up.
 import { test, expect } from '@playwright/test';
 import { applyLocale, strings } from '../../src/i18n/index.js';
+import { mockSnapshot, mockSocket } from './mockBoard.js';
 
 const SHOTS = process.env.REPLIES_SHOTS ?? null;
 const P = 'demo';
@@ -28,15 +29,16 @@ const task = () => ({
 
 async function openDecide(page, t) {
   await page.addInitScript(() => { localStorage.setItem('hfsmon-lang', JSON.stringify('en')); });
-  await page.routeWebSocket('**/ws', (ws) => { ws.send(JSON.stringify(snapshot(t))); });
+  await mockSocket(page);
   await page.route('**/api/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
+  await mockSnapshot(page, snapshot(t));
   await page.goto('/');
   applyLocale('en');
   await page.locator('.kpi-await').click();
 }
 
 const snapshot = (t) => ({
-  type: 'snapshot', tasks: [t], projectChats: [], active: 0,
+  tasks: [t], projectChats: [], active: 0,
   settings: { maxActiveTasks: 3, ceiling: 6, machineLimits: {}, projects: {} }, dataHealth: [], github: {}, models: [],
   poll: { running: false }, projects: [{ id: P, name: 'Demo' }], activeProject: P, machines: [{ name: 'local', kind: 'local' }],
   upgrade: null, quota: null, usage: null,
@@ -49,9 +51,8 @@ async function openBoard(page, t = task(), answer = () => null) {
   const live = {};
   page.on('pageerror', (e) => errors.push(e.message));
   await page.addInitScript(() => { localStorage.setItem('hfsmon-lang', JSON.stringify('en')); });
-  await page.routeWebSocket('**/ws', (ws) => {
+  await mockSocket(page, (ws) => {
     live.push = (next) => ws.send(JSON.stringify({ type: 'task', task: next }));
-    ws.send(JSON.stringify(snapshot(t)));
   });
   await page.route('**/api/**', (r) => {
     const req = r.request();
@@ -63,6 +64,7 @@ async function openBoard(page, t = task(), answer = () => null) {
     }
     return r.fulfill({ status: reply?.status ?? 200, contentType: 'application/json', body: JSON.stringify(reply?.body ?? {}) });
   });
+  await mockSnapshot(page, snapshot(t));
   await page.goto('/');
   const card = page.locator('article.tc').first();
   await expect(card).toBeVisible();

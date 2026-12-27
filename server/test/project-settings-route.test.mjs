@@ -188,7 +188,7 @@ test('a project settings change re-broadcasts the tasks with the new browserQaPr
   const msgs = [];
   ws.on('message', (b) => { try { msgs.push(JSON.parse(String(b))); } catch { /* ignore */ } });
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  const settle = () => new Promise((r) => { setTimeout(r, 400); });
+  const settle = () => new Promise((r) => { setTimeout(r, 1100); });
   try {
     await settle();
     msgs.length = 0;

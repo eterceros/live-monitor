@@ -26,7 +26,7 @@ function* sources(dir) {
 
 test('publicTask no envía los planes que solo lee el pipeline', () => {
   const src = readFileSync(path.join(ROOT, 'server', 'src', 'index.js'), 'utf8');
-  for (const key of TRIMMED) assert.match(src, new RegExp(`\\n\\s+${key}: undefined,`), `${key} sale del estado`);
+  for (const key of [...TRIMMED, 'gaps']) assert.match(src, new RegExp(`\\n\\s+${key}: undefined,`), `${key} sale del estado`);
 });
 
 test('ninguna pantalla de la web lee los planes recortados', () => {
@@ -34,6 +34,8 @@ test('ninguna pantalla de la web lee los planes recortados', () => {
   for (const file of sources(path.join(ROOT, 'web', 'src'))) {
     const text = readFileSync(file, 'utf8');
     for (const key of TRIMMED) if (new RegExp(`\\b${key}\\b`).test(text)) readers.push(`${path.relative(ROOT, file)}: ${key}`);
+    // «gaps» is also a word and a label of the texts: only a task's own field counts.
+    if (/\b(?:t|x|task|\w+Task)\??\.gaps\b|\blastVerdict\b/.test(text)) readers.push(`${path.relative(ROOT, file)}: gaps`);
   }
   assert.deepEqual(readers, [], 'si una pantalla los necesita, hay que enviarlos (o pedirlos al abrir) y quitarlos de TRIMMED');
 });

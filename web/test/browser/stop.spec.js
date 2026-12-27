@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // «Detener»: the red button of a running task, its confirmation, the call it
 // makes, and a stopped task that says so without the red failure wording.
@@ -6,7 +7,7 @@ async function open(page, mount = '') {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const stops = [];
-  await page.routeWebSocket('**/ws', () => {});
+  await mockSocket(page);
   await page.route('**/api/**', (r) => {
     if (r.request().method() === 'POST' && /\/tasks\/\d+\/stop$/.test(r.request().url())) {
       stops.push(new URL(r.request().url()).pathname);

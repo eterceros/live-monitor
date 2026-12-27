@@ -161,6 +161,16 @@ export default {
     text: 'Chats, Aufgaben und Daten des Projekts bleiben erhalten und kommen beim erneuten Import zurück. Es wird nur aus der Projektliste entfernt.',
     confirm: 'Entfernen',
   },
+  hydrate: {
+    loading: 'Die vollständige Aufgabe wird geladen…',
+    failed: 'Die vollständige Aufgabe konnte nicht geladen werden: {error}',
+    // By the message `fetchTask` (hydrate.js) throws with.
+    reasons: {
+      cut: 'die Verbindung ist unterwegs abgebrochen',
+      timeout: 'das Board hat nicht mehr geantwortet',
+      unreadable: 'die Antwort ist keine Aufgabe (ist ein Proxy dazwischen?)',
+    },
+  },
   side: {
     resize: 'Ziehen, um die Breite zu ändern',
     closePanel: 'Panel schließen',

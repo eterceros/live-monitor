@@ -86,7 +86,8 @@ function BoardSkeleton() {
 export default function Board({
   tasks, query, parsed, doneTotal, projectChats = [], onOpenProjectChat,
   // Painted here, and kept out of `actions`, which goes on to every TaskCard.
-  loading = false, polling = false, onPollNow = null,
+  // `loadState` ('slow' | 'ok' | 'failed') says how the load is going, the first one or a reconnection's.
+  loading = false, loadState = null, polling = false, onPollNow = null,
   // «Ir» of the apps list (App.goToApp): the Completadas strip opens on the card's page.
   locateReq = null,
   ...actions
@@ -307,6 +308,13 @@ export default function Board({
         </nav>
       )}
 
+      {(loadState === 'slow' || loadState === 'failed') && (
+        <p className="board-search-hint" role="status">
+          {loadState === 'failed'
+            ? (loading ? t.board.loadFailed : t.board.staleFailed)
+            : (loading ? t.board.loadSlow : t.board.staleSlow)}
+        </p>
+      )}
       {loading && <BoardSkeleton />}
 
       {empty && (

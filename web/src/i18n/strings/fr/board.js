@@ -2,6 +2,10 @@
 export default {
   // Board.jsx
   loadingTasks: 'Chargement des tâches',
+  loadSlow: 'Le tableau est toujours en cours de chargement. La connexion est lente.',
+  loadFailed: 'Impossible de charger le tableau. Nouvelle tentative en cours.',
+  staleSlow: 'Les données ne sont peut-être pas à jour. Le tableau est toujours en cours d’actualisation.',
+  staleFailed: 'Les données ne sont peut-être pas à jour. Impossible d’actualiser le tableau. Nouvelle tentative en cours.',
   columnsNav: 'Colonnes',
   columnsLabel: 'Colonnes du tableau',
   noOpenTasks: 'Il n’y a aucune tâche ouverte dans ce projet.',

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { mockSocket } from './mockBoard.js';
 
 // The chat's look (design canvas, direction A), «Citar» and «Responder», against the
 // real panel mounted by panel.jsx with /api mocked.
@@ -9,7 +10,7 @@ const MESSAGES = [
 ];
 
 async function mount(page, messages = MESSAGES, claudes = 1) {
-  await page.routeWebSocket('**/ws', () => {});
+  await mockSocket(page);
   await page.route('**/api/**', (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/chat')) return route.fulfill({ json: { chat: messages } });
