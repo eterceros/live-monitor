@@ -345,7 +345,7 @@ test('without the key a connection lasts little and a device holds few; with it,
   assert.equal(await Promise.race([reader.read().then(() => 'ended', () => 'cut'), new Promise((r) => { setTimeout(r, 50, 'going'); })]), 'going');
 });
 
-test('a public network needs a confirmation, and one of unknown class says so', async () => {
+test('a network not known to be private needs a confirmation', async () => {
   const task = running();
   const code = (over) => openPhoneShare(task, { service: 'web', address: '127.0.0.1', minutes: 15, ...over }).then((s) => s.share.network, (e) => e.code);
   const network = () => phoneState(task).addresses[0].network;
@@ -364,9 +364,40 @@ test('a public network needs a confirmation, and one of unknown class says so', 
   assert.equal(await code(), 'private');
   forgetNetworks();
   phoneHooks.networks = async () => new Map();
-  assert.equal(await code(), 'unknown');
+  assert.equal(await code(), 'public_network', 'unknown');
+  assert.equal(await code({ confirmPublic: true }), 'unknown');
   phoneHooks.addresses = () => [{ ...HERE, kind: 'tailnet' }];
+  phoneHooks.networks = () => assert.fail('nothing to ask');
   assert.equal(network(), null, 'Tailscale encrypts the way');
+  assert.equal(await code(), null);
+});
+
+test('who accepts does not wait for Windows', async () => {
+  phoneHooks.networks = () => new Promise(() => {});
+  const { share } = await openPhoneShare(running(), { service: 'web', address: '127.0.0.1', minutes: 15, confirmPublic: true });
+  assert.equal(share.network, 'unknown');
+});
+
+test('out of date, «public» is still shown and «private» is not; another network is read again', async () => {
+  const task = running();
+  const network = () => phoneState(task).addresses[0].network;
+  const says = (kind) => { phoneHooks.networks = async () => new Map([['test', kind]]); };
+  await checkNetworks();
+  assert.equal(network(), 'private');
+  phoneHooks.now = () => realNow() + 61_000;
+  assert.equal(network(), 'checking');
+  says('public');
+  await checkNetworks();
+  phoneHooks.now = () => realNow() + 200_000;
+  assert.equal(network(), 'public');
+  says('private');
+  await checkNetworks();
+  assert.equal(network(), 'private');
+
+  phoneHooks.addresses = () => [HERE, { address: '10.0.0.9', name: 'other', kind: 'lan' }];
+  assert.equal(network(), 'checking', 'seconds later, on another network');
+  says('public');
+  await assert.rejects(open(task), { code: 'public_network' });
 });
 
 test('what Windows says of each interface; the worst one counts', () => {

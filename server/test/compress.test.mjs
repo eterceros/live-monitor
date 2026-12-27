@@ -50,6 +50,17 @@ const BROWSER = { 'accept-encoding': 'gzip, deflate, br, zstd' };
 /** The clock a minute on: what the build wrote is finished by then (ctime cannot be set back). */
 const aMinuteLater = (t) => t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
 
+test('only the page itself says that no other origin may frame it, also when it is not sent again', async (t) => {
+  const { get } = await board(t);
+  for (const url of ['/', '/index.html', '/?token=x']) {
+    const r = await get(url, BROWSER);
+    assert.equal(r.headers['content-security-policy'], "frame-ancestors 'self'", url);
+    const again = await get(url, { ...BROWSER, 'if-none-match': r.headers.etag });
+    assert.deepEqual([again.status, again.headers['content-security-policy']], [304, "frame-ancestors 'self'"]);
+  }
+  assert.equal((await get('/assets/index-abc.js', BROWSER)).headers['content-security-policy'], undefined);
+});
+
 test('an asset travels as brotli to a browser, immutable, with its type', async (t) => {
   const { get } = await board(t);
   aMinuteLater(t);

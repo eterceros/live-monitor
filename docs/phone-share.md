@@ -26,7 +26,8 @@ The app sees `Host` and `Origin` as if it had been opened on its own machine
 | The app receives the board's access cookie | Browsers share cookies between ports of one address. The relay removes the board's cookie and its own before the app sees the request. |
 | The app's page writes to the board with that cookie | The board refuses writes and WebSockets whose `Origin` has a port of `config.stack.portRange`, shared or not: the page stays loaded on the phone after its share ends or the board restarts. The only exception is an `Origin` equal to the request's `Host`, which is a board running as a task's app. |
 | Someone holds connections open without the key | 20 per device and 10 seconds each; a refused WebSocket is closed whole. |
-| The key is captured on a public network | The board asks Windows how it classes the network. On a public one it opens only after the person confirms; when the class cannot be known, the dialog says so. |
+| The key is captured on a public network | The board asks Windows how it classes the network. Unless it is private, or the way is Tailscale, it opens only after the person confirms; also while the class is not known yet. |
+| The app's page frames the board to steal clicks | The board's own page is sent with `frame-ancestors 'self'`: a page of another port cannot frame it. |
 
 ## What remains
 

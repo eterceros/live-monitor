@@ -49,7 +49,7 @@ export default function PhoneDialog({ task, onClose }) {
   const [service, setService] = useState(null);
   const [address, setAddress] = useState(null);
   const [minutes, setMinutes] = useState(null);
-  const [confirmed, setConfirmed] = useState(null);   // the public address the person accepted
+  const [confirmed, setConfirmed] = useState(null);   // the address whose risk the person accepted
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [note, setNote] = useState('');
@@ -70,14 +70,15 @@ export default function PhoneDialog({ task, onClose }) {
     return () => { gone = true; };
   }, [task.project, task.issue, mark]);
 
-  // The class of the networks comes late (Windows takes seconds to say it).
-  const checking = Boolean(state && !state.share && state.addresses.some((a) => a.network === 'checking'));
+  // The class of the networks comes late (Windows takes seconds to say it), and
+  // the one shown first may be out of date.
+  const choosing = Boolean(state && !state.share);
   useEffect(() => {
-    if (!checking) return undefined;
+    if (!choosing) return undefined;
     let gone = false;
     api.phone(task.project, task.issue, { wait: true }).then((s) => { if (!gone) take(s); }, (e) => { if (!gone) failed(e); });
     return () => { gone = true; };
-  }, [task.project, task.issue, checking]);
+  }, [task.project, task.issue, choosing]);
 
   const run = async (call) => {
     setBusy(true);
@@ -85,7 +86,7 @@ export default function PhoneDialog({ task, onClose }) {
     setNote('');
     try { take(await call()); } catch (e) {
       failed(e);
-      // It became public after this window read it: show the warning to accept.
+      // It stopped being private after this window read it: show the warning to accept.
       if (e.data?.code === 'public_network') await api.phone(task.project, task.issue).then(take, () => null);
     } finally { setBusy(false); }
   };
@@ -96,8 +97,10 @@ export default function PhoneDialog({ task, onClose }) {
   const pickedService = services.find((s) => s.name === service) ?? services.find((s) => s.healthy) ?? services[0];
   const pickedAddress = addresses.find((a) => a.address === address) ?? addresses[0];
   const network = pickedAddress?.network;
-  const accepted = network === 'public' && confirmed === pickedAddress.address;
-  const can = state?.running && pickedService && pickedAddress && network !== 'checking' && (network !== 'public' || accepted);
+  // Not known to be private (public, unknown, still being read): the person decides, without waiting.
+  const risky = ['public', 'unknown', 'checking'].includes(network);
+  const accepted = risky && confirmed === pickedAddress.address;
+  const can = state?.running && pickedService && pickedAddress && (!risky || accepted);
   const enable = () => run(() => api.phoneOpen(task.project, task.issue, {
     service: pickedService.name, address: pickedAddress.address, minutes: minutes ?? state.defaultMinutes, confirmPublic: accepted,
   }));
@@ -140,11 +143,9 @@ export default function PhoneDialog({ task, onClose }) {
                 </label>
               ))}
             </fieldset>
-            {network === 'checking' && <p className="phone-note" role="status">{t.network.checking}</p>}
-            {network === 'unknown' && <p className="phone-note" role="status">{t.network.unknown}</p>}
-            {network === 'public' && (
-              <div className="phone-note phone-public" role="alert">
-                <p><Icon name="alert-triangle" /> {t.network.public}</p>
+            {risky && (
+              <div className="phone-note phone-public" role={network === 'public' ? 'alert' : 'status'}>
+                <p><Icon name="alert-triangle" /> {t.network[network]}</p>
                 <label>
                   <input type="checkbox" checked={accepted} onChange={(e) => setConfirmed(e.target.checked ? pickedAddress.address : null)} />
                   <span>{t.network.confirm}</span>

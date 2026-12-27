@@ -91,16 +91,19 @@ export const phoneHooks = {
   addresses: () => phoneAddresses(), networks: readNetworks, now: () => Date.now(), keylessMs: 10_000,
 };
 
-let networks = null;          // { at, byName }
+let networks = null;          // { at, where, byName }
 let readingNetworks = null;
-const networksFresh = () => networks !== null
+/** The addresses the class was read with: others mean that the network may be another. */
+const whereNow = () => phoneHooks.addresses().map((a) => `${a.name} ${a.address}`).join('\n');
+const networksFresh = () => networks !== null && networks.where === whereNow()
   && phoneHooks.now() - networks.at < NETWORKS_MS[[...networks.byName.values()].includes('public') ? 'public' : 'private'];
 
 /** Learns the class of the networks, unless it was read a moment ago. */
 export async function checkNetworks() {
   if (networksFresh()) return;
+  const where = whereNow();
   readingNetworks ??= phoneHooks.networks()
-    .then((byName) => { networks = { at: phoneHooks.now(), byName }; })
+    .then((byName) => { networks = { at: phoneHooks.now(), where, byName }; })
     .finally(() => { readingNetworks = null; });
   await readingNetworks;
 }
@@ -111,7 +114,9 @@ export const forgetNetworks = () => { networks = null; };
 /** 'public', 'private', 'unknown', 'checking', or null for Tailscale, which encrypts the way. */
 function networkOf({ name, kind }) {
   if (kind === 'tailnet') return null;
-  return networksFresh() ? networks.byName.get(name) ?? 'unknown' : 'checking';
+  const last = networks?.where === whereNow() ? networks.byName.get(name) ?? 'unknown' : 'checking';
+  // Out of date, only the class that asks for care is still believed.
+  return networksFresh() || last === 'public' ? last : 'checking';
 }
 
 // --- the shares --------------------------------------------------------------
@@ -221,10 +226,13 @@ export async function openPhoneShare(task, { service, address, minutes = DEFAULT
   const local = machines().local;
   let port = null;
   try {
-    // Who accepted a public network has nothing left to be asked.
-    if (confirmPublic !== true) await checkNetworks();
-    const network = confirmPublic === true ? 'public' : networkOf(from);
-    if (network === 'public' && confirmPublic !== true) throw refuse('public_network', 'That network is public: confirm it first');
+    // Who accepted the risk does not wait for the class; Tailscale has none.
+    if (confirmPublic !== true && from.kind !== 'tailnet') await checkNetworks();
+    const known = networkOf(from);
+    const network = known === 'checking' ? 'unknown' : known;
+    if (confirmPublic !== true && (network === 'public' || network === 'unknown')) {
+      throw refuse('public_network', 'That network is public, or its class is not known: confirm it first');
+    }
     if (!(await accepts(Number(target.port), target.hostname))) throw refuse('not_answering', 'The app does not answer on its port');
     // An app that listens on every interface was reachable without this, and stays so.
     const openPort = isLoopback(target.hostname) && await accepts(Number(target.port), address);
