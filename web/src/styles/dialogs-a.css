@@ -146,6 +146,20 @@
 .import-project .import-problems { margin: 6px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--red); }
 .import-project .import-problems li { padding: 1px 0; overflow-wrap: anywhere; }
 
+/* How the board starts the app: also shown from the projects dialog. */
+.import-project .start-recipe { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.import-project .start-recipe-state { margin: 0; font-size: var(--fs-md); }
+.import-project .start-recipe .import-hint { margin: 0; overflow-wrap: anywhere; }
+.import-project .start-recipe-notes { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--muted); }
+.import-project .start-recipe-notes li { padding: 2px 0; overflow-wrap: anywhere; }
+.import-project .start-recipe-notes .is-missing { color: var(--red); }
+.import-project .start-recipe-service {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--r-md);
+}
+.import-project .start-recipe textarea { font-family: var(--font-mono); font-size: var(--fs-sm); resize: vertical; }
+.import-project .start-recipe-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
 /* The folder browser lives inside the same dialog, under the path field. */
 .import-project .dlg-a-browse-toggle { margin: -6px 0 10px; }
 .import-project .browse-panel {

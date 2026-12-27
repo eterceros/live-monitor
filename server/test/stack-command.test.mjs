@@ -662,3 +662,87 @@ test('a late exit from a replaced stack leaves the new one alone', async () => {
     await stopStack(t.issue);
   });
 });
+
+test('{port:<service>} hands one service the port of the other, whichever starts first, in two tasks at once', async () => {
+  const stack = {
+    healthTimeoutMinutes: 1, portRange: PORTS,
+    services: {
+      web: { label: 'Web', command: 'node srv.cjs web {port} {port:api}', env: { SEEN_PORT: 'http://127.0.0.1:{port:api}/api' } },
+      api: { label: 'Api', command: 'node srv.cjs api', portEnv: 'MOCK_PORT', env: { SEEN_PORT: '{port:web}' } },
+    },
+  };
+  const wts = [worktree('wt-pair-1'), worktree('wt-pair-2')];
+  const pair = wts.map(taskIn);
+  await withStack(stack, async () => {
+    await Promise.all(pair.map((t) => ensureStackRunning(t.issue, { timeoutMs: START_MS })));
+    const ports = pair.flatMap((t) => Object.values(t.stack.services).map((s) => s.port));
+    assert.equal(new Set(ports).size, 4, 'no two services share a port');
+    for (const [i, t] of pair.entries()) {
+      const { web, api } = t.stack.services;
+      const seen = await rec(wts[i], 'web');
+      assert.deepEqual(seen.argv, [String(web.port), String(api.port)]);
+      assert.equal(seen.seen, `http://127.0.0.1:${api.port}/api`);
+      assert.equal((await rec(wts[i], 'api')).seen, String(web.port));
+    }
+    for (const t of pair) await stopStack(t.issue);
+    for (const port of ports) assert.ok(await until(() => closed(port)), `${port} is free after the stop`);
+  });
+});
+
+test('a port taken for a service that never started is given back', async () => {
+  const t = taskIn(worktree('wt-pair-fail'));
+  // Only two ports, out of every other test's range: a leaked one leaves none for the next start.
+  const from = 29200 + (process.pid % 40) * 2;
+  await withStack({
+    portRange: { from, to: from + 1 },
+    services: { web: { label: 'Web', binName: 'nope', env: { SEEN_PORT: '{port:api}' } }, api: { label: 'Api', command: 'x' } },
+  }, async () => {
+    for (let round = 0; round < 2; round++) {
+      startStack(t.issue);
+      assert.ok(await until(() => t.stack.status === 'error'));
+      assert.match(t.stack.error, /not found after building/);
+      await stopStack(t.issue);
+    }
+  });
+});
+
+test('healthAny: a 404 is an answer, a 500 is not; without it only a success counts', async () => {
+  const wt = worktree('wt-health-any');
+  writeFileSync(path.join(wt, 'code.cjs'), "const c = Number(process.argv[3]); require('http').createServer((q, r) => { r.statusCode = c; r.end(); }).listen(process.argv[2], '127.0.0.1');");
+  for (const [code, healthAny, healthy] of [[404, true, true], [500, true, false], [404, undefined, false]]) {
+    const t = taskIn(wt);
+    await withStack({ healthTimeoutMinutes: healthy ? 1 : 0.03, portRange: PORTS, services: { app: { label: 'App', command: `node code.cjs {port} ${code}`, healthAny } } }, async () => {
+      startStack(t.issue);
+      assert.ok(await until(() => t.stack.status !== 'starting', 60_000), 'the start ended');
+      assert.equal(t.stack.services.app.healthy, healthy, `${code} ${healthAny}`);
+      await stopStack(t.issue);
+    });
+  }
+});
+
+test('installFolders: a lockfile that changes in one of them installs again', async () => {
+  const wt = worktree('wt-install-folders');
+  const t = taskIn(wt);
+  const stack = { ...base(), installFolders: ['svc'] };
+  const count = () => readFileSync(path.join(wt, 'app', 'installs.txt'), 'utf8').length;
+  const cycle = async () => { await ensureStackRunning(t.issue, { timeoutMs: START_MS }); collect(wt); await stopStack(t.issue); };
+  writeFileSync(path.join(wt, 'app', 'svc', 'yarn.lock'), '1');
+  await withStack(stack, async () => {
+    await cycle();
+    await cycle();
+    assert.equal(count(), 1);
+    writeFileSync(path.join(wt, 'app', 'svc', 'yarn.lock'), '2');
+    await cycle();
+    assert.equal(count(), 2);
+  });
+});
+
+test('the validation covers what a front end and its backend declare', () => {
+  const services = { web: { command: 'x {port:api}' }, api: { command: 'y', healthAny: true } };
+  assert.equal(stackProblem({ services, installFolders: ['a', 'b/c'] }), null);
+  assert.match(stackProblem({ services: { web: services.web } }), /\{port:api\}/);
+  assert.match(stackProblem({ services: { web: { command: 'x', env: { A: '{port:nope}' } } } }), /nope/);
+  assert.match(stackProblem({ services: { web: { command: 'x', healthAny: 'yes' } } }), /healthAny/);
+  assert.match(stackProblem({ services, installFolders: ['../x'] }), /installFolders/);
+  assert.match(stackProblem({ services, installFolders: 'x' }), /installFolders/);
+});

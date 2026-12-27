@@ -168,6 +168,10 @@ export const api = {
   leftoverSize: (id) => send('/api/leftovers/size', { id }),
   deleteLeftover: (id, force) => send('/api/leftovers/delete', { id, force }),
   removeProject: (id) => send(`/api/projects/${encodeURIComponent(id)}`, undefined, 'DELETE'),
+  // How the board starts a project's app: the recipe in force and the one its
+  // files suggest. `stack: null` removes the project's own.
+  startRecipe: (id) => get(`/api/projects/${encodeURIComponent(id)}/start-recipe`),
+  saveStartRecipe: (id, stack) => send(`/api/projects/${encodeURIComponent(id)}/start-recipe`, { stack }),
   // The GitHub accounts `gh` has a session for, and the one a project works
   // as (`null`: the active account). The answer may carry `warnings`.
   ghAccounts: (repoPath = null) => get(`/api/gh-accounts${repoPath ? `?repoPath=${encodeURIComponent(repoPath)}` : ''}`),

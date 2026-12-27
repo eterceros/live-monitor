@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { accountWarningText, accountLabel } from './ManageProjectsDialog.jsx';
 import { dismissOf } from '../projectMachines.js';
+import StartRecipe from './StartRecipe.jsx';
 
 /**
  * Importing a project: one obligatory field, the local checkout's path.
@@ -62,6 +63,8 @@ export default function ImportProjectDialog({ onClose, onImported, defaultAssign
   // Imported, but with what stands between it and its GitHub account (no gh
   // session, a remote that pushes as somebody else): shown before closing.
   const [imported, setImported] = useState(null);
+  // How the board will start its app, shown before closing so it can be corrected.
+  const [recipe, setRecipe] = useState(null);
   // The folder browser, offered only where the board itself runs. `here` is
   // the listing being shown: `{ path, parent, entries, truncated }`.
   const [canBrowse, setCanBrowse] = useState(false);
@@ -143,10 +146,12 @@ export default function ImportProjectDialog({ onClose, onImported, defaultAssign
       }
       const created = await api.createProject(body);
       if (!alive.current) return;
-      const { warnings, ...project } = created?.project ?? created ?? {};
-      if (Array.isArray(warnings) && warnings.length) {
+      const { warnings, startRecipe, ...project } = created?.project ?? created ?? {};
+      const hasWarnings = Array.isArray(warnings) && warnings.length > 0;
+      if (hasWarnings || startRecipe) {
         setImported(project);
-        setProblems(warnings.map((w) => accountWarningText(t, w)).filter(Boolean));
+        setRecipe(startRecipe ?? null);
+        if (hasWarnings) setProblems(warnings.map((w) => accountWarningText(t, w)).filter(Boolean));
         return;
       }
       onImported(project);
@@ -301,12 +306,13 @@ export default function ImportProjectDialog({ onClose, onImported, defaultAssign
       )}
 
       {error && <p className="import-error" aria-live="polite">{error}</p>}
-      {imported && <p className="import-error" aria-live="polite">{t.topbar.importProject.warnings}</p>}
+      {imported && problems.length > 0 && <p className="import-error" aria-live="polite">{t.topbar.importProject.warnings}</p>}
       {problems.length > 0 && (
         <ul className="import-problems">
           {problems.map((p, i) => <li key={i}>{p}</li>)}
         </ul>
       )}
+      {imported && recipe && <StartRecipe project={imported.id} recipe={recipe} onSaved={setRecipe} />}
     </Dialog>
   );
 }

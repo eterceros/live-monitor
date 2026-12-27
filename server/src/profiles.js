@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AUTO_INSTALL } from './pkgmanager.js';
+import { hasWebApp } from './webstart.js';
 
 /**
  * @typedef {Object} Profile
@@ -32,7 +33,8 @@ export const PROFILES = Object.freeze({
     id: 'node-web',
     label: 'Aplicación web Node',
     // Only the install step: test commands are never invented, see
-    // `detectTestScript`.
+    // `detectTestScript`. `stack` starts empty: importing fills it with what
+    // `webstart.js` reads in the project, when that is enough to start it.
     overrides: { e2e: { installCommand: AUTO_INSTALL }, stack: null, qa: null },
   },
   python: {
@@ -134,6 +136,8 @@ function hasAidlcMarker(repoPath) {
  *   any other `package.json` is `node-web`;
  * - `pyproject.toml` / `requirements*.txt` / `setup.py` is `python`;
  * - `Cargo.toml` / `go.mod` is `cli-lib`;
+ * - a front end or a NestJS application in some folder, with no manifest at the
+ *   root, is `node-web` too;
  * - nothing but markdown and other non-code files is `docs-research`;
  * - an empty directory (or one holding only `.git`), or an unreadable path, is `blank`.
  *
@@ -160,6 +164,7 @@ export function detectProfile(repoPath) {
     return 'python';
   }
   if (files.includes('Cargo.toml') || files.includes('go.mod')) return 'cli-lib';
+  if (hasWebApp(repoPath)) return 'node-web';
 
   const isDocFile = (n) => /\.(md|markdown|txt|rst|adoc)$/i.test(n) || /^(LICENSE|COPYING)/i.test(n);
   const isHidden = (n) => n.startsWith('.');

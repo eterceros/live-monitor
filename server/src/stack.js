@@ -2,7 +2,7 @@ import { store } from './store.js';
 import { StoppedByUser, outsideRunControl } from './stop.js';
 import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';
-import { serviceEnv } from './stack-env.js';
+import { serviceEnv, fillPorts, portsNamed } from './stack-env.js';
 import { taskEnv, isTaskWorktree } from './taskenv.js';
 import { recordComposeProjects } from './taskdocker.js';
 import { configSectionFor, projectOf } from './projects.js';
@@ -189,6 +189,10 @@ export function stackProblem(stack) {
   for (const key of ['installCommand', 'buildCommand']) {
     if (stack[key] !== undefined && !str(stack[key])) return `${key} debe ser un texto no vacío`;
   }
+  if (stack.installFolders !== undefined) {
+    if (!Array.isArray(stack.installFolders)) return 'installFolders debe ser una lista de carpetas';
+    for (const dir of stack.installFolders) if (badRelativeDir(dir)) return `installFolders ${badRelativeDir(dir)}`;
+  }
   for (const key of ['installTimeoutMinutes', 'buildTimeoutMinutes', 'healthTimeoutMinutes']) {
     if (stack[key] !== undefined && !(Number.isFinite(stack[key]) && stack[key] > 0)) return `${key} debe ser un número positivo`;
   }
@@ -220,11 +224,19 @@ export function stackProblem(stack) {
     if (spec.env !== undefined && (typeof spec.env !== 'object' || spec.env === null || Array.isArray(spec.env))) {
       return `el servicio «${name}»: env debe ser un objeto`;
     }
+    if (spec.healthAny !== undefined && typeof spec.healthAny !== 'boolean') return `el servicio «${name}»: healthAny debe ser true o false`;
+    const unknown = otherPorts(spec).find((other) => !Object.hasOwn(services, other));
+    if (unknown !== undefined) return `el servicio «${name}» usa {port:${unknown}}, y «${unknown}» no es ninguno de los servicios (${Object.keys(services).join(', ')})`;
   }
   if (stack.primary !== undefined && !Object.hasOwn(services, stack.primary)) {
     return `primary «${stack.primary}» no es ninguno de los servicios (${Object.keys(services).join(', ')})`;
   }
   return null;
+}
+
+/** The services whose port this one is told, wherever its recipe names them. */
+function otherPorts(spec) {
+  return [spec.command, spec.stopCommand, ...Object.values(spec.env ?? {})].flatMap(portsNamed);
 }
 
 /** The service names in launch order: `primary` first, then the declared order. */
@@ -371,6 +383,10 @@ export function startStack(issue) {
   void (async () => {
     const log = (l) => store.addLog(task, 'stack', l);
     let cleanupFailed = false;
+    // The port of each service, by name. One is taken when its service starts,
+    // or earlier when another service has to be told it.
+    const ports = {};
+    const portOf = async (name) => (ports[name] ??= await findFreePort(machine, stack));
     try {
       if (owed.length) {
         const failures = await runPendingStops(task, log);
@@ -410,7 +426,8 @@ export function startStack(issue) {
 
       for (const name of serviceOrder(stack)) {
         const spec = stack.services[name];
-        const port = await findFreePort(machine, stack);
+        const port = await portOf(name);
+        for (const other of otherPorts(spec)) await portOf(other);
         log(`${spec.label}: free port ${port}`);
         task.stack.services[name] = {
           // `url` is how this board reaches the server for health checks —
@@ -425,7 +442,7 @@ export function startStack(issue) {
           healthy: false,
         };
         store.touch(task);
-        await launch(task, machine, name, spec, port, log, extraEnv[name], stack, stackCwd);
+        await launch(task, machine, name, spec, port, log, extraEnv[name], stack, stackCwd, ports);
       }
 
       await waitHealthy(task, log, stack);
@@ -440,6 +457,9 @@ export function startStack(issue) {
       if (task.stack) await recordComposeProjects(task, machine);
       if (!cleanupFailed && task.stack) await runPendingStops(task, log).catch(() => {});
       await stopProcesses(key);
+      // A port taken for a service that never got to start has no record to be
+      // released by when the stack is stopped.
+      releasePorts(machine, Object.entries(ports).filter(([name]) => !task.stack?.services?.[name]).map(([, port]) => port));
       task.stack = { ...(task.stack ?? {}), status: 'error', error: e.message };
       store.addLog(task, 'stack', `⚠️ ${e.message}`);
       store.touch(task);
@@ -488,7 +508,8 @@ async function ownEnv(task, machine) {
 /**
  * Runs `installCommand` once per worktree. The marker lives in the worktree's
  * git dir (invisible to git, to `wipCommit` and to machine moves) and stores a
- * hash of the lockfile in `cwd`, so a changed lockfile installs again.
+ * hash of the lockfile in `cwd` (and of those in `installFolders`), so a changed
+ * lockfile installs again.
  */
 async function installDependencies(task, machine, log, stack, stackCwd) {
   if (!stack.installCommand) return;
@@ -497,6 +518,15 @@ async function installDependencies(task, machine, log, stack, stackCwd) {
     const file = machine.path.join(stackCwd, name);
     if (await machine.fs.exists(file)) {
       lock = createHash('sha256').update(await machine.fs.readFile(file, 'utf8')).digest('hex');
+      break;
+    }
+  }
+  // Folders that install on their own, each with its own lockfile.
+  for (const dir of stack.installFolders ?? []) {
+    for (const name of LOCKFILES) {
+      const file = machine.path.join(underWorktree(machine, stackCwd, dir), name);
+      if (!(await machine.fs.exists(file))) continue;
+      lock = createHash('sha256').update(`${lock}\n${dir}\n${await machine.fs.readFile(file, 'utf8')}`).digest('hex');
       break;
     }
   }
@@ -523,9 +553,9 @@ async function installDependencies(task, machine, log, stack, stackCwd) {
   if (marker) await machine.fs.writeFile(marker, stamp);
 }
 
-async function launch(task, machine, name, spec, port, log, extra, stack, stackCwd = task.worktreePath) {
+async function launch(task, machine, name, spec, port, log, extra, stack, stackCwd = task.worktreePath, ports = {}) {
   // The project's own settings win over the task's.
-  const env = { ...await ownEnv(task, machine), ...serviceEnv(name, spec, port, extra) };
+  const env = { ...await ownEnv(task, machine), ...serviceEnv(name, spec, port, extra, ports) };
   const tag = (spec.label ?? name).toLowerCase();
   const cwd = spec.cwd ? underWorktree(machine, stackCwd, spec.cwd) : stackCwd;
   let bin;
@@ -534,7 +564,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
     // A command service goes through the machine's own shell: `npm` is
     // `npm.cmd` on Windows. The wrapping quotes are cmd's `/s` convention
     // (see `windowsVerbatimArguments` in `LocalDaemons.spawn`).
-    const command = String(spec.command).replaceAll('{port}', String(port));
+    const command = fillPorts(String(spec.command), port, ports);
     if (machine.platform === 'win32') { bin = 'cmd.exe'; args = ['/d', '/s', '/c', `"${command}"`]; }
     else { bin = 'sh'; args = ['-c', command]; }
   } else {
@@ -552,7 +582,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   // survives a board restart.
   if (spec.stopCommand !== undefined) {
     task.stack.services[name].stop = {
-      command: String(spec.stopCommand).replaceAll('{port}', String(port)),
+      command: fillPorts(String(spec.stopCommand), port, ports),
       cwd,
       env,
       timeoutMs: (spec.stopTimeoutSeconds ?? DEFAULT_STOP_SECONDS) * 1000,
@@ -636,11 +666,15 @@ async function waitHealthy(task, log, stack) {
   }
 }
 
-/** One service answering its health path right now, within a few seconds. */
+/**
+ * One service answering its health path right now, within a few seconds. With
+ * `healthAny` any answer but a server error counts: an API often has nothing at
+ * `/`, and its 404 already proves it is listening.
+ */
 async function answers(svc, spec) {
   try {
     const res = await fetch(`${svc.url}${spec.healthPath ?? '/'}`, { signal: AbortSignal.timeout(4000) });
-    return res.ok;
+    return spec.healthAny ? res.status < 500 : res.ok;
   } catch {
     return false;
   }

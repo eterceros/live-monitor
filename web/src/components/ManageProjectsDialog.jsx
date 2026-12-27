@@ -6,6 +6,7 @@ import { hostsProject, cloneState, cloneActions } from '../projectMachines.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { api } from '../api.js';
 import { fill } from '../i18n/index.js';
+import { StartRecipeDialog } from './StartRecipe.jsx';
 
 /**
  * How an account is shown: `@login — email` when the board knows the email it
@@ -145,6 +146,8 @@ export default function ManageProjectsDialog({
   // The login a project without its own account works as, named on that option.
   const [current, setCurrent] = React.useState(null);
   const [notes, setNotes] = React.useState({});
+  // The project whose start recipe is open, in place of the grid.
+  const [recipeOf, setRecipeOf] = React.useState(null);
   React.useEffect(() => {
     api.ghAccounts().then((r) => {
       setAccounts(Array.isArray(r?.accounts) ? r.accounts : []);
@@ -173,6 +176,8 @@ export default function ManageProjectsDialog({
     ? [...accounts, { login: x.ghUser, email: null }]
     : accounts);
   const currentAccount = current ? accounts.find((a) => a.login === current) ?? { login: current, email: null } : null;
+
+  if (recipeOf) return <StartRecipeDialog project={recipeOf.id} name={recipeOf.name || recipeOf.id} onClose={() => setRecipeOf(null)} />;
 
   return (
     <Dialog
@@ -233,6 +238,9 @@ export default function ManageProjectsDialog({
                   project={x.id} name={name} hasRunners={hasRunners}
                   machineStatus={machineStatus} onInstall={onInstall}
                 />
+                <button type="button" className="btn btn-sm pm-recipe" aria-label={`${t.topbar.startRecipe.open}: ${name}`} onClick={() => setRecipeOf(x)}>
+                  {t.topbar.startRecipe.open}
+                </button>
                 <div className="pm-card-actions">
                   <button type="button" className="btn btn-md" onClick={() => { onSelect?.(x.id); onClose?.(); }}>
                     <Icon name="folder-git"/> {m.open}
