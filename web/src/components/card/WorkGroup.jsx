@@ -74,7 +74,7 @@ export default function WorkGroup({ task, m, h, compact = false, variant = 'expa
           {task.qaBusy && <LiveDot />}
         </button>
       </div>
-      {onA11y && (
+      {onA11y && task.hasStack && (
         <div className="tcw-row">
           <button type="button" className="btn btn-sm tcw-btn" onClick={() => onA11y(task.issue)} title={t.a11y.buttonTitle}>
             <Icon name="accessibility" /> <span>{t.a11y.button}</span>

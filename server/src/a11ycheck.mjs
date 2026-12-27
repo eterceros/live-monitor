@@ -135,14 +135,18 @@ async function checkPage(browser, job, target, size, ctx) {
     await settle(page);
     const landed = pathOf(page.url());
     const asksPassword = await page.locator('input[type="password"]:visible').count() > 0;
+    // A redirect may leave the application, even to the same path elsewhere: that site is not examined.
+    const left = () => new URL(page.url()).origin !== new URL(target.url).origin;
+    const outside = () => ({ page: target.page, size, outcome: asksPassword || LOGIN_PATH.test(page.url()) ? 'login' : 'outside', landed: page.url() });
+    if (left()) return outside();
     if (screenOf(landed) !== screenOf(pathOf(target.url))) {
       out.landed = landed;
-      if (new URL(page.url()).origin !== new URL(target.url).origin) return { ...out, outcome: asksPassword || LOGIN_PATH.test(page.url()) ? 'login' : 'outside', landed: page.url() };
       if (asksPassword) return { ...out, outcome: 'login' };
     } else if (asksPassword && !LOGIN_PATH.test(landed)) out.signIn = true;
     // A dev server may reload the page once while it prepares its modules.
     const look = () => inTime(inspect(page, ctx.axeSource, ctx.locale), PAGE_MS * 2);
-    const found = await look().catch((e) => { if (/context was destroyed|navigation/i.test(e.message)) return look(); throw e; });
+    const found = await look().catch((e) => { if (left()) return null; if (/context was destroyed|navigation/i.test(e.message)) return look(); throw e; });
+    if (left()) return outside(); // it went away by itself while it was being looked at
     out.violations = found.violations.map(ruleOf);
     out.incomplete = found.incomplete.map(ruleOf);
     // One capture per rule and colour pair of each page and size.

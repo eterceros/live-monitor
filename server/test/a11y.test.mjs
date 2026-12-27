@@ -5,7 +5,8 @@ import './isolate.mjs';
 
 import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 
@@ -58,6 +59,48 @@ test('another site, an empty list and too many pages are refused with their code
   assert.equal(code(Array.from({ length: MAX_PAGES + 1 }, (_, i) => `/p${i}`)), 'a11y_too_many_pages');
   // A path cannot leave the service either.
   assert.equal(targetsOf(['//evil.example/x'], [web])[0].url, 'http://127.0.0.1:18301/evil.example/x');
+});
+
+test('no form of slashes takes a page to another site', () => {
+  const base = web.localUrl;
+  const forms = ['/\\example.com/x', '\\\\example.com/x', '///example.com/x', '/\\/example.com/x', '/\t/example.com/x', '/.//example.com/x',
+    `${base}//example.com/x`, `${base}/\\example.com/x`, `${base}\\\\example.com/x`, `${base}/.//example.com/x`];
+  for (const form of forms) {
+    assert.deepEqual(targetsOf([form], [web]), [{ page: '/example.com/x', url: `${base}/example.com/x` }], form);
+  }
+  // `%2F` and `%5C` stay as they are written: a path of the service.
+  assert.equal(new URL(targetsOf(['/%5Cexample.com/x'], [web])[0].url).origin, base);
+  assert.equal(targetsOf([`${api.localUrl}//example.com/x`], [api, web])[0].url, `${api.localUrl}/example.com/x`);
+  const spec = "goto('/a'); page.goto('/\\example.com/x'); page.goto('http://127.0.0.1:18300//example.com/y')";
+  assert.deepEqual(visitedPages({ spec, services: [api, web] }), ['/example.com/x', `${api.localUrl}/example.com/y`]);
+});
+
+test('the check does not examine another site a page redirects to, whatever its path', () => {
+  const dir = tempDir('hfsmon-a11y-check-');
+  const put = (file, text) => { mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); writeFileSync(path.join(dir, file), text); };
+  put('node_modules/.bin/x', '');
+  put('node_modules/axe-core/package.json', '{ "version": "1.0.0", "main": "axe.js" }');
+  put('node_modules/axe-core/axe.js', 'exports.getRules = () => [];');
+  // A browser that goes where each page's `to` says: at once, or (`late`) while it is examined.
+  put('node_modules/playwright-core/index.js', `exports.chromium = { launch: async () => ({ version: () => '1', close: async () => {}, newContext: async () => {
+    let at; let next;
+    const go = async (url) => { const u = new URL(url); const to = u.searchParams.get('to'); at = to ?? url; next = u.searchParams.get('late'); return { status: () => 200 }; };
+    const page = { on() {}, goto: go, url: () => at, waitForLoadState: async () => {}, waitForTimeout: async () => {}, frames: () => [],
+      locator: () => ({ count: async () => 0 }),
+      evaluate: async () => { if (next) at = next; return { violations: [{ id: 'r', tags: [], nodes: [] }], incomplete: [] }; } };
+    return { newPage: async () => page, close: async () => {} };
+  } }) };`);
+  const own = 'http://127.0.0.1:18301';
+  const urls = { stays: `${own}/a`, same: `${own}/a?to=${encodeURIComponent('https://example.com/a')}`, port: `${own}/a?to=${encodeURIComponent('http://127.0.0.1:7420/a')}`,
+    login: `${own}/a?to=${encodeURIComponent('https://example.com/login')}`, late: `${own}/a?late=${encodeURIComponent('https://example.com/a')}` };
+  put('job.json', JSON.stringify({ targets: Object.entries(urls).map(([page, url]) => ({ page, url })), sizes: ['desktop'], language: 'en', timeoutMs: 60_000 }));
+  copyFileSync(new URL('../src/a11ycheck.mjs', import.meta.url), path.join(dir, 'a11ycheck.mjs'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^path$/i.test(k)));
+  execFileSync(process.execPath, ['a11ycheck.mjs'], { cwd: dir, windowsHide: true, env: { ...env, PATH: path.join(dir, 'node_modules', '.bin') } });
+  const { pages } = JSON.parse(readFileSync(path.join(dir, 'raw.json'), 'utf8'));
+  assert.deepEqual(pages.map((p) => [p.page, p.outcome, Boolean(p.violations)]), [
+    ['stays', 'ok', true], ['same', 'outside', false], ['port', 'outside', false], ['login', 'login', false], ['late', 'outside', false],
+  ]);
 });
 
 test('the pages Browser QA visited come from its spec and its live browser', () => {

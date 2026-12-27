@@ -21,7 +21,15 @@ export function mainService(services) {
   return services.find(isWeb) ?? services.find((s) => /hfs/i.test(s.label ?? '')) ?? services[0] ?? null;
 }
 
-const pathOf = (u) => `${u.pathname}${u.search}${/^#!?\//.test(u.hash) ? u.hash : ''}`;
+/** Slashes and backslashes at the start are one: `//host/x` is another site when resolved. */
+const pathOf = (u) => `${u.pathname.replace(/^[\\/]+/, '/')}${u.search}${/^#!?\//.test(u.hash) ? u.hash : ''}`;
+
+/** `at` inside a service, or null when it would leave it. */
+function addressIn(service, at) {
+  const base = new URL(service.localUrl ?? service.url);
+  const url = new URL(at, base);
+  return url.origin === base.origin ? url.href : null;
+}
 
 /** A full address is matched by its port: the person's browser may reach the machine by another name. */
 function serviceAt(url, services) {
@@ -49,8 +57,10 @@ export function targetsOf(lines, services) {
     } catch { throw refuse('a11y_bad_page', `not a page address: ${raw}`, raw); }
     if (!service) throw refuse('a11y_foreign_page', `not a page of this task's application: ${raw}`, raw);
     const at = pathOf(url);
+    const address = addressIn(service, at);
+    if (!address) throw refuse('a11y_foreign_page', `not a page of this task's application: ${raw}`, raw);
     const page = service === main ? at : `${service.label}: ${at}`;
-    out.set(page, { page, url: new URL(at, service.localUrl ?? service.url).href });
+    out.set(page, { page, url: address });
   }
   if (!out.size) throw refuse('a11y_no_pages', 'no pages to check');
   if (out.size > MAX_PAGES) throw refuse('a11y_too_many_pages', `more than ${MAX_PAGES} pages`, String(MAX_PAGES));
@@ -75,7 +85,8 @@ export function visitedPages({ spec = '', log = [], services = [] }) {
       const url = new URL(full ? raw : `http://app/${raw.replace(/^\/+/, '')}`);
       if (full && !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname) && !services.some((s) => s.host === url.hostname)) continue;
       const service = full ? serviceAt(url, services) : main;
-      out.add(service && service !== main ? new URL(pathOf(url), service.localUrl ?? service.url).href : pathOf(url));
+      const at = service && service !== main ? addressIn(service, pathOf(url)) : pathOf(url);
+      if (at) out.add(at);
     } catch { /* not an address */ }
   }
   return [...out].slice(0, MAX_PAGES);
