@@ -323,6 +323,7 @@ export default {
       unsafe_name: '{place}: tiene caracteres que el tablero no pone en un comando, o sale de la carpeta del proyecto. Escribe el comando a mano.',
       unreadable: 'No se pudieron interpretar los archivos de este proyecto: escribe el arranque a mano en su archivo de receta.',
       phone: 'El navegador llama al backend en 127.0.0.1 ({name}): funciona en este equipo, no en un teléfono. Si el frontend pasa por el proxy de su servidor de desarrollo, funciona en los dos.',
+      base_path: 'Las páginas cuelgan de un basePath que no se pudo leer ({file}). Si no está vacío, escríbelo como ruta que se comprueba.',
       no_front: 'En {dir} hay un backend NestJS, pero no un frontend con servidor de desarrollo conocido (Vite, Next.js, Angular o Vue CLI).',
       several_fronts: 'Hay varios frontends ({list}). La propuesta usa el primero; corrígela si es otro.',
       several_backs: 'Hay varias aplicaciones NestJS ({list}). La propuesta usa la primera; corrígela si es otra.',

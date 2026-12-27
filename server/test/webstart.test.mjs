@@ -84,6 +84,37 @@ test('one package with both apps: the front end is taken out of the script that 
   assert.equal(p.stack.services.api.portEnv, 'PUERTO_API');
 });
 
+test('compiled code found inside a combined script runs with node itself, not through the package manager', async () => {
+  for (const lock of ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']) {
+    const p = await proposeStart(repo({
+      'package.json': {
+        scripts: { dev: 'concurrently "vite" "node dist/main"', build: 'nest build' },
+        dependencies: { '@nestjs/core': '1', react: '1' }, devDependencies: { vite: '1' },
+      },
+      [lock]: '{}', 'index.html': '', 'vite.config.js': PROXY, 'src/main.ts': main('process.env.PORT'),
+    }));
+    assert.equal(p.stack.services.api.command, 'node dist/main', lock);
+    assert.match(p.stack.services.web.command, /^(npx --no-install|pnpm exec|yarn run) vite /);
+  }
+});
+
+test('Next.js: a literal basePath is the health path; one that cannot be read is said', async () => {
+  const look = async (config) => {
+    const p = await proposeStart(repo({
+      'package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '15' } }, 'package-lock.json': '{}', 'next.config.mjs': config,
+    }));
+    return [p.stack.services.web.healthPath, ...codes(p)];
+  };
+  assert.deepEqual(await look("export default { basePath: '/docs', output: 'standalone' };"), ['/docs']);
+  assert.deepEqual(await look('module.exports = {\n  "basePath": "/a/b"\n};'), ['/a/b']);
+  assert.deepEqual(await look("const basePath = '/docs';\nexport default { basePath };"), ['/docs']);
+  assert.deepEqual(await look("// basePath: '/old'\nexport default { basePath: '' };"), ['/']);
+  assert.deepEqual(await look("export default { rewrites: async () => [{ source: '/x', destination: '/y', basePath: false }] };"), ['/']);
+  for (const unread of ["export default { basePath: process.env.BASE ?? '' };", "export default { basePath: '/a' + x };", "import { basePath } from './b.mjs';\nexport default { basePath };"]) {
+    assert.deepEqual(await look(unread), ['/', 'base_path'], unread);
+  }
+});
+
 test('a workspace installs once at the root and builds the shared package it needs', async () => {
   const p = await proposeStart(repo({
     'package.json': { workspaces: ['apps/*', 'packages/*'], packageManager: 'yarn@1.22.0' }, 'yarn.lock': '',

@@ -138,7 +138,8 @@ function hasAidlcMarker(repoPath) {
  * - `Cargo.toml` / `go.mod` is `cli-lib`;
  * - a front end or a NestJS application in some folder, with no manifest at the
  *   root, is `node-web` too;
- * - nothing but markdown and other non-code files is `docs-research`;
+ * - nothing but markdown and other non-code files at the root is `docs-research`,
+ *   even with a demo application further down (`m8/demo`);
  * - an empty directory (or one holding only `.git`), or an unreadable path, is `blank`.
  *
  * @param {string} repoPath
@@ -164,16 +165,15 @@ export function detectProfile(repoPath) {
     return 'python';
   }
   if (files.includes('Cargo.toml') || files.includes('go.mod')) return 'cli-lib';
-  if (hasWebApp(repoPath)) return 'node-web';
-
   const isDocFile = (n) => /\.(md|markdown|txt|rst|adoc)$/i.test(n) || /^(LICENSE|COPYING)/i.test(n);
   const isHidden = (n) => n.startsWith('.');
-  if (files.filter((n) => !isHidden(n)).every((n) => isDocFile(n) || listDir(path.join(repoPath, n)))) {
-    // Directories count as docs only when the top level is prose; a directory
-    // of code without a manifest is not a research repository.
-    const hasDoc = files.some(isDocFile);
-    if (hasDoc) return 'docs-research';
-  }
+  // Directories count as docs only when the top level is prose; a directory
+  // of code without a manifest is not a research repository.
+  const isProse = files.some(isDocFile)
+    && files.filter((n) => !isHidden(n)).every((n) => isDocFile(n) || listDir(path.join(repoPath, n)));
+  // Prose at the root and a demo further down is still a documentation repository.
+  if (hasWebApp(repoPath, { productOnly: isProse })) return 'node-web';
+  if (isProse) return 'docs-research';
   return 'cli-lib';
 }
 

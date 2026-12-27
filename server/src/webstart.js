@@ -56,6 +56,7 @@ const MESSAGES = {
   unsafe_name: '{place}: a name or path with characters the board does not put in a command, or outside the project: write the command by hand',
   unreadable: 'the files of this project could not be understood: write the recipe by hand',
   phone: 'the browser calls the backend at 127.0.0.1 ({name}): that works on this computer, not on a phone; going through the dev server proxy works on both',
+  base_path: 'the pages hang under a basePath the board could not read ({file}): if it is not empty, write it as the health path',
   no_front: 'no front end with a known dev server was found next to the NestJS backend in {dir}',
   several_fronts: 'there are several front ends ({list}): choose which one the board starts',
   several_backs: 'there are several NestJS applications ({list}): choose which one the board starts',
@@ -250,6 +251,8 @@ function commandText(pm, found, args = '') {
   if (!(found.script ? safeWord(found.script) : safeCommand(found.command))) return null;
   // Only npm needs the `--`; pnpm would hand it on to the script.
   if (found.script) return `${pm.name} run ${found.script}${args && pm.name === 'npm' ? ' --' : ''}${tail}`;
+  // Node itself is no package's tool: `npx --no-install node` finds nothing to run.
+  if (/^node\s/.test(found.command)) return `${found.command}${tail}`;
   // `--no-install`: a tool that is missing is an error, never a download.
   const exec = { npm: 'npx --no-install', pnpm: 'pnpm exec', yarn: 'yarn run', bun: 'bun run' }[pm.name];
   return `${exec} ${found.command}${tail}`;
@@ -380,6 +383,20 @@ function configFilesOf(front, root) {
     files.push(...new Set(declared));
   }
   return files;
+}
+
+/**
+ * The path a Next.js app hangs under (`basePath`), `''` when it has none, null
+ * when it is not written down as it is. A rewrite's own `basePath: false` is
+ * not the app's.
+ */
+function basePathIn(raw) {
+  const text = withoutComments(raw);
+  const values = [...text.matchAll(/\bbasePath['"]?\s{0,20}(?::|=(?![=>]))\s{0,20}([^,}\n;]{0,200})/g)].slice(0, MAX_MATCHES)
+    .map((m) => m[1].trim()).filter((v) => v !== 'false');
+  if (!values.length) return /\bbasePath\s{0,20}[,}]/.test(text) ? null : '';
+  const found = new Set(values.map((v) => /^(['"`])((?:\/[\w.~-]+)*)\1$/.exec(v)?.[2] ?? null));
+  return found.size === 1 ? [...found][0] : null;
 }
 
 /** How the front end learns the backend's address: `{ links, configFixed, sourceFixed, browser }`; `browser` names what the page itself reads. */
@@ -540,10 +557,16 @@ function untrackedEnvFiles(root, dirs) {
 
 /* -------------------------------------------------------------- proposal */
 
-/** Whether some folder of the repository holds a front end or a NestJS application. Never throws. */
-export function hasWebApp(repoPath) {
+/** Where a project keeps its own applications, against a demo deep in a course or a manual. */
+const isProductDir = (rel) => (/^(apps|packages|services)\//.test(rel) || !rel.includes('/')) && !/^(demo|sample|playground)/i.test(rel);
+
+/**
+ * Whether some folder of the repository holds a front end or a NestJS
+ * application. `productOnly` leaves out the ones that look like a demo. Never throws.
+ */
+export function hasWebApp(repoPath, { productOnly = false } = {}) {
   try {
-    const packages = packagesOf(repoPath);
+    const packages = packagesOf(repoPath).filter((p) => !productOnly || isProductDir(p.rel));
     return frontsOf(packages, repoPath).length > 0 || backendsOf(packages).length > 0;
   } catch {
     return false;
@@ -610,11 +633,14 @@ async function readStart(repoPath) {
     if (opens && tool.id !== 'angular') env.BROWSER = 'none';
     const command = found && commandText(await managerOf(pkg), found, `${tool.args}${opens && tool.id === 'angular' ? ' --open=false' : ''}`);
     if (found && !command) missing('unsafe_name', { place: `${shown(pkg.rel)}/package.json: ${found.script ?? found.command}` });
+    const configs = tool.id === 'next' ? configFilesOf(front, root) : [];
+    const bases = configs.map((f) => basePathIn(readText(f)));
+    if (bases.includes(null)) warn('base_path', { file: relOf(root, configs[bases.indexOf(null)]) });
     services.web = {
       label: front.label,
       command: command ?? '',
       ...(pkg.rel ? { cwd: pkg.rel } : {}),
-      healthPath: '/',
+      healthPath: bases.find(Boolean) ?? '/',
       ...(Object.keys(env).length ? { env } : {}),
     };
   }
