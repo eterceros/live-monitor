@@ -51,6 +51,8 @@ export const TIMING = {
   DEAF_MS: 15000,          // gentle: listened through this long without a single word ever: the session is hopeless
   IDLE_MS: 90000,          // gentle: how long the shared session stays open with nobody using it
   RECOVERY_MS: 90000,      // gentle: how long after a session ended the next one may be deaf
+  FRESH_MS: 3000,          // gentle: a result this recent when a session is taken over: the engine is still writing that phrase…
+  LATE_MS: 1200,           // …and what it adds to it for this long is still the old speech (words said now cannot be written sooner)
 };
 
 /** iPhone and iPad (also an iPad that says it is a Mac): every browser there is WebKit, whose recogniser must not be ended. */
@@ -65,20 +67,24 @@ const words = (text) => text.trim().split(/\s+/).filter(Boolean);
 const bare = (word) => word.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 /**
- * `text` without the leading words it really shares with `tail`, the phrase
- * that was half said when the session changed hands. The engine may have
- * reworded that phrase (then only the words that are still the same are
- * dropped) or thrown it away and begun another (then nothing is shared, and
- * nothing is dropped: counting words off a new phrase would eat what the
- * person has just said, and write nothing at all).
+ * What of `text` belongs to a session that took over while the phrase `old` was
+ * still being written. An iPhone writes a second or two behind the voice, and
+ * may rewrite a phrase when it finishes it, so it is compared by words:
+ *   - another first word: the engine began a new phrase, all of it is ours;
+ *   - `late` (just taken over, the engine still busy): all of it is the old speech;
+ *   - otherwise only the words beyond the ones the old phrase had.
+ * Returns `null` for the first case.
  */
-export const afterShared = (text, tail) => {
+export const ownWords = (text, old, late) => {
   const mine = words(text);
-  const old = words(tail);
-  let n = 0;
-  while (n < mine.length && n < old.length && bare(mine[n]) === bare(old[n])) n += 1;
-  return mine.slice(n).join(' ');
+  const was = words(old);
+  if (!was.length || (mine.length && bare(mine[0]) !== bare(was[0]))) return null;
+  return late ? '' : mine.slice(was.length).join(' ');
 };
+
+// The phrases of one dictation, as one text: WebKit gives them with no space between.
+const joined = (parts) => parts.reduce((all, part) => (
+  all && part && !/\s$/.test(all) && !/^\s/.test(part) ? `${all} ${part}` : all + part), '');
 
 /**
  * A microphone. `open(spec)` gives a session `{ stop(), abort(), state, quiet }`;
@@ -256,26 +262,32 @@ export function createMic({ timing = {}, gentle = gentleEngine, now = () => Date
     pump();
   };
 
-  // What `s` has heard: the results from its own first one on. Of the result
-  // that was half said when it took the session over, only what came after.
+  // What `s` has heard: the results from its own first one on, without what
+  // was already being said when it took the session over.
   const heardBy = (s, event) => {
     const results = event?.results ?? [];
-    let text = '';
+    const late = now() <= s.lateUntil;
+    const parts = [];
     for (let i = s.from; i < results.length; i++) {
       let t = results[i][0]?.transcript ?? '';
-      if (i === s.from && s.skipTail) {
-        t = t.startsWith(s.skipTail) ? t.slice(s.skipTail.length) : afterShared(t, s.skipTail);
+      if (s.old.has(i)) {
+        const rest = ownWords(t, s.old.get(i), late);
+        if (rest === null) s.old.delete(i);
+        else {
+          if (late) s.old.set(i, t);
+          t = rest;
+        }
       }
-      text += t;
+      parts.push(t);
     }
-    return text;
+    return joined(parts);
   };
 
   const wire = (rec) => {
     const host = {
       rec, session: null, alive: true, started: false, audio: false, sound: false, aborted: false,
       everHeard: false, listened: 0, ownedAt: 0,
-      error: null, finals: 0, tail: '', cap: null, idle: null,
+      error: null, finals: 0, pending: [], resultAt: 0, cap: null, idle: null,
     };
     rec.onstart = () => {
       host.started = true;
@@ -309,7 +321,8 @@ export function createMic({ timing = {}, gentle = gentleEngine, now = () => Date
       let finals = 0;
       while (finals < results.length && results[finals].isFinal) finals += 1;
       host.finals = finals;
-      host.tail = finals < results.length ? (results[finals][0]?.transcript ?? '') : '';
+      host.pending = Array.from({ length: results.length - finals }, (_, i) => results[finals + i][0]?.transcript ?? '');
+      host.resultAt = now();
       host.sound = true;
       host.everHeard = true;
       const s = host.session;
@@ -368,7 +381,7 @@ export function createMic({ timing = {}, gentle = gentleEngine, now = () => Date
     for (const host of [...dying]) retire(host, true);
     const s = {
       spec, gentle: mild, watch: spec.watch !== false, state: 'waiting', host: null, ended: false,
-      retried: false, heard: false, quiet: false, timer: null, quietTimer: null, from: 0, skipTail: '',
+      retried: false, heard: false, quiet: false, timer: null, quietTimer: null, from: 0, old: new Map(), lateUntil: 0,
       notBefore: now() + (spec.settle ?? 0),
       stop: () => close(s, 'user', { hard: false }),
       abort: () => close(s, 'user', { hard: true }),
@@ -386,7 +399,8 @@ export function createMic({ timing = {}, gentle = gentleEngine, now = () => Date
       host.sound = false;
       s.host = host;
       s.from = host.finals;
-      s.skipTail = host.tail;
+      s.old = new Map(host.pending.map((text, i) => [host.finals + i, text]));
+      s.lateUntil = host.resultAt && now() - host.resultAt < T.FRESH_MS ? now() + T.LATE_MS : 0;
       s.state = 'starting';
       note('take-over');
       if (host.audio) markHearing(s);

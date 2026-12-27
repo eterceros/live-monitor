@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 
 globalThis.window = globalThis;
 const { SPEECH_FAKES } = await import('../../web/test/browser/speechFakes.js');
-const { afterShared, createMic, gentleEngine, TIMING } = await import('../../web/src/mic.js');
+const { createMic, ownWords, gentleEngine, TIMING } = await import('../../web/src/mic.js');
 const owner = await import('../../web/src/speechOwner.js');
 const src = (p) => readFileSync(new URL(`../../web/src/${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
@@ -357,11 +357,12 @@ test('gentle: what the open session hears while nobody dictates is thrown away, 
   assert.equal(a.text, 'hello');
   const b = box(mic);
   assert.equal(b.text, '', 'nothing of it is written when the next dictation starts');
+  tick(TIMING.LATE_MS + 1);
   hear('and a phrase left half said then my words');
   assert.equal(b.text, 'said then my words', 'of the phrase that was half said, only what came after');
   window.__final();
   hear('and more');
-  assert.equal(b.text, 'said then my words' + 'and more');
+  assert.equal(b.text, 'said then my words and more', 'a space between two phrases');
   assert.equal(b.from, 2, 'the two finished phrases are not its own');
 });
 
@@ -373,7 +374,7 @@ test('gentle: resuming over a half-said phrase — extended, reworded, or replac
     // Extended: the same words, and more after them.
     { tail: 'the family talks', then: 'the family talks and now me', want: 'and now me' },
     // Reworded: only the words that are still the same are dropped.
-    { tail: 'the family talks', then: 'The family talked, then me', want: 'talked, then me' },
+    { tail: 'the family talks', then: 'The family talked, then me', want: 'then me' },
     { tail: 'the family talks', then: 'The family, talks. Then me', want: 'Then me' },
     // Replaced: the engine threw the stale phrase away and began another. All of it is the person's.
     { tail: 'the family talks about dinner', then: 'send this message now', want: 'send this message now' },
@@ -389,12 +390,13 @@ test('gentle: resuming over a half-said phrase — extended, reworded, or replac
     hear(tail);
     const b = box(mic);
     assert.equal(b.text, '', `${tail}: nothing is written at the take-over`);
+    tick(TIMING.LATE_MS + 1);
     hear(then);
     assert.equal(b.text, want, `«${tail}» → «${then}»`);
     // And the phrase after it is whole, round after round.
     window.__final();
     hear('and the next phrase');
-    assert.equal(b.text, `${want}and the next phrase`);
+    assert.equal(b.text, `${want} and the next phrase`.trim());
     t.mock.timers.reset();
   }
 });
@@ -415,14 +417,46 @@ test('gentle: every resumed round writes, with an engine that replaces the stale
   assert.equal(recs().length, 1);
 });
 
-test('afterShared: word by word, without case or punctuation', () => {
-  assert.equal(afterShared('Hola, mundo. Sigo yo', 'hola mundo'), 'Sigo yo');
-  assert.equal(afterShared('hola mundo', 'hola mundo'), '');
-  assert.equal(afterShared('otra cosa', 'hola mundo'), 'otra cosa');
-  assert.equal(afterShared('hola a todos', 'hola mundo'), 'a todos');
-  assert.equal(afterShared('  hola   mundo  más ', 'hola mundo'), 'más');
-  assert.equal(afterShared('algo', ''), 'algo');
+test('ownWords: by words, without case or punctuation; a new first word is a new phrase', () => {
+  assert.equal(ownWords('Hola, mundo. Sigo yo', 'hola mundo', false), 'Sigo yo');
+  assert.equal(ownWords('hola mundo', 'hola mundo', false), '');
+  assert.equal(ownWords('hola mundo y algo tarde', 'hola mundo', true), '');
+  assert.equal(ownWords('otra cosa', 'hola mundo', true), null);
+  assert.equal(ownWords('algo', '', true), null);
 });
+
+// Measured on the iPhone: the page stops (or sends) while the engine is still
+// a second behind the voice, and the next dictation is opened at once.
+test('gentle: words that arrive late for the phrase of the dictation before are not written in the next', (t) => {
+  const { mic, tick, hear } = setup(t, { engine: { webkit: true }, gentle: true });
+  const a = box(mic);
+  tick(40);
+  hear('three four five six');
+  a.session.stop();
+  tick(300);
+  const b = box(mic);
+  tick(120);
+  hear('three four five six seven');
+  assert.equal(b.text, '', 'the seventh was said before this dictation');
+  tick(TIMING.LATE_MS);
+  window.__final();
+  hear('now me');
+  assert.equal(b.text, 'now me');
+});
+
+test('gentle: the old phrase rewritten shorter as it is finished is not written again', (t) => {
+  const { mic, tick, hear } = setup(t, { engine: { webkit: true }, gentle: true });
+  const a = box(mic);
+  tick(40);
+  hear('Hola esta es una una prueba');
+  a.session.abort();
+  const b = box(mic);
+  tick(1000);
+  hear('hola esta es una prueba.');
+  window.__final();
+  assert.equal(b.text, '');
+});
+
 
 test('gentle: a command microphone shares the session, and reads only what was said after it took it', (t) => {
   const { mic, tick, hear, recs } = setup(t, { engine: { webkit: true }, gentle: true });

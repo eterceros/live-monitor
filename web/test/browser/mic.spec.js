@@ -487,6 +487,7 @@ test.describe('on an iPhone: one session, kept open', () => {
     await expect(chat.box).toHaveValue('one');
     await chat.mic.click();
     await expect(chat.mic).not.toHaveClass(/\bopening\b/);     // taken over: it is capturing already
+    await page.waitForTimeout(1300);                           // the engine writes behind the voice: nothing said now can be there sooner
     await hear(page, 'the room talks two');
     await expect(chat.box).toHaveValue('one two');             // only what came after the tap
     await chat.box.press('Enter');
