@@ -2,11 +2,11 @@ import './isolate.mjs';
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { removeTree, tempDir } from './teardown.mjs';
-import { proposeStart, hasWebApp } from '../src/webstart.js';
+import { proposeStart, hasWebApp, withoutComments } from '../src/webstart.js';
 import { detectProfile } from '../src/profiles.js';
 import { stackProblem } from '../src/stack.js';
 
@@ -53,6 +53,7 @@ test('separate folders: each app in its folder, its own install, ports by enviro
   assert.deepEqual(p.stack, {
     installCommand: 'pnpm --dir frontend install --frozen-lockfile && npm --prefix backend install',
     installFolders: ['frontend', 'backend'],
+    requireHealthy: true,
     services: {
       web: {
         label: 'Vue (Vite)', command: 'pnpm run dev --port {port} --strictPort --host 127.0.0.1', cwd: 'frontend',
@@ -159,13 +160,13 @@ test('an address read from the environment gets the assigned port and keeps its 
   assert.equal(p.status, 'ready');
   assert.deepEqual(p.stack.services.web.env, { VITE_API_URL: 'http://127.0.0.1:{port:api}/api/v1' });
   assert.deepEqual(p.stack.services.api.env, { WEB_ORIGIN: 'http://127.0.0.1:{port:web}' });
-  assert.deepEqual(codes(p), ['cors_env']);
+  assert.deepEqual(codes(p), ['phone', 'cors_env']);
 
   const byFile = await proposeStart(repo(pair({ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_BASE + "/x")', 'web/.env.example': 'VITE_API_BASE=http://localhost:3000/api\n' })));
   assert.deepEqual(byFile.stack.services.web.env, { VITE_API_BASE: 'http://127.0.0.1:{port:api}/api' });
-  assert.deepEqual(codes(byFile), []);
+  assert.deepEqual(codes(byFile), ['phone']);
   const noPath = await proposeStart(repo(pair({ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_BASE + "/x")' })));
-  assert.deepEqual(codes(noPath), ['path_assumed']);
+  assert.deepEqual(codes(noPath), ['path_assumed', 'phone']);
 });
 
 test('CORS closed to a fixed origin, or never enabled, is said', async () => {
@@ -174,7 +175,7 @@ test('CORS closed to a fixed origin, or never enabled, is said', async () => {
   assert.deepEqual(codes(fixed, 'missing'), ['cors_fixed']);
   const none = await proposeStart(repo(pair(web, main('process.env.PORT ?? 3000'))));
   assert.equal(none.status, 'ready');
-  assert.deepEqual(codes(none), ['cors_missing']);
+  assert.deepEqual(codes(none), ['phone', 'cors_missing']);
 });
 
 test('what cannot be told is missing, never invented', async () => {
@@ -223,4 +224,114 @@ test('what a task copy will not have is said: env files, databases, lockfiles', 
   assert.equal(p.status, 'ready');
   assert.deepEqual(codes(p), ['external_service', 'several_lockfiles', 'env_file']);
   assert.equal(p.notes.at(-1).list, 'api/.env');
+});
+
+test('a folder or script name never becomes a second command', async () => {
+  const allText = (p) => [p.stack.installCommand, p.stack.buildCommand, ...Object.values(p.stack.services).map((s) => s.command)].join('\n');
+  for (const name of ['dev & echo PWNED>pwned.txt &', 'dev$(id)', 'dev`id`', 'dev;id', 'dev|id', '%PATH%', 'dev\nid', '--prefix']) {
+    const p = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY }, undefined, vite('react', { [name]: 'vite' }))));
+    assert.equal(p.status, 'incomplete', name);
+    assert.deepEqual(codes(p, 'missing'), ['unsafe_name'], name);
+    assert.equal(p.stack.services.web.command, '');
+  }
+  for (const dir of ['a&ver&rem', 'a$(id)', 'a;id', '-x', 'a%PATH%', "a'b"]) {
+    const files = pair({ 'web/vite.config.ts': PROXY });
+    const moved = Object.fromEntries(Object.entries(files).map(([f, v]) => [f.replace(/^api\//, `${dir}/`), v]));
+    moved[`${dir}/package.json`] = nest({ build: 'nest build', start: 'node dist/main' });
+    const p = await proposeStart(repo(moved));
+    assert.deepEqual(codes(p, 'missing'), ['unsafe_name'], dir);
+    assert.ok(!allText(p).includes(dir), dir);
+  }
+  const spaced = await proposeStart(repo({ 'mi página/package.json': vite('vue'), 'mi página/index.html': '', 'mi página/package-lock.json': '{}' }));
+  assert.equal(spaced.status, 'ready');
+  assert.equal(spaced.stack.installCommand, 'npm --prefix "mi página" install');
+});
+
+test('odd code never breaks the look: signs, calls and names that are not plain identifiers', async () => {
+  const web = { 'web/vite.config.ts': PROXY };
+  for (const [listen, port] of [['+port', null], ['port$', null], ['(((', null], ['a.b[0](', null], ['...args', null], ['+(process.env.PORT ?? 3000)', 'PORT'], ['parseInt(process.env.PORT, 10) || 3000', 'PORT']]) {
+    const p = await proposeStart(repo(pair(web, main(listen))));
+    assert.equal(p.stack.services.api.portEnv, port ?? undefined, listen);
+    assert.equal(p.status, port ? 'ready' : 'incomplete', listen);
+  }
+  const plus = await proposeStart(repo(pair(web, `const port = 4000;\n${main('+port')}`)));
+  assert.deepEqual(codes(plus, 'missing'), ['back_port_fixed']);
+  const odd = pair(web);
+  odd['api/src/ma(in+.ts'] = odd['api/src/main.ts'];
+  delete odd['api/src/main.ts'];
+  assert.equal((await proposeStart(repo(odd))).status, 'ready');
+  for (const json of [{ workspaces: 7, scripts: 'x', dependencies: { vite: '1' } }, { workspaces: [1, null, '('], scripts: { dev: 5 } }, []]) {
+    const dir = repo({ ...pair(web), 'package.json': json });
+    assert.ok(['ready', 'incomplete'].includes((await proposeStart(dir)).status));
+    assert.equal(hasWebApp(dir), true);
+  }
+});
+
+test('hostile text costs little: the look runs inside the board', async () => {
+  const fill = (text) => text.repeat(Math.floor(190_000 / text.length));
+  const nasty = [' /*', ' //', 'http://localhost:${', 'const a ', 'process.env.A ?? ', '\n ', "'/a':", 'app.listen(', 'http://localhost:3000 '];
+  for (const text of nasty) {
+    const body = fill(text);
+    const dir = repo(pair({ 'web/vite.config.ts': body, 'web/src/a.ts': body, 'web/.env': body }, `NestFactory.create(A);\n${body}`));
+    const from = Date.now();
+    await proposeStart(dir);
+    assert.ok(Date.now() - from < 10_000, `${JSON.stringify(text)} took ${Date.now() - from} ms`);
+  }
+  const from = Date.now();
+  await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'package.json': { workspaces: [`${'*a'.repeat(40)}!`] } }));
+  assert.ok(Date.now() - from < 10_000);
+});
+
+test('comments are blanked in place', () => {
+  assert.equal(withoutComments('a // b\nc /* d\ne */ f "http://x" /* open'), 'a     \nc     \n     f "http://x" /* open');
+  assert.equal(withoutComments('// a'), '    ');
+});
+
+test('pnpm-workspace.yaml: items with no indentation, inline lists, comments and other keys', async () => {
+  for (const yaml of ['packages:\n- "apps/*"\n', "packages: ['apps/*']\n", 'packages:\n  # the apps\n\n  - apps/*   # all\ncatalog:\n  x: 1\n']) {
+    const p = await proposeStart(repo({
+      'package.json': {}, 'pnpm-workspace.yaml': yaml, 'pnpm-lock.yaml': '',
+      'apps/web/package.json': vite('react'), 'apps/web/index.html': '', 'apps/web/vite.config.js': PROXY,
+      'apps/api/package.json': nest(), 'apps/api/src/main.ts': main('process.env.PORT'),
+    }));
+    assert.equal(p.stack.installCommand, 'pnpm install --frozen-lockfile', yaml);
+  }
+  const other = await proposeStart(repo({
+    'package.json': {}, 'pnpm-workspace.yaml': 'packages:\n- libs/*\nonlyBuiltDependencies:\n- apps/*\n',
+    'apps/web/package.json': vite('react'), 'apps/web/index.html': '', 'apps/web/pnpm-lock.yaml': '',
+  }));
+  assert.equal(other.stack.installCommand, 'pnpm --dir apps/web install --frozen-lockfile');
+});
+
+test('bun gets its folder before the script', async () => {
+  const p = await proposeStart(repo({
+    'package.json': { workspaces: ['*'] }, 'bun.lock': '',
+    'web/package.json': vite('react'), 'web/index.html': '', 'web/vite.config.js': PROXY,
+    'api/package.json': nest({ build: 'nest build', start: 'node dist/main' }), 'api/src/main.ts': main('process.env.PORT'),
+  }));
+  assert.equal(p.stack.buildCommand, 'bun run --cwd api build');
+  assert.equal(p.stack.services.web.command, 'bun run dev --port {port} --strictPort --host 127.0.0.1');
+});
+
+test('nothing outside the project is read, by path or by link', async () => {
+  const outside = repo({ 'index.html': '', 'proxy.json': 'http://localhost:3000', 'package.json': vite('vue'), 'src/a.ts': 'fetch("http://localhost:3000")' });
+  const up = `../${path.basename(outside)}`;
+  const byArg = await proposeStart(repo({ 'package.json': vite('vue', { dev: `vite ${up}` }), 'package-lock.json': '{}' }));
+  assert.deepEqual(codes(byArg, 'missing'), ['unsafe_name']);
+  const byProxy = await proposeStart(repo(angular(`../${up}/proxy.json`)));
+  assert.deepEqual(codes(byProxy), ['link_unknown']);
+  const linked = repo({ 'package.json': vite('vue', { dev: 'vite linked' }), 'package-lock.json': '{}' });
+  symlinkSync(outside, path.join(linked, 'linked'), 'junction');
+  assert.deepEqual(codes(await proposeStart(linked), 'missing'), ['unsafe_name']);
+});
+
+test('the page goes through the dev proxy when there is one, so it works from a phone too', async () => {
+  const source = { 'web/src/api.ts': "const base = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api/v1';" };
+  const p = await proposeStart(repo(pair({ ...source, 'web/vite.config.ts': PROXY }, main('process.env.PORT ?? 3000'))));
+  assert.equal(p.status, 'ready');
+  assert.deepEqual(p.stack.services.web.env, { API_PORT: '{port:api}', VITE_API_URL: '/api/v1' });
+  assert.deepEqual(codes(p), [], 'same origin: neither CORS nor the phone matter');
+  const rewritten = await proposeStart(repo(pair({ ...source, 'web/vite.config.ts': `${PROXY}\n// x\nconst o = { rewrite: (p) => p };` })));
+  assert.equal(rewritten.stack.services.web.env.VITE_API_URL, 'http://127.0.0.1:{port:api}/api/v1', 'the proxy changes the path: not used');
+  assert.deepEqual(codes(rewritten), ['phone']);
 });

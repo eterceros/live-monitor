@@ -158,6 +158,7 @@
   border: 1px solid var(--line); border-radius: var(--r-md);
 }
 .import-project .start-recipe textarea { font-family: var(--font-mono); font-size: var(--fs-sm); resize: vertical; }
+.import-project .start-recipe-consent { margin: 4px 0 0; font-size: var(--fs-sm); color: var(--text); }
 .import-project .start-recipe-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* The folder browser lives inside the same dialog, under the path field. */

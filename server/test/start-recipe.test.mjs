@@ -11,8 +11,8 @@ import { removeTree, tempDir } from './teardown.mjs';
 import { envToText, textToEnv, withField, withService, initialRecipe, recipeState } from '../../web/src/startRecipe.js';
 
 /**
- * Importing a web project leaves its start recipe in place when its files settle
- * it, says what is missing when they do not, and never touches a project that
+ * Importing a web project proposes how to start it and says what is missing,
+ * leaves it unused until a person confirms it, and never touches a project that
  * already says how it starts. Each board runs in its own process.
  */
 
@@ -121,14 +121,17 @@ const app = (listen = 'process.env.PORT ?? 3000') => ({
   'backend/src/main.ts': `const app = await NestFactory.create(A);\nawait app.listen(${listen});`,
 });
 
-test('a web project is imported ready to start, and its recipe can be corrected or removed', async () => {
+test('a complete recipe waits for a person, and once confirmed it can be corrected or removed', async () => {
   const range = { from: 18440, to: 18460 };
   const board = await startBoard({ stack: { portRange: range, services: { hfs: { label: 'HFS', binName: 'hfs' } } } });
   const r = await importFiles(board, 'ready', app());
   assert.equal(r.status, 201, r.body.error);
   assert.equal(r.body.kind, 'node-web');
-  assert.equal(r.body.startRecipe.source, 'board');
+  assert.equal(r.body.startRecipe.source, null);
+  assert.equal(r.body.startRecipe.proposal.status, 'ready');
+  assert.equal(saved(board, 'ready').overrides.stack, null, 'complete or not, nothing is used before a person confirms it');
   assert.deepEqual(r.body.startRecipe.proposal.notes, []);
+  assert.equal((await route(board, 'ready', r.body.startRecipe.proposal.stack)).body.source, 'board');
   const { stack, e2e } = saved(board, 'ready').overrides;
   assert.equal(e2e, null, 'nothing to install at a root with no manifest');
   assert.deepEqual(stack, { ...r.body.startRecipe.proposal.stack, portRange: range });
@@ -170,8 +173,9 @@ test('a project that is missing something, has its own recipe or is no web proje
   assert.equal(saved(board, 'own').overrides.stack, null, 'its file still decides');
   assert.doesNotMatch(JSON.stringify(own.body), /hush/);
 
-  const asked = await importFiles(board, 'asked', app(), { kind: 'blank' });
-  assert.equal(asked.body.startRecipe.source, null, 'another kind was asked for: only proposed');
+  const strange = await importFiles(board, 'strange', { ...app('+port'), 'backend/src/main.ts': 'const app = await NestFactory.create(A); app.listen(+port)' });
+  assert.equal(strange.status, 201, strange.body.error);
+  assert.equal((await route(board, 'strange')).status, 200);
 
   const docs = await importFiles(board, 'docs', { 'README.md': '#', 'notes/a.md': 'a' });
   assert.equal('startRecipe' in docs.body, false);
@@ -190,7 +194,8 @@ test('the form edits a recipe without losing what it does not show', () => {
   assert.equal(stack.services.web.command, 'x');
   assert.equal(recipeState({ source: 'board' }), 'ready');
   assert.equal(recipeState({ source: 'repo' }), 'external');
-  assert.equal(recipeState({ source: null, proposal: { stack } }), 'draft');
-  assert.equal(recipeState({ source: null, proposal: { stack: null } }), 'none');
+  assert.equal(recipeState({ source: null, proposal: { status: 'ready', stack } }), 'proposal');
+  assert.equal(recipeState({ source: null, proposal: { status: 'incomplete', stack } }), 'draft');
+  assert.equal(recipeState({ source: null, proposal: { status: 'none', stack: null } }), 'none');
   assert.equal(initialRecipe({ stack: null, proposal: { stack } }), stack);
 });

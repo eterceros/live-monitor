@@ -101,8 +101,9 @@ export default function StartRecipe({ project, recipe, onSaved }) {
               <EnvField label={s.env} env={svc.env} onChange={(v) => edit(withService(stack, name, 'env', v))} />
             </fieldset>
           ))}
+          {state !== 'ready' && <p className="start-recipe-consent">{s.consent}</p>}
           <div className="start-recipe-actions">
-            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => save(stack)}>{s.save}</button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => save(stack)}>{state === 'ready' ? s.save : s.confirm}</button>
             {proposal.stack && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => replace(proposal.stack)}>{s.useProposal}</button>}
             {state === 'ready' && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => save(null)}>{s.remove}</button>}
           </div>

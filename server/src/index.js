@@ -756,8 +756,7 @@ app.post('/api/projects', async (req, res) => {
     assertOwnWorktreeRoot(toSave, listProjects());
     const saved = saveProjects([...listProjects(), toSave]);
     forgetRemovedProject({ id: toSave.id, repoPath });
-    // Settings that came back with a removed project are somebody's: only looked at.
-    const startRecipe = await recipeOnImport(toSave.id, { use: toSave.overrides === entry.overrides });
+    const startRecipe = await recipeOnImport(toSave.id);
     dedupe.clear();
     broadcastSnapshot();
     // Not awaited: the import never waits on a runner. `sweep` never rejects.
@@ -769,9 +768,6 @@ app.post('/api/projects', async (req, res) => {
     return res.status(400).json({ error: e.message });
   }
 });
-
-/** The kinds whose app the board may start from what their files say. */
-const STARTABLE_KINDS = ['node-web', 'aidlc'];
 
 /**
  * How the board starts a project's app, and what its files suggest.
@@ -802,17 +798,16 @@ function saveStartRecipe(projectId, stack) {
 }
 
 /**
- * The start recipe of a project just imported: used right away when its files
- * settle everything and nothing else says how to start it. Never fails the
- * import, which is already saved. Null when there is no web application.
+ * What the import answers about starting the app: only a proposal. A recipe is
+ * commands from somebody's repository that tasks then run with nobody watching,
+ * so it is used once a person confirms it (the route below), however complete.
+ * Never fails the import, which is already saved. Null when there is no web
+ * application.
  */
-async function recipeOnImport(projectId, { use }) {
+async function recipeOnImport(projectId) {
   try {
-    const before = await startRecipeOf(projectId);
-    if (before.proposal.status === 'none') return null;
-    if (!use || before.source || before.proposal.status !== 'ready' || !STARTABLE_KINDS.includes(projectOf(projectId).kind)) return before;
-    saveStartRecipe(projectId, before.proposal.stack);
-    return { ...before, source: 'board', stack: projectOf(projectId).overrides.stack };
+    const recipe = await startRecipeOf(projectId);
+    return recipe.proposal.status === 'none' ? null : recipe;
   } catch (e) {
     console.error(`[import] ${projectId}: the start recipe could not be worked out: ${e.message}`);
     return null;

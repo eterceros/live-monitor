@@ -189,6 +189,7 @@ export function stackProblem(stack) {
   for (const key of ['installCommand', 'buildCommand']) {
     if (stack[key] !== undefined && !str(stack[key])) return `${key} debe ser un texto no vacío`;
   }
+  if (stack.requireHealthy !== undefined && typeof stack.requireHealthy !== 'boolean') return 'requireHealthy debe ser true o false';
   if (stack.installFolders !== undefined) {
     if (!Array.isArray(stack.installFolders)) return 'installFolders debe ser una lista de carpetas';
     for (const dir of stack.installFolders) if (badRelativeDir(dir)) return `installFolders ${badRelativeDir(dir)}`;
@@ -643,6 +644,12 @@ async function ownProcessAlive(machine, svc) {
   return (await machine.daemon.startedAt(svc.process.pid)) === svc.process.startedAt;
 }
 
+/** Whether the board still holds a service, by its handle or, after a restart, by its process. */
+async function stillOurs(task, name, svc) {
+  if (svc.exited) return false;
+  return Boolean(children.get(keyOf(task))?.[name]) || ownProcessAlive(machineOf(task), svc);
+}
+
 /**
  * Ends the servers of a stack that a board crash left without a handle: only
  * processes the board itself started, checked by pid and start time.
@@ -694,6 +701,10 @@ async function waitHealthy(task, log, stack) {
     if (pending.size) await new Promise((r) => setTimeout(r, stackHooks.pollMs));
   }
   assertStillStarting(task, stack);
+  if (pending.size && stack.requireHealthy) {
+    const silent = [...pending].map(([name, spec]) => `${spec.label ?? name} (port ${task.stack.services[name].port})`);
+    throw new Error(`no good answer from ${silent.join(', ')} in ${stack.healthTimeoutMinutes ?? 5} min: it never listened, or it answers with an error; its log says why`);
+  }
   if (pending.size) {
     log(`⚠️ no response from: ${[...pending.keys()].join(', ')} (the links stay anyway)`);
   }
@@ -719,7 +730,9 @@ async function answers(svc, spec) {
  * no answer at all — which a network cut of a few seconds is enough for. If
  * every service of the task answers its own health path, they are taken back
  * as running; otherwise the stack stays in error and is asked again on the
- * next look. Nothing here names a project: the services and their paths are
+ * next look. A service that takes any answer as good (`healthAny`) must also be
+ * the process the board started: any other server would pass on that port.
+ * Nothing here names a project: the services and their paths are
  * the stack's own.
  */
 async function recoverLostStack(task) {
@@ -732,6 +745,7 @@ async function recoverLostStack(task) {
   if (!entries.length) return false;
   for (const [name, spec] of entries) {
     if (!(await answers(current.services[name], spec))) return false;
+    if (spec.healthAny && !(await stillOurs(task, name, current.services[name]))) return false;
   }
   // Each answer takes up to 4 s: meanwhile the stack may have been stopped, or
   // replaced by a fresh start. What that one is now is not ours to overwrite.

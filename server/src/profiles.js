@@ -33,8 +33,8 @@ export const PROFILES = Object.freeze({
     id: 'node-web',
     label: 'Aplicación web Node',
     // Only the install step: test commands are never invented, see
-    // `detectTestScript`. `stack` starts empty: importing fills it with what
-    // `webstart.js` reads in the project, when that is enough to start it.
+    // `detectTestScript`. `stack` starts empty: importing proposes what
+    // `webstart.js` reads in the project, and a person confirms it.
     overrides: { e2e: { installCommand: AUTO_INSTALL }, stack: null, qa: null },
   },
   python: {

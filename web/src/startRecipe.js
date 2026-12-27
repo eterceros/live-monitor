@@ -26,9 +26,10 @@ export const withService = (stack, name, key, value) => ({
 /** What the form starts from: the recipe in use, else the one the files suggest. */
 export const initialRecipe = (recipe) => recipe?.stack ?? recipe?.proposal?.stack ?? null;
 
-/** `ready` (in use), `external` (a file or the board's configuration), `draft` (something is missing) or `none`. */
+/** `ready` (in use), `external` (a file or the board's configuration), `proposal` (complete, waits for a person), `draft` (something is missing) or `none`. */
 export function recipeState(recipe) {
   if (recipe?.source === 'board') return 'ready';
   if (recipe?.source) return 'external';
-  return recipe?.proposal?.stack ? 'draft' : 'none';
+  if (!recipe?.proposal || recipe.proposal.status === 'none') return 'none';
+  return recipe.proposal.status === 'ready' ? 'proposal' : 'draft';
 }

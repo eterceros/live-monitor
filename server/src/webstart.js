@@ -16,7 +16,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { detectPackageManager, installCommand } from './pkgmanager.js';
@@ -26,7 +26,13 @@ const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'coverage', '
   'templates', 'docs', 'e2e', 'test', 'tests', '__tests__', 'cypress', 'playwright']);
 const MAX_DEPTH = 3;
 const MAX_FILES = 3000;
-const MAX_BYTES = 300_000;
+const MAX_DIRS = 5000;
+/** Per file, and for all the sources of one look: this runs inside the board. */
+const MAX_BYTES = 200_000;
+const MAX_TOTAL_BYTES = 12_000_000;
+/** Matches of one pattern read in one file. */
+const MAX_MATCHES = 50;
+const MAX_SCRIPT = 2000;
 const HOST = '127.0.0.1';
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'bun.lock', 'bun.lockb'];
 
@@ -47,6 +53,9 @@ const FRONTS = [
 
 /** English text of each note, for whoever has no translation (`code` is what the web words). */
 const MESSAGES = {
+  unsafe_name: '{place}: a name or path with characters the board does not put in a command, or outside the project: write the command by hand',
+  unreadable: 'the files of this project could not be understood: write the recipe by hand',
+  phone: 'the browser calls the backend at 127.0.0.1 ({name}): that works on this computer, not on a phone; going through the dev server proxy works on both',
   no_front: 'no front end with a known dev server was found next to the NestJS backend in {dir}',
   several_fronts: 'there are several front ends ({list}): choose which one the board starts',
   several_backs: 'there are several NestJS applications ({list}): choose which one the board starts',
@@ -80,7 +89,9 @@ const note = (level, code, params = {}) => ({
 
 const readText = (file) => {
   try {
-    return statSync(file).size <= MAX_BYTES ? readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : '';
+    // `lstat`: a link may lead out of the project.
+    const at = lstatSync(file);
+    return at.isFile() && at.size <= MAX_BYTES ? readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : '';
   } catch {
     return '';
   }
@@ -103,6 +114,24 @@ const listDir = (dir) => {
 /** A folder as shown and stored: forward slashes, `''` for the root. */
 const relOf = (root, dir) => path.relative(root, dir).split(path.sep).join('/');
 const shown = (rel) => rel || '.';
+/** `<dir>/<named>` when it exists inside `root`, links resolved; null otherwise. */
+function insideRoot(root, dir, named) {
+  try {
+    const full = path.resolve(dir, named);
+    const rel = path.relative(realpathSync(root), realpathSync(full));
+    return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? null : full;
+  } catch {
+    return null;
+  }
+}
+/**
+ * Text that means only itself to both cmd.exe and sh. Folder and script names
+ * come from somebody's repository and end up in a command line.
+ */
+const safeWord = (text) => /^(?!-)[\p{L}\p{N}_.:@/+-]+$/u.test(text);
+const safeFolder = (rel) => rel === '' || (rel.split('/').every((s) => !s.startsWith('-')) && /^[\p{L}\p{N}_.@/+ -]+$/u.test(rel));
+const safeCommand = (text) => /^[\p{L}\p{N}_.:@/+=, -]+$/u.test(text);
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isUnder = (rel, parent) => parent === '' || rel === parent || rel.startsWith(`${parent}/`);
 
 /** Every `package.json` of the repository, root first: `{ dir, rel, json, deps }`. */
@@ -123,23 +152,54 @@ function packagesOf(root) {
 /** Source files under `dir`, without tests nor the folders in `skip`; bounded. */
 function sourcesOf(dir, exts, skip = []) {
   const out = [];
+  let dirs = 0;
+  let bytes = 0;
   const visit = (d) => {
+    if (++dirs > MAX_DIRS) return;
     for (const e of listDir(d)) {
-      if (out.length >= MAX_FILES) return;
+      if (out.length >= MAX_FILES || bytes > MAX_TOTAL_BYTES) return;
       const full = path.join(d, e.name);
       if (e.isDirectory()) {
         if (!e.name.startsWith('.') && !SKIP_DIRS.has(e.name) && !skip.includes(full)) visit(full);
-      } else if (exts.test(e.name) && !/\.(spec|test|stories|d)\.\w+$/.test(e.name)) out.push(full);
+      } else if (exts.test(e.name) && !/\.(spec|test|stories|d)\.\w+$/.test(e.name)) {
+        try { bytes += Math.min(lstatSync(full).size, MAX_BYTES); } catch { continue; }
+        out.push(full);
+      }
     }
   };
   visit(dir);
   return out;
 }
 
-/** Comments blanked, keeping every line where it was. `//` inside a URL is not a comment. */
-const withoutComments = (text) => text
-  .replace(/(^|\s)\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-  .replace(/(^|\s)\/\/[^\n]*/g, (m) => m.replace(/[^\n]/g, ' '));
+/**
+ * Comments blanked, keeping every line where it was. `//` inside a URL is not a
+ * comment: one starts the text or follows a space. One pass, whatever the text.
+ */
+export function withoutComments(text) {
+  const parts = [];
+  let from = 0;
+  let blockEnds = true;
+  for (let at = text.indexOf('/'); at !== -1; at = text.indexOf('/', at)) {
+    const next = text[at + 1];
+    let end = -1;
+    if (at === 0 || /\s/.test(text[at - 1])) {
+      if (next === '/') {
+        end = text.indexOf('\n', at);
+        if (end === -1) end = text.length;
+      } else if (next === '*' && blockEnds) {
+        end = text.indexOf('*/', at + 2);
+        // Never closed: no later one is either, so it is not looked for again.
+        if (end === -1) blockEnds = false; else end += 2;
+      }
+    }
+    if (end === -1) { at += 1; continue; }
+    parts.push(text.slice(from, at), text.slice(at, end).replace(/[^\n]/g, ' '));
+    from = end;
+    at = end;
+  }
+  parts.push(text.slice(from));
+  return parts.join('');
+}
 
 /* --------------------------------------------------------------- scripts */
 
@@ -170,7 +230,7 @@ const rank = (name) => (NAMES_FIRST.includes(name) ? NAMES_FIRST.indexOf(name) :
  * that runs several at once.
  */
 function findCommand(pkg, wanted) {
-  const scripts = Object.entries(pkg.json.scripts ?? {}).filter(([, s]) => typeof s === 'string')
+  const scripts = Object.entries(pkg.json.scripts ?? {}).filter(([, s]) => typeof s === 'string' && s.length <= MAX_SCRIPT)
     .sort(([a], [b]) => rank(a) - rank(b))
     .map(([name, s]) => ({ name, ...readScript(s) }));
   for (const re of wanted) {
@@ -184,9 +244,10 @@ function findCommand(pkg, wanted) {
   return null;
 }
 
-/** The text that runs a found command with this package manager, plus `args`. */
+/** The text that runs a found command with this package manager, plus `args`; null when its name is not safe. */
 function commandText(pm, found, args = '') {
   const tail = args ? ` ${args}` : '';
+  if (!(found.script ? safeWord(found.script) : safeCommand(found.command))) return null;
   // Only npm needs the `--`; pnpm would hand it on to the script.
   if (found.script) return `${pm.name} run ${found.script}${args && pm.name === 'npm' ? ' --' : ''}${tail}`;
   // `--no-install`: a tool that is missing is an error, never a download.
@@ -194,11 +255,12 @@ function commandText(pm, found, args = '') {
   return `${exec} ${found.command}${tail}`;
 }
 
-/** The same manager command, run for a folder below the one it is typed in. */
+/** The same manager command, run for a folder below the one it is typed in (`safeFolder` is the caller's to check). */
 function inFolder(pm, rel, command) {
   if (!rel) return command;
   const dir = /\s/.test(rel) ? `"${rel}"` : rel;
-  if (pm.name === 'bun') return `${command} --cwd ${dir}`;
+  // `bun run <script> --cwd x` would hand it on to the script.
+  if (pm.name === 'bun') return command.replace(/^bun (run|install)/, `bun $1 --cwd ${dir}`);
   const flag = { npm: '--prefix', pnpm: '--dir', yarn: '--cwd' }[pm.name];
   return command.replace(pm.name, `${pm.name} ${flag} ${dir}`);
 }
@@ -214,14 +276,16 @@ function envIn(expr, text, depth = 2) {
   const m = new RegExp(`${ENV}|${CONFIG_GET}`).exec(expr);
   if (m) return { name: m[1] ?? m[2] ?? m[3], text: expr };
   if (depth === 0) return null;
-  for (const [id] of expr.matchAll(/\b[a-zA-Z_$][\w$]*\b/g)) {
+  for (const id of identifiersIn(expr)) {
     const declared = declarationOf(id, text);
     const found = declared && envIn(declared, text, depth - 1);
     if (found) return found;
   }
   return null;
 }
-const declarationOf = (id, text) => new RegExp(String.raw`\b(?:const|let|var)\s+${id.replaceAll('$', String.raw`\$`)}\b[^=;\n]*=(?!=)\s*([^;\n]+)`).exec(text)?.[1] ?? null;
+/** The first names of an expression: enough for any port, whatever its length. */
+const identifiersIn = (expr) => [...new Set([...expr.slice(0, 300).matchAll(/(?<![\w$.])[a-zA-Z_$][\w$]*/g)].map((m) => m[0]))].slice(0, 6);
+const declarationOf = (id, text) => new RegExp(String.raw`\b(?:const|let|var)\s{1,20}${escapeRe(id)}(?![\w$])[^=;\n]{0,200}=(?!=)\s{0,200}([^;\n]{1,300})`).exec(text)?.[1] ?? null;
 
 /** The port an expression is written with when nothing else sets it. */
 const numberIn = (expr) => Number(/(?<![\w.])(\d{3,5})(?![\w.])/.exec(expr)?.[1]) || null;
@@ -235,15 +299,17 @@ function addressesIn(raw) {
   const env = [];
   const taken = [];
   const each = (source, use) => {
+    let seen = 0;
     for (const m of text.matchAll(new RegExp(source, 'g'))) {
+      if (++seen > MAX_MATCHES) return;
       if (use(m) !== false) taken.push([m.index, m.index + m[0].length]);
     }
   };
-  each(String.raw`(?:https?|wss?)://${LOCAL}:\$\{([^}]+)\}`, (m) => {
+  each(String.raw`(?:https?|wss?)://${LOCAL}:\$\{([^}\n]{1,200})\}`, (m) => {
     const found = envIn(m[1], text);
     if (found) env.push({ name: found.name, shape: 'port', port: numberIn(found.text), path: '' });
   });
-  each(String.raw`${ENV}\s*(?:\?\?|\|\|)\s*['"\x60]https?://${LOCAL}(?::(\d+))?([^'"\x60]*)`, (m) => {
+  each(String.raw`${ENV}\s*(?:\?\?|\|\|)\s*['"\x60]https?://${LOCAL}(?::(\d+))?([^'"\x60\n]{0,200})`, (m) => {
     env.push({ name: m[1] ?? m[2], shape: 'url', port: Number(m[3]) || null, path: m[4], known: true });
   });
   // `target: process.env.X`, `destination: \`${process.env.X}/…\``, `'/api': env.X`.
@@ -254,6 +320,7 @@ function addressesIn(raw) {
   const fixed = [];
   for (const m of text.matchAll(new RegExp(String.raw`https?://${LOCAL}:(\d+)`, 'g'))) {
     if (taken.some(([a, b]) => m.index >= a && m.index < b)) continue;
+    if (fixed.length >= MAX_MATCHES) break;
     fixed.push({ line: text.slice(0, m.index).split('\n').length, port: Number(m[1]) });
   }
   return { env, fixed };
@@ -269,7 +336,7 @@ function envFilesOf(dir) {
   const out = {};
   for (const e of listDir(dir)) {
     if (!e.isFile() || !/^\.env(\.|$)/.test(e.name) || /prod/i.test(e.name)) continue;
-    for (const m of readText(path.join(dir, e.name)).matchAll(/^\s*(?:export\s+)?(\w+)\s*=\s*["']?([^"'\r\n#]*)/gm)) out[m[1]] ??= m[2].trim();
+    for (const m of readText(path.join(dir, e.name)).matchAll(/^[ \t]*(?:export[ \t]+)?(\w+)[ \t]*=[ \t]*["']?([^"'\r\n#]*)/gm)) out[m[1]] ??= m[2].trim();
   }
   return out;
 }
@@ -277,7 +344,7 @@ function envFilesOf(dir) {
 /* ------------------------------------------------------------ front ends */
 
 /** The front ends of the repository that have something to serve. */
-function frontsOf(packages) {
+function frontsOf(packages, root) {
   const out = [];
   for (const pkg of packages) {
     const tool = FRONTS.find((f) => f.dep in pkg.deps);
@@ -285,7 +352,8 @@ function frontsOf(packages) {
     const found = findCommand(pkg, [tool.serve]);
     // `vite web`: the folder it serves is not the package's own.
     const arg = tool.id === 'vite' ? /^vite(?:\s+(?:dev|serve))?\s+([^-\s]\S*)/.exec(found?.command ?? '')?.[1] : null;
-    const appDir = arg ? path.join(pkg.dir, arg) : pkg.dir;
+    const appDir = arg ? insideRoot(root, pkg.dir, arg) : pkg.dir;
+    if (!appDir) { out.push({ pkg, tool, found: null, appDir: pkg.dir, label: tool.label, outside: `${relOf(root, pkg.dir) || '.'}: ${arg}` }); continue; }
     // A component library builds with Vite too, and has no page.
     if (tool.id === 'vite' && !existsSync(path.join(appDir, 'index.html'))) continue;
     if (tool.id === 'angular' && !existsSync(path.join(pkg.dir, 'angular.json'))) continue;
@@ -297,7 +365,7 @@ function frontsOf(packages) {
 }
 
 /** The files that configure the dev server, Angular's declared proxy included. */
-function configFilesOf(front) {
+function configFilesOf(front, root) {
   const files = [];
   if (front.tool.config) {
     for (const dir of new Set([front.pkg.dir, front.appDir])) {
@@ -308,13 +376,13 @@ function configFilesOf(front) {
     const declared = [
       ...readText(path.join(front.pkg.dir, 'angular.json')).matchAll(/"proxyConfig"\s*:\s*"([^"]+)"/g),
       ...String(front.found?.command ?? '').matchAll(/--proxy-config[=\s]+(\S+)/g),
-    ].map((m) => path.join(front.pkg.dir, m[1]));
+    ].map((m) => insideRoot(root, front.pkg.dir, m[1])).filter(Boolean);
     files.push(...new Set(declared));
   }
   return files;
 }
 
-/** How the front end learns the backend's address: `{ links, configFixed, sourceFixed, direct }`. */
+/** How the front end learns the backend's address: `{ links, configFixed, sourceFixed, browser }`; `browser` names what the page itself reads. */
 function linksOf(front, backend, root) {
   const own = numberIn(/(?:--port|-p)[=\s]+\d+/.exec(front.found?.command ?? '')?.[0] ?? '') ?? front.tool.port;
   const values = { ...envFilesOf(front.pkg.dir), ...envFilesOf(front.appDir) };
@@ -325,7 +393,9 @@ function linksOf(front, backend, root) {
   const links = new Map();
   const configFixed = [];
   const sourceFixed = [];
-  let direct = false;
+  const browser = new Set();
+  /** Paths the dev server already sends on to the backend. */
+  const proxied = new Set();
   const add = (a) => {
     const value = new RegExp(`^https?://${LOCAL}(?::\\d+)?(/.*)?$`).exec(values[a.name] ?? '');
     const link = value && a.shape === 'url' ? { ...a, path: value[1] ?? '', known: true } : a;
@@ -333,9 +403,14 @@ function linksOf(front, backend, root) {
   };
   const place = (file, f) => `${relOf(root, file)}:${f.line}`;
 
-  const configs = configFilesOf(front);
+  const configs = configFilesOf(front, root);
   for (const file of configs) {
-    const { env, fixed } = addressesIn(readText(file));
+    const config = withoutComments(readText(file));
+    const { env, fixed } = addressesIn(config);
+    // Only where the path goes through as it is, and to a port the board can set.
+    if (front.tool.id !== 'next' && !/rewrite/i.test(config) && env.length) {
+      for (const m of [...config.matchAll(/['"](\/[\w/-]{1,60})['"]\s{0,20}:/g)].slice(0, MAX_MATCHES)) proxied.add(m[1]);
+    }
     // In a proxy every address is the backend's, whatever its name.
     env.filter((a) => a.proxied || a.shape === 'port' || isBackend(a)).forEach(add);
     configFixed.push(...fixed.filter(isOther).map((f) => place(file, f)));
@@ -352,11 +427,13 @@ function linksOf(front, backend, root) {
     for (const a of [...env.filter(isBackend), ...named]) {
       add(a);
       // What Next reads on its server never leaves it.
-      if (front.tool.id !== 'next' || a.name.startsWith('NEXT_PUBLIC_')) direct = true;
+      if (front.tool.id !== 'next' || a.name.startsWith('NEXT_PUBLIC_')) browser.add(a.name);
     }
     sourceFixed.push(...fixed.filter(isOther).map((f) => place(file, f)));
   }
-  return { links: [...links.values()], configFixed, sourceFixed, direct };
+  // The page's own address works from any device; the backend's only on this one.
+  const through = (l) => browser.has(l.name) && l.known && l.shape === 'url' && [...proxied].some((p) => isUnder(l.path, p));
+  return { links: [...links.values()].map((l) => (through(l) ? { ...l, viaProxy: true } : l)), configFixed, sourceFixed, browser };
 }
 
 /* --------------------------------------------------------------- backend */
@@ -388,7 +465,7 @@ function backendsOf(packages) {
       if (!/NestFactory\.create\b/.test(text)) continue;
       const arg = listenArgument(text);
       const env = arg === null ? null : envIn(arg, text);
-      const literal = arg === null || env ? null : numberIn(arg) ?? numberIn(declarationOf(arg, text) ?? '');
+      const literal = arg === null || env ? null : numberIn(arg) ?? identifiersIn(arg).map((id) => numberIn(declarationOf(id, text) ?? '')).find(Boolean) ?? null;
       out.push({ pkg, entry, text, portEnv: env?.name ?? null, port: env ? numberIn(env.text) : literal });
     }
   }
@@ -397,7 +474,7 @@ function backendsOf(packages) {
 
 /** What starts a backend: `{ found, compiled }`; `compiled` needs a build first. */
 function backendCommand(backend) {
-  const base = path.basename(backend.entry).replace(/\.\w+$/, '');
+  const base = escapeRe(path.basename(backend.entry).replace(/\.\w+$/, ''));
   const started = findCommand(backend.pkg, NEST_START);
   if (started) return { found: started, compiled: false };
   const compiled = findCommand(backend.pkg, [new RegExp(String.raw`^node\s+(?!.*--(watch|inspect)).*\b${base}(\.[cm]?js)?$`)]);
@@ -416,8 +493,20 @@ function workspacesOf(root, pkg) {
   const declared = pkg?.json.workspaces;
   const list = Array.isArray(declared) ? declared : declared?.packages ?? [];
   const yaml = readText(path.join(root, 'pnpm-workspace.yaml'));
-  const block = /^packages:\s*\r?\n((?:\s+-.*(?:\r?\n|$)|\s*#.*\r?\n)*)/m.exec(yaml)?.[1] ?? '';
-  return [...list, ...[...block.matchAll(/-\s*["']?([^"'\s#]+)/g)].map((m) => m[1])].filter((p) => !p.startsWith('!'));
+  const members = [];
+  let inside = false;
+  for (const line of yaml.split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const key = /^packages:\s*(?:\[(.*)\])?/.exec(line);
+    if (key) { inside = true; members.push(...(key[1] ?? '').split(',')); continue; }
+    // YAML takes the items of a list with or without indentation.
+    const item = /^\s*-\s+(.*)$/.exec(line);
+    if (item && inside) members.push(item[1].replace(/\s+#.*$/, ''));
+    else if (!/^\s/.test(line)) inside = false;
+  }
+  return [...(Array.isArray(list) ? list : []), ...members].filter((p) => typeof p === 'string').map((p) => p.trim().replace(/^(["'])(.*)\1$/, '$2'))
+    // A pattern is a repository's text too: a long run of stars costs time to match.
+    .filter((p) => p && !p.startsWith('!') && p.length <= 100 && (p.match(/\*/g) ?? []).length <= 4);
 }
 const matches = (pattern, rel) => new RegExp(`^${pattern.replace(/^\.\//, '').replace(/\/$/, '')
   .replace(/[.+^$()|[\]\\{}]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*')}$`).test(rel);
@@ -455,7 +544,7 @@ function untrackedEnvFiles(root, dirs) {
 export function hasWebApp(repoPath) {
   try {
     const packages = packagesOf(repoPath);
-    return frontsOf(packages).length > 0 || backendsOf(packages).length > 0;
+    return frontsOf(packages, repoPath).length > 0 || backendsOf(packages).length > 0;
   } catch {
     return false;
   }
@@ -469,11 +558,22 @@ export function hasWebApp(repoPath) {
  *   apps: { role: 'front'|'back', label: string, dir: string }[], notes: Object[] }>}
  *   `none`: no web application here. `incomplete`: some note has
  *   `level: 'missing'`, and `stack` is a draft that must not be used as it is.
+ *   Never throws.
  */
 export async function proposeStart(repoPath) {
+  try {
+    return await readStart(repoPath);
+  } catch (e) {
+    // Whatever a repository holds, looking at it breaks nothing.
+    console.error(`[webstart] ${repoPath}: ${e.message}`);
+    return { status: 'incomplete', stack: null, apps: [], notes: [note('missing', 'unreadable')] };
+  }
+}
+
+async function readStart(repoPath) {
   const root = path.resolve(repoPath);
   const packages = packagesOf(root);
-  const fronts = frontsOf(packages);
+  const fronts = frontsOf(packages, root);
   const backs = backendsOf(packages);
   if (!fronts.length && !backs.length) return { status: 'none', stack: null, apps: [], notes: [] };
 
@@ -495,19 +595,24 @@ export async function proposeStart(repoPath) {
   const builds = [];
   const used = [front?.pkg, back?.pkg].filter((p, i, all) => p && all.indexOf(p) === i);
   for (const pkg of used) {
-    for (const member of sharedBuilds(packages, pkg)) builds.push(inFolder(await managerOf(member), member.rel, `${(await managerOf(member)).name} run build`));
+    if (!safeFolder(pkg.rel)) missing('unsafe_name', { place: pkg.rel });
+    for (const member of sharedBuilds(packages, pkg)) if (!safeFolder(member.rel)) missing('unsafe_name', { place: member.rel });
+    else builds.push(inFolder(await managerOf(member), member.rel, `${(await managerOf(member)).name} run build`));
   }
 
   if (front) {
     const { pkg, tool, found } = front;
-    if (!found) missing('front_script', { dir: shown(pkg.rel), tool: tool.label });
+    if (front.outside) missing('unsafe_name', { place: front.outside });
+    else if (!found) missing('front_script', { dir: shown(pkg.rel), tool: tool.label });
     const env = { ...tool.env };
     // Nobody is in front of this machine to see a tab open.
-    const opens = /(^|\s)(--open|-o)\b/.test(found?.command ?? '') || configFilesOf(front).some((f) => /\bopen\s*:\s*(true|['"])/.test(readText(f)));
+    const opens = /(^|\s)(--open|-o)\b/.test(found?.command ?? '') || configFilesOf(front, root).some((f) => /\bopen\s*:\s*(true|['"])/.test(readText(f)));
     if (opens && tool.id !== 'angular') env.BROWSER = 'none';
+    const command = found && commandText(await managerOf(pkg), found, `${tool.args}${opens && tool.id === 'angular' ? ' --open=false' : ''}`);
+    if (found && !command) missing('unsafe_name', { place: `${shown(pkg.rel)}/package.json: ${found.script ?? found.command}` });
     services.web = {
       label: front.label,
-      command: found ? commandText(await managerOf(pkg), found, `${tool.args}${opens && tool.id === 'angular' ? ' --open=false' : ''}`) : '',
+      command: command ?? '',
       ...(pkg.rel ? { cwd: pkg.rel } : {}),
       healthPath: '/',
       ...(Object.keys(env).length ? { env } : {}),
@@ -521,7 +626,7 @@ export async function proposeStart(repoPath) {
     const { found, compiled } = backendCommand(back);
     if (!found) missing('back_script', { dir: shown(pkg.rel) });
     if (compiled) {
-      if (pkg.json.scripts?.build) builds.push(inFolder(pm, pkg.rel, `${pm.name} run build`));
+      if (pkg.json.scripts?.build && !safeFolder(pkg.rel)) { /* said above */ } else if (pkg.json.scripts?.build) builds.push(inFolder(pm, pkg.rel, `${pm.name} run build`));
       else missing('back_build', { dir: shown(pkg.rel), script: found.script ?? found.command });
     }
     if (back.portEnv && found?.sets.includes(back.portEnv)) missing('port_in_script', { script: found.script ?? found.command, name: back.portEnv });
@@ -529,9 +634,11 @@ export async function proposeStart(repoPath) {
       if (back.port) missing('back_port_fixed', { file, port: back.port });
       else missing('back_port_unknown', { file });
     }
+    const command = found && commandText(pm, found);
+    if (found && !command) missing('unsafe_name', { place: `${shown(pkg.rel)}/package.json: ${found.script ?? found.command}` });
     services.api = {
       label: 'NestJS',
-      command: found ? commandText(pm, found) : '',
+      command: command ?? '',
       ...(pkg.rel ? { cwd: pkg.rel } : {}),
       ...(back.portEnv ? { portEnv: back.portEnv } : {}),
       // An API seldom answers at «/»: its 404 already says it is listening.
@@ -542,7 +649,7 @@ export async function proposeStart(repoPath) {
   }
 
   if (front) {
-    const { links, configFixed, sourceFixed, direct } = linksOf(front, back, root);
+    const { links, configFixed, sourceFixed, browser } = linksOf(front, back, root);
     const few = (places) => `${places.slice(0, 3).join(', ')}${places.length > 3 ? ` (+${places.length - 3})` : ''}`;
     if (!back) {
       const places = [...configFixed, ...sourceFixed];
@@ -550,7 +657,7 @@ export async function proposeStart(repoPath) {
     } else {
       const env = services.web.env ?? {};
       for (const link of links) {
-        env[link.name] = link.shape === 'port' ? '{port:api}' : `http://${HOST}:{port:api}${link.path}`;
+        env[link.name] = link.shape === 'port' ? '{port:api}' : link.viaProxy ? link.path : `http://${HOST}:{port:api}${link.path}`;
         if (link.shape === 'url' && !link.known && !link.proxied) warn('path_assumed', { name: link.name });
       }
       if (Object.keys(env).length) services.web.env = env;
@@ -560,7 +667,9 @@ export async function proposeStart(repoPath) {
       }
       if (sourceFixed.length) notes.push(note(links.length ? 'warning' : 'missing', 'api_url_fixed', { places: few(sourceFixed) }));
       if (!links.length && !configFixed.length && !sourceFixed.length) warn('link_unknown');
-      if (direct) allowOrigin(back, services.api, relOf(root, back.entry), missing, warn);
+      const direct = links.filter((l) => browser.has(l.name) && !l.viaProxy);
+      if (direct.length) warn('phone', { name: direct.map((l) => l.name).join(', ') });
+      if (direct.length) allowOrigin(back, services.api, relOf(root, back.entry), missing, warn);
     }
   }
 
@@ -568,7 +677,7 @@ export async function proposeStart(repoPath) {
   const folders = [];
   for (const pkg of used) {
     const rel = isMember(pkg) ? '' : pkg.rel;
-    if (!folders.includes(rel)) folders.push(rel);
+    if (safeFolder(rel) && !folders.includes(rel)) folders.push(rel);
   }
   const installs = [];
   for (const rel of folders) {
@@ -584,9 +693,11 @@ export async function proposeStart(repoPath) {
   if (envFiles.length) warn('env_file', { list: envFiles.join(', ') });
 
   const stack = {
-    installCommand: installs.join(' && '),
+    ...(installs.length ? { installCommand: installs.join(' && ') } : {}),
     ...(folders.some(Boolean) ? { installFolders: folders.filter(Boolean) } : {}),
     ...(builds.length ? { buildCommand: [...new Set(builds)].join(' && ') } : {}),
+    // A server that never answers is a failed start, not one to look at.
+    requireHealthy: true,
     services,
   };
   const apps = [

@@ -745,6 +745,7 @@ test('the validation covers what a front end and its backend declare', () => {
   assert.match(stackProblem({ services: { web: { command: 'x', healthAny: 'yes' } } }), /healthAny/);
   assert.match(stackProblem({ services, installFolders: ['../x'] }), /installFolders/);
   assert.match(stackProblem({ services, installFolders: 'x' }), /installFolders/);
+  assert.match(stackProblem({ services, requireHealthy: 1 }), /requireHealthy/);
 });
 
 /** Starts a server outside this board's handles, as a crash leaves it. */
@@ -780,5 +781,40 @@ test('a started service keeps which process it is', async () => {
     const { process: p } = t.stack.services.app;
     assert.equal(await localMachine().daemon.startedAt(p.pid), p.startedAt);
     await stopStack(t.issue);
+  });
+});
+
+test('requireHealthy: a server that never listens or only answers 500 is a failed start, and is stopped', async () => {
+  const wt = worktree('wt-required');
+  writeFileSync(path.join(wt, 'bad.cjs'), "const [, , port, mode] = process.argv; require('fs').writeFileSync('rec-bad.json', JSON.stringify({ pid: process.pid })); if (mode === 'mute') setInterval(() => {}, 1000); else require('http').createServer((q, r) => { r.statusCode = 500; r.end(); }).listen(port, '127.0.0.1');");
+  for (const mode of ['mute', '500']) {
+    const t = taskIn(wt);
+    const stack = { requireHealthy: true, healthTimeoutMinutes: 0.1, portRange: PORTS, services: { api: { label: 'Api', command: `node bad.cjs {port} ${mode}`, healthAny: true } } };
+    await withStack(stack, async () => {
+      await assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /no good answer from Api/);
+      assert.equal(t.stack.status, 'error', mode);
+      const { pid } = await rec(wt, 'bad');
+      assert.ok(await until(() => !alive(pid)), 'it is not left running');
+      await stopStack(t.issue);
+    });
+  }
+});
+
+test('a lost stack with healthAny is taken back only from the process the board started', async () => {
+  const wt = worktree('wt-foreign');
+  const t = taskIn(wt);
+  const process_ = await orphan(wt, PORTS.to);
+  const lost = (process) => ({ status: 'error', error: 'The board restarted', lost: true, services: { app: { label: 'App', port: PORTS.to, url: `http://127.0.0.1:${PORTS.to}`, healthy: false, process } } });
+  await withStack(only('x', { healthAny: true }), async () => {
+    for (const process of [undefined, { ...process_, startedAt: 'another time' }]) {
+      t.stack = lost(process);
+      assert.equal(await refreshStackHealth(t), false, 'somebody else answers on that port');
+      assert.equal(t.stack.status, 'error');
+    }
+    t.stack = lost(process_);
+    assert.equal(await refreshStackHealth(t), true);
+    assert.equal(t.stack.status, 'running');
+    await stopStack(t.issue);
+    assert.ok(await until(() => !alive(process_.pid)));
   });
 });
