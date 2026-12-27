@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { fill, strings } from './i18n/index.js';
+import { gentleEngine, mic, TIMING } from './mic.js';
+import { hushVoices, voiceQuietFor } from './speechOwner.js';
 
 export const Recognition = typeof window !== 'undefined'
   && (window.SpeechRecognition || window.webkitSpeechRecognition);
@@ -23,68 +25,77 @@ export const dictationSupport = () => {
   return { ok: true, reason: '' };
 };
 
-/**
- * Who owns the microphone, for the whole board.
- *
- * The microphone is a browser resource, not a React one — it admits a single
- * live recogniser — and the boxes that dictate are mounted from different
- * parents (the chat's composer, and the plan and question dialogs, which are
- * portals). So ownership lives in the module, the way `useComposerHeight`
- * keeps its localStorage key there.
- *
- * Whoever starts last keeps it, and the previous owner is cut without asking:
- * `release()` first, so the loser repaints as stopped in the same commit, and
- * then `abort()` — never `stop()`, because a polite stop still delivers one
- * last result, and that result would land in the box you have just left.
- * `'aborted'` is swallowed below, so being cut shows no error at all.
- */
-let live = null;                       // { rec, release }
+/** Whether the device's microphone is on with nobody dictating (an iPhone keeps its session open: mic.js). */
+const never = () => false;
+export const useMicOpen = () => useSyncExternalStore(mic.subscribe, mic.lingering, never);
 
-export const takeMic = (entry) => {
-  const prev = live;
-  live = entry;
-  if (prev && prev !== entry) {
-    prev.release();
-    try { prev.rec.abort(); } catch { /* already gone */ }
-  }
+// What to say when the microphone listens and hears nothing: an iPhone gets what is known of its fault.
+const quietKey = () => (gentleEngine() ? 'quietPhone' : 'quiet');
+
+/** After a voice stops, the audio needs a moment before a microphone opens on it. */
+export const SETTLE_MS = 400;
+
+// Whether the browser has already been given the microphone: with a banner
+// possibly waiting for a tap, the watchdog gives `start` much longer. Asked
+// once and kept up to date; a browser that cannot say counts as «not yet».
+let permission = null;
+let permissionAsked = false;
+const watchPermission = () => {
+  if (permissionAsked || typeof navigator === 'undefined') return;
+  permissionAsked = true;
+  try {
+    navigator.permissions?.query({ name: 'microphone' }).then((status) => {
+      permission = status.state;
+      status.onchange = () => { permission = status.state; };
+    }).catch(() => {});
+  } catch { /* no such permission name here */ }
 };
-
-export const dropMic = (entry) => { if (live === entry) live = null; };
 
 /**
  * Dictates into a text field: keeps whatever was typed before as a prefix and
  * appends what is heard, so speaking never eats an existing draft.
  *
- * Gives back `stop` (polite: the last words still land) and `abort` (blunt:
- * nothing else is written), besides the `toggle` the button uses.
+ * Gives back `stop` (polite) and `abort` (blunt), besides the `toggle` the
+ * button uses; after either, nothing else is written. `listening` is «the
+ * microphone is yours» and `hearing` is «the engine says it is capturing»:
+ * the button is only fully lit with both, so a microphone that has not started
+ * yet does not look as if it listened. `notice` is said while it listens and
+ * nothing has sounded for a while.
+ *
+ * The microphone itself is the page's (`mic.js`): it admits a single live
+ * recogniser, and the boxes that dictate are mounted from different parents
+ * (the chat's composer, and the plan and question dialogs, which are portals).
+ * Whoever starts last keeps it; the previous owner is told at once (`by:
+ * 'cut'`), so it repaints as stopped in the same commit.
  */
 export function useDictation({ onText, lang }) {
   const [listening, setListening] = useState(false);
+  const [hearing, setHearing] = useState(false);
+  const [quiet, setQuiet] = useState(false);
   const [error, setError] = useState(null);
-  const recognition = useRef(null);
-  const owned = useRef(null);
+  const session = useRef(null);
   const prefix = useRef('');
+  const alive = useRef(true);
   // How the last session ended: `'self'` (a silence, the network, the browser's cap) or `'user'` (stopped, aborted or cut). The hands-free loop sends only what ended by itself.
   const lastEnd = useRef(null);
 
-  // Unmounting drops the ownership as well as the recogniser: a module-level
-  // `live` still pointing at a dead one would make the next `start()`
-  // anywhere on the board call `release()` on a component that is gone.
-  useEffect(() => () => {
-    dropMic(owned.current);
-    owned.current = null;
-    try { recognition.current?.abort(); } catch { /* already gone */ }
+  // Unmounting gives the microphone back: the page's owner must not point at
+  // a component that is gone.
+  useEffect(() => {
+    alive.current = true;
+    watchPermission();
+    return () => {
+      alive.current = false;
+      session.current?.abort();
+      session.current = null;
+    };
   }, []);
 
   const finish = (hard) => {
-    const rec = recognition.current;
-    recognition.current = null;
-    dropMic(owned.current);
-    owned.current = null;
+    const s = session.current;
+    session.current = null;
+    if (s) { if (hard) s.abort(); else s.stop(); }
     setListening(false);
-    if (!rec) return;
-    lastEnd.current = 'user';
-    try { if (hard) rec.abort(); else rec.stop(); } catch { /* already stopped */ }
   };
 
   const stop = () => finish(false);
@@ -94,74 +105,75 @@ export function useDictation({ onText, lang }) {
     const support = dictationSupport();
     if (!support.ok) { setError({ key: 'support' }); return; }
 
-    const rec = new Recognition();
-    rec.lang = lang || recognitionLang();
-    rec.continuous = true;      // dictating a prompt, not a single command
-    rec.interimResults = true;  // show words as they land
-
     prefix.current = currentText ? `${currentText.replace(/\s+$/, '')} ` : '';
     setError(null);
+    setQuiet(false);
+    setHearing(false);
 
-    rec.onresult = (event) => {
-      // A recogniser that was stopped or cut has nothing more to say here.
-      if (recognition.current !== rec) return;
-      let heard = '';
-      for (let i = 0; i < event.results.length; i++) heard += event.results[i][0].transcript;
-      onText(prefix.current + heard.trimStart());
-    };
-    // A session also ends on its own — a silence, the network, Chrome's own
-    // cap of about a minute — and that has to give the microphone back as
-    // thoroughly as `stop()` does: otherwise the module keeps an owner whose
-    // recogniser is dead and the next `start()` anywhere on the board would
-    // `release()` a corpse.
-    //
-    // Guarded on «is this still the live one»: a recogniser that was cut ends
-    // a tick later, and an unguarded end would turn off the icon of the
-    // dictation that replaced it — and clean up its ownership, not its own.
-    const ended = () => {
-      if (recognition.current !== rec) return;
-      lastEnd.current = 'self';
-      recognition.current = null;
-      dropMic(owned.current);
-      owned.current = null;
-      setListening(false);
-    };
-    rec.onerror = (event) => {
-      // "aborted" is what stopping on purpose — or being cut — looks like.
-      if (event.error !== 'aborted') {
-        setError(event.error === 'not-allowed' ? { key: 'denied' } : { key: 'failed', detail: event.error });
-      }
-      ended();
-    };
-    rec.onend = ended;
+    // Opening the microphone is an order: whatever the page is saying stops,
+    // and the audio gets a moment to settle before the recogniser takes it.
+    const hushed = hushVoices();
+    const settle = hushed ? SETTLE_MS : Math.max(0, SETTLE_MS - voiceQuietFor());
 
-    recognition.current = rec;
-    const mine = {
-      rec,
-      release: () => {
-        if (recognition.current === rec) recognition.current = null;
-        if (owned.current === mine) owned.current = null;
-        lastEnd.current = 'user';
-        setListening(false);
+    let s = null;
+    const mine = () => s !== null && session.current === s;
+    s = mic.open({
+      kind: 'dictation',
+      settle,
+      startMs: () => (permission === 'granted' ? TIMING.START_MS : TIMING.START_SLOW_MS),
+      create: () => {
+        const rec = new Recognition();
+        rec.lang = lang || recognitionLang();
+        rec.continuous = true;      // dictating a prompt, not a single command
+        rec.interimResults = true;  // show words as they land
+        return rec;
       },
-    };
-    owned.current = mine;
-    // Before `start()`, never after: Chrome must not see two live recognisers,
-    // or the second one throws InvalidStateError and never begins.
-    takeMic(mine);
-    try {
-      rec.start();
-    } catch (e) {
-      dropMic(mine);
-      recognition.current = null;
-      owned.current = null;
-      setError({ key: 'failed', detail: e?.name ?? 'error' });
-      return;
-    }
+      // `text` is what this dictation has heard: on an iPhone the session is
+      // shared and stays open (mic.js), and what it heard before is not ours.
+      onResult: (event, { text: heard }) => {
+        // A recogniser that was stopped or cut has nothing more to say here.
+        if (!mine()) return;
+        onText(prefix.current + heard.trimStart());
+      },
+      onHearing: (on) => { if (alive.current && mine()) setHearing(on); },
+      onQuiet: (kind) => { if (alive.current && mine()) setQuiet(kind); },
+      // A session also ends on its own — a silence, the network, Chrome's own
+      // cap of about a minute — or because another box took the microphone,
+      // and either has to give it back as thoroughly as `stop()` does.
+      // Guarded on «is this still the live one»: one that was stopped here
+      // has already been repainted, and a newer one must not be turned off.
+      onEnd: ({ by, error: why }) => {
+        if (by === 'self') lastEnd.current = 'self';
+        else lastEnd.current = 'user';
+        // `s === null`: it ended inside `open()` itself (the engine refused to start).
+        if (s !== null && !mine()) return;
+        session.current = null;
+        if (!alive.current) return;
+        setListening(false);
+        setHearing(false);
+        setQuiet(false);
+        if (why === 'not-allowed' || why === 'service-not-allowed') setError({ key: 'denied' });
+        else if (why === 'deaf' || why === 'interrupted') setError({ key: why });
+        // It listened and heard nothing: the same advice as while it listened.
+        else if (why === 'no-speech') setError({ key: quietKey() });
+        else if (why) setError({ key: 'failed', detail: why });
+      },
+    });
+    if (s.ended) return;
+    session.current = s;
     setListening(true);
+    // A session taken over is capturing already, and one started too soon
+    // after another may be deaf: both were said before `s` existed.
+    if (s.state === 'hearing') setHearing(true);
+    if (s.quiet) setQuiet(s.quiet);
   };
 
-  return { listening, lastEnd, error: errorText(error), stop, abort, toggle: (text) => (listening ? stop() : start(text)) };
+  // The ref, not the state: two taps before a repaint, or a tap right after
+  // an `abort()`, must see what the microphone is doing now.
+  const toggle = (text) => (session.current ? stop() : start(text));
+  const notice = listening && quiet ? strings().app.dictation[quiet === 'rest' ? 'restPhone' : quiet === 'lull' ? 'quiet' : quietKey()] : null;
+
+  return { listening, hearing: listening && hearing, lastEnd, error: errorText(error), notice, stop, abort, toggle };
 }
 
 /**

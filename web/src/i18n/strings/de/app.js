@@ -11,6 +11,7 @@ export default {
   mic: {
     stop: 'Diktat beenden',
     start: 'Per Sprache diktieren',
+    startOpen: 'Per Stimme diktieren (das Mikrofon ist noch offen)',
   },
   markdown: {
     copyToClipboard: 'In die Zwischenablage kopieren',
@@ -24,6 +25,13 @@ export default {
     insecure: 'Ohne HTTPS gibt der Browser keinen Zugriff auf das Mikrofon (getUserMedia existiert über http gar nicht). Auf localhost funktioniert es; vom Handy aus brauchst du https.',
     denied: 'Mikrofonzugriff verweigert.',
     failed: 'Zuhören nicht möglich ({detail}).',
+    deaf: 'Das Mikrofon hat nicht zu hören begonnen. Tippe es noch einmal an.',
+    interrupted: 'Das Diktat wurde unterbrochen (ein anderer Tab oder eine andere App hat vielleicht das Mikrofon übernommen). Tippe es noch einmal an.',
+    quiet: 'Ich höre noch nichts. Wenn du sprichst, halte das Mikrofon an und tippe es noch einmal an.',
+    quietPhone: 'Ich höre nichts. Auf einem iPhone bleibt das Mikrofon eine Minute oder länger taub, nachdem ein Diktat geschlossen wurde: Warte eine Minute und tippe es noch einmal an, oder diktiere mit der Mikrofontaste der iOS-Tastatur.',
+    restPhone: 'Das iPhone hat das Diktat eben geschlossen und hört vielleicht noch nicht. Wenn nichts geschrieben wird, warte eine Minute oder diktiere mit der Mikrofontaste der iOS-Tastatur.',
+    standby: 'Das Mikrofon des iPhones ist noch offen; nichts von dem, was es hört, wird geschrieben oder gesendet. Es schließt sich nach 90 Sekunden von selbst.',
+    closeNow: 'Jetzt schließen',
   },
   upgradeCheck: {
     noCheck: 'das Board hat keine Prüfung zurückgegeben',

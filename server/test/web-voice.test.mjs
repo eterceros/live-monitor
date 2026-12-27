@@ -120,7 +120,7 @@ test('el cableado: altavoz junto al micro, marca de voz al enviar y solo se habl
   assert.match(panel, /<MicButton[\s\S]*?\/>\s*\{voiceSupported && \(/, 'el altavoz va justo después del micrófono');
   assert.match(panel, /onSend\(chat\.id, quoting \? withQuote\([^\n]*: said, uploaded, \{ voice: voiceOn && voiceSupported \}\)/);
   // Hablar solo desde el evento de mensajes vivos, nunca al cargar el historial.
-  assert.match(panel, /const onChat = [\s\S]*?voiceOnRef\.current && said\?\.role === 'assistant'[\s\S]*?speechRef\.current\.speak\(spoken\)/);
+  assert.match(panel, /const onChat = [\s\S]*?voiceOnRef\.current && said\?\.role === 'assistant'[\s\S]*?speechRef\.current\.speak\(spoken, \{ unasked: true \}\)/);
   assert.match(panel, /e\.key === 'Escape'/, 'Esc calla la voz');
   const api = src('api.js');
   assert.match(api, /sendChat\(owner, chatId, text, attachments = \[\], \{ voice = false \} = \{\}\)/);
@@ -241,7 +241,7 @@ test('escuchar de nuevo: lastSpokenReply toma la última respuesta con resumen, 
   const panel = src('components/ChatPanel.jsx');
   assert.match(panel, /<VoiceReplayContext\.Provider value=\{replayValue\}>/);
   assert.match(panel, /onClick=\{\(\) => replay\(lastSpoken\.id, lastSpoken\.spoken\)\}/, 'el botón del compositor');
-  assert.match(panel, /handsFree\.end\(\);\s*dictation\.abort\(\);\s*primeSpeech\(\);/, 'repetir corta el ciclo, el dictado y desbloquea el móvil');
+  assert.match(panel, /handsFree\.end\(\);\s*dictation\.abort\(\);\s*speech\.stop\(\);\s*setReplayId\(id\);\s*speech\.speak\(blocks\);/, 'repetir corta el ciclo y el dictado; la frase que dice, dentro del toque, desbloquea el móvil (sin palabra muda)');
   const bubbles = src('components/chat/ChatBubbles.jsx');
   assert.match(bubbles, /replay\.replay\(id, \[s\]\)/, 'el botón del resumen');
   assert.match(bubbles, /className=\{`btn btn-icon btn-sm cb-voice-play/);
@@ -253,12 +253,18 @@ test('el toque que enciende el altavoz y el que envía desbloquean la voz del m�
   assert.match(speech, /word\.volume = 0;/, 'una palabra en silencio: no se oye nada');
   const panel = src('components/ChatPanel.jsx');
   assert.match(panel, /else primeSpeech\(\);/, 'al encenderlo');
-  assert.match(panel, /if \(voiceOn && voiceSupported\) primeSpeech\(\);/, 'al enviar con la voz encendida');
+  assert.match(panel, /const dictated = usedMic\.current \|\| mic\.dictating\(\);\s*usedMic\.current = false;\s*dictation\.abort\(\);[\s\S]{0,400}if \(voiceOn && voiceSupported && !dictated\) primeSpeech\(\);/, 'al enviar con la voz encendida, salvo un mensaje en el que intervino el micrófono');
+  // La palabra muda no se cruza con el micrófono: una vez por página, nunca tras una frase real, nunca dictando.
+  assert.match(speech, /if \(!speechSupport\(\) \|\| primed \|\| sounded\) return;/);
+  assert.match(speech, /if \(mic\.dictating\(\) \|\| mic\.lingering\(\) \|\| someoneSpeaking\(\)\) return;/);
+  assert.match(speech, /utterance\.onstart = \(\) => \{ sounded = true;/);
+  assert.equal((panel.match(/primeSpeech\(\)/g) ?? []).length, 2, 'solo el altavoz y el envío: nunca el toque del micrófono ni «repetir»');
+  assert.doesNotMatch(src('components/DialogVoice.jsx'), /primeSpeech/);
 });
 
 test('el micrófono de las órdenes se abre cuando la voz ya suena, nunca antes', () => {
   const speech = src('useSpeech.js');
-  assert.match(speech, /utterance\.onstart = \(\) => \{ if \(current\(\)\) listenForStop\(\); \};/, 'al empezar a sonar cada frase (si sigue siendo de esta tanda)');
+  assert.match(speech, /utterance\.onstart = \(\) => \{ sounded = true; if \(current\(\)\) listenForStop\(\); \};/, 'al empezar a sonar cada frase (si sigue siendo de esta tanda)');
   const speakBody = speech.slice(speech.indexOf('const speak = useCallback'), speech.indexOf('}, [next]);'));
   assert.ok(speakBody.length > 0, 'encontré speak()');
   assert.doesNotMatch(speakBody, /listenForStop\(\)/, 'speak() no abre el micrófono antes de que suene nada');

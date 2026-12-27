@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { mic } from './mic.js';
+import { someoneSpeaking } from './speechOwner.js';
 
 /** Silence after words that closes your turn. */
 export const PAUSE_MS = 1800;
@@ -72,10 +74,16 @@ export function useHandsFree({ enabled, dictation, text, canSend, send, speaking
   // The reply came and was said: it is your turn again.
   useEffect(() => {
     if (phase !== 'wait' || !replied || speaking || busy || dictation.listening) return undefined;
-    const timer = setTimeout(() => {
+    // Another surface may be talking (a dialog's own voice) or dictating (its
+    // «Other» box): the loop does not open its microphone over either, it
+    // waits and looks again.
+    let timer = null;
+    const reopen = () => {
+      if (someoneSpeaking() || mic.dictating()) { timer = setTimeout(reopen, TAIL_MS); return; }
       setPhase('listen');
       latest.current.dictation.toggle('');
-    }, TAIL_MS);
+    };
+    timer = setTimeout(reopen, TAIL_MS);
     return () => clearTimeout(timer);
   }, [phase, replied, speaking, busy, dictation.listening]);
 

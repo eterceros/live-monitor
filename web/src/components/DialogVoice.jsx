@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useSpeech, speechSupport, primeSpeech } from '../useSpeech.js';
+import { useSpeech, speechSupport } from '../useSpeech.js';
 import { VoiceReplayContext } from '../voiceReplay.js';
 import { locale } from '../i18n/index.js';
+import { mic } from '../mic.js';
 
 /**
  * A voice for a dialog that opens outside any chat (a task's own question, in
@@ -29,19 +30,19 @@ export default function DialogVoice({ children, stopOnEscape = false, boardLang 
   // `boardLang`: what the detection cannot place (a short label: «Should
   // show», a verdict) is read in the board's language, not the browser's.
   // Without it — the question dialogs — the chat's rule stands.
-  const say = (blocks) => speech.speak(blocks, boardLang ? { fallbackLang: locale() } : undefined);
+  const say = (blocks, unasked = false) => speech.speak(blocks, { fallbackLang: boardLang ? locale() : null, unasked });
   const value = {
     supported,
     speaking: speech.speaking,
     replayId,
     replay: (id, blocks) => {
-      primeSpeech();
       speech.stop();
       setReplayId(id);
       say(blocks);
     },
     stop: speech.stop,
-    announce: (id, blocks) => { setReplayId(id); say(blocks); },
+    // Said by itself as a dialog opens: not over a dictation (see useSpeech).
+    announce: (id, blocks) => { if (mic.dictating()) return; setReplayId(id); say(blocks, true); },
     quiet: speech.stop,
   };
   return <VoiceReplayContext.Provider value={value}>{children}</VoiceReplayContext.Provider>;

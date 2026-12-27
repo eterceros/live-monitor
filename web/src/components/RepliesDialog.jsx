@@ -316,7 +316,7 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
                     placeholder={dictation.listening && micFor.current === id ? strings.chat.listening : t.feedbackPlaceholder}
                     onChange={(v) => setFeedback((f) => ({ ...f, [id]: v }))} onSubmit={() => rewrite(d)}
                     onKeyDown={(e) => { if (dictation.listening && typingKey(e)) dictation.abort(); }} />
-                  <MicButton className="mic-inline" listening={dictation.listening && micFor.current === id} support={micSupport}
+                  <MicButton className="mic-inline" listening={dictation.listening && micFor.current === id} hearing={dictation.hearing} support={micSupport}
                     onToggle={() => {
                       if (micFor.current !== id) dictation.abort();
                       micFor.current = id;
@@ -324,7 +324,8 @@ export default function RepliesDialog({ task, reviewId, pending = false, onClose
                     }} />
                 </div>
                 {!micSupport.ok && <p className="muted">{micSupport.reason}</p>}
-                {dictation.error && micFor.current === id && <p className="dictation-error">{dictation.error}</p>}
+                {dictation.error && micFor.current === id && <p className="dictation-error" role="alert">{dictation.error}</p>}
+                {dictation.notice && micFor.current === id && <p className="dictation-error dictation-notice" role="status">{dictation.notice}</p>}
                 <div className="reply-tools">
                   <button type="button" className="btn btn-primary btn-sm" disabled={off || !feedback[id].trim()} onClick={() => rewrite(d)}>{t.send}</button>
                 </div>

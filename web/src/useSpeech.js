@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Recognition, dictationSupport, dropMic, recognitionLang, takeMic } from './useDictation.js';
+import { Recognition, dictationSupport, recognitionLang } from './useDictation.js';
+import { mic } from './mic.js';
 import { detailCommand, isStopCommand, pickVoice, toUtterances } from './voice.js';
 import { onVoicePrefsChange, readVoiceListen, readVoiceName, readVoiceRate } from './voicePrefs.js';
-import { claimVoice, releaseVoice, voiceOwner } from './speechOwner.js';
+import { claimVoice, releaseVoice, someoneSpeaking, voiceOwner } from './speechOwner.js';
 
 /**
  * Why the browser's own synthesiser: like the dictation, it costs nothing and
@@ -18,13 +19,36 @@ export const speechSupport = () => typeof window !== 'undefined'
  * that arrives over the socket, with no tap behind it, is silently dropped. So
  * the tap that turns the speaker on, and the one that sends a message, say one
  * silent word. It costs nothing and changes nothing on a computer.
+ *
+ * The silent word is kept out of the microphone's way. Measured on an iPhone
+ * (iOS 27.3): a recogniser started after it says `start` and `audiostart` and
+ * hears nothing, and cancelling the word first did not always cure it. So:
+ *
+ *  - at most once per page load, and never once a real sentence has sounded
+ *    here (the page can speak already);
+ *  - never from the microphone's own tap, never while a dictation is live, and
+ *    not from the send that ends one (the next thing is often another dictation);
+ *  - never queued behind a voice that is talking;
+ *  - taken back a moment later, since a phone can leave it «speaking» for good.
+ *
+ * A tap that asks for a reading («listen», replay) does not need it: the
+ * sentence it speaks, inside the tap, is the unlocking.
  */
+export const PRIME_MS = 250;
+let primed = false;      // the silent word was said in this page
+let sounded = false;     // a real sentence has started to sound in this page
 export function primeSpeech() {
-  if (!speechSupport()) return;
+  if (!speechSupport() || primed || sounded) return;
+  if (mic.dictating() || mic.lingering() || someoneSpeaking()) return;
   try {
+    const synth = window.speechSynthesis;
     const word = new window.SpeechSynthesisUtterance(' ');
     word.volume = 0;
-    window.speechSynthesis.speak(word);
+    primed = true;
+    synth.speak(word);
+    setTimeout(() => {
+      try { if (!someoneSpeaking() && (synth.speaking || synth.pending)) synth.cancel(); } catch { /* nothing to take back */ }
+    }, PRIME_MS);
   } catch { /* a browser that refuses: the voice will say so by being silent */ }
 }
 
@@ -73,9 +97,7 @@ export function useSpeech({ onCommand = null } = {}) {
   const stopListening = useCallback(() => {
     const entry = listener.current;
     listener.current = null;
-    if (!entry) return;
-    dropMic(entry);
-    try { entry.rec.abort(); } catch { /* already gone */ }
+    entry?.abort();
   }, []);
 
   const stop = useCallback(() => {
@@ -103,31 +125,41 @@ export function useSpeech({ onCommand = null } = {}) {
 
   const listenForStop = useCallback(() => {
     if (listener.current || !readVoiceListen() || !dictationSupport().ok) return;
-    const rec = new Recognition();
-    rec.lang = recognitionLang();
-    rec.continuous = true;
-    rec.interimResults = false;   // finals only: a half-heard fragment of the chat's own voice proves nothing
-    const entry = { rec, release: () => { if (listener.current === entry) listener.current = null; } };
-    rec.onresult = (event) => {
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const r = event.results[i];
-        if (!r.isFinal) continue;
-        const heard = r[0]?.transcript;
-        if (isStopCommand(heard)) { stop(); return; }
-        if (detailCommand(heard)) { stop(); commandRef.current?.(String(heard).trim()); return; }
-      }
-    };
-    // A recogniser ends by itself after a silence: while the chat is still
-    // talking it is started again, otherwise «para» would work for a minute only.
-    rec.onend = () => {
-      if (listener.current !== entry) return;
-      listener.current = null;
-      if (queue.current.length || playing.current) listenForStop();
-    };
-    rec.onerror = () => { if (listener.current === entry) listener.current = null; };
-    listener.current = entry;
-    takeMic(entry);
-    try { rec.start(); } catch { listener.current = null; dropMic(entry); }
+    let entry = null;
+    entry = mic.open({
+      kind: 'command',
+      watch: false,
+      create: ({ gentle }) => {
+        const rec = new Recognition();
+        rec.lang = recognitionLang();
+        rec.continuous = true;
+        // Finals only: a half-heard fragment of the chat's own voice proves
+        // nothing. On an iPhone the session is the one the dictation shares
+        // (mic.js), so it is opened as the dictation needs it; only finals are read here all the same.
+        rec.interimResults = gentle;
+        return rec;
+      },
+      onResult: (event, { from }) => {
+        if (listener.current !== entry) return;
+        // `from`: a session taken over had heard other things before, which are not commands to this voice.
+        for (let i = Math.max(event.resultIndex ?? 0, from); i < event.results.length; i++) {
+          const r = event.results[i];
+          if (!r.isFinal) continue;
+          const heard = r[0]?.transcript;
+          if (isStopCommand(heard)) { stop(); return; }
+          if (detailCommand(heard)) { stop(); commandRef.current?.(String(heard).trim()); return; }
+        }
+      },
+      // A recogniser ends by itself after a silence: while the chat is still
+      // talking it is started again, otherwise «para» would work for a minute
+      // only. Not after a real error, nor when a dictation took the microphone.
+      onEnd: ({ by, error }) => {
+        if (entry !== null && listener.current !== entry) return;
+        listener.current = null;
+        if (by === 'self' && (!error || error === 'no-speech') && (queue.current.length || playing.current)) listenForStop();
+      },
+    });
+    if (!entry.ended) listener.current = entry;
   }, [stop]);
 
   const next = useCallback(() => {
@@ -150,7 +182,7 @@ export function useSpeech({ onCommand = null } = {}) {
     // The command microphone opens once the voice is actually sounding, never
     // before: a phone that opens a microphone first switches its audio to the
     // call route and the reply is never heard. It is a no-op while it listens.
-    utterance.onstart = () => { if (current()) listenForStop(); };
+    utterance.onstart = () => { sounded = true; if (current()) listenForStop(); };
     utterance.onend = () => { if (current()) next(); };
     utterance.onerror = () => {
       if (!current()) return;
@@ -160,13 +192,19 @@ export function useSpeech({ onCommand = null } = {}) {
     window.speechSynthesis.speak(utterance);
   }, [stopListening, listenForStop]);
 
-  const speak = useCallback((blocks, { fallbackLang = null } = {}) => {
+  const speak = useCallback((blocks, { fallbackLang = null, unasked = false } = {}) => {
     if (!speechSupport()) return;
+    // The voice and the microphone never share the audio. What speaks by
+    // itself (a reply that arrives, a question that opens) says nothing while
+    // someone dictates, anywhere on the page; what a tap asked for cuts the
+    // dictation first.
+    if (unasked && mic.dictating()) return;
     // A summary the detection cannot place is read in the browser's language,
     // unless the caller names another: the Browser QA and Demo panels name the
     // board's, since their short labels are the board's words.
     const parts = toUtterances(blocks, fallbackLang ?? recognitionLang().slice(0, 2).toLowerCase());
     if (!parts.length) return;
+    if (!unasked) mic.cutDictation();
     // Ours from now on: whoever else was talking stops, queue and all.
     claimVoice(me.current);
     const idle = !playing.current;

@@ -2,6 +2,7 @@ import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import Dialog from './Dialog.jsx';
 import Markdown from './Markdown.jsx';
 import MicButton from './MicButton.jsx';
+import MicStandby from './MicStandby.jsx';
 import { useDictation, dictationSupport, useStopDictationOnEscape, typingKey } from '../useDictation.js';
 import { useAutoGrow } from '../useAutoGrow.js';
 import { useAttachments } from '../useAttachments.js';
@@ -235,14 +236,16 @@ function ChoiceDialog({
                     onKeyDown={(e) => { if (dictation.listening && typingKey(e)) dictation.abort(); }}
                   />
                   <MicButton
-                    className="mic-inline" listening={dictation.listening} support={micSupport}
+                    className="mic-inline" listening={dictation.listening} hearing={dictation.hearing} support={micSupport}
                     stopPropagation onToggle={() => dictation.toggle(d.other)}
                   />
                 </span>
               ) : <span className="option-desc">{t.chat.question.otherHint}</span>}
               {/* A phone has no tooltips, so an unusable mic has to say why on screen. */}
               {d.useOther && !micSupport.ok && <span className="dictation-error"><Icon name="mic" /> {micSupport.reason}</span>}
-              {d.useOther && dictation.error && <span className="dictation-error">{dictation.error}</span>}
+              {d.useOther && dictation.error && <span className="dictation-error" role="alert">{dictation.error}</span>}
+              {d.useOther && dictation.notice && <span className="dictation-error dictation-notice" role="status">{dictation.notice}</span>}
+              {d.useOther && <MicStandby listening={dictation.listening} as="span" />}
             </span>
           </div>
         </div>
