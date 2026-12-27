@@ -746,3 +746,39 @@ test('the validation covers what a front end and its backend declare', () => {
   assert.match(stackProblem({ services, installFolders: ['../x'] }), /installFolders/);
   assert.match(stackProblem({ services, installFolders: 'x' }), /installFolders/);
 });
+
+/** Starts a server outside this board's handles, as a crash leaves it. */
+async function orphan(wt, port) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [path.join(wt, 'srv.cjs'), 'orphan', String(port)], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
+  pids.add(child.pid);
+  await rec(wt, 'orphan');
+  return { pid: child.pid, startedAt: await localMachine().daemon.startedAt(child.pid) };
+}
+
+test('Stop ends a server a board crash left behind, and never a process that only shares its pid', async () => {
+  const wt = worktree('wt-orphan');
+  const t = taskIn(wt);
+  const process_ = await orphan(wt, PORTS.to);
+  const crashed = (process) => ({ status: 'error', error: 'The board restarted', lost: true, services: { app: { label: 'App', port: PORTS.to, healthy: false, process } } });
+  await withStack(only('node srv.cjs app {port}'), async () => {
+    t.stack = crashed({ ...process_, startedAt: 'another time' });
+    await stopStack(t.issue);
+    assert.equal(alive(process_.pid), true, 'not the process the board started: left alone');
+    t.stack = crashed(process_);
+    assert.equal(publicStack(t.stack).services.app.process, undefined);
+    await stopStack(t.issue);
+    assert.ok(await until(() => !alive(process_.pid)), 'the orphan is gone');
+  });
+});
+
+test('a started service keeps which process it is', async () => {
+  const t = taskIn(worktree('wt-process'));
+  await withStack(only('node srv.cjs app {port}'), async () => {
+    await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+    assert.ok(await until(() => t.stack.services.app.process), 'recorded');
+    const { process: p } = t.stack.services.app;
+    assert.equal(await localMachine().daemon.startedAt(p.pid), p.startedAt);
+    await stopStack(t.issue);
+  });
+});

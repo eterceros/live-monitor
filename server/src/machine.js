@@ -88,13 +88,22 @@ export class LocalMachine {
   }
 
   /** Authoritative: actually try to bind it. */
-  portFree(port) {
-    return new Promise((resolve) => {
-      const srv = net.createServer();
-      srv.once('error', () => resolve(false));
-      srv.once('listening', () => srv.close(() => resolve(true)));
-      srv.listen(port, '0.0.0.0');
-    });
+  /**
+   * Whether nothing listens on a port. Each address is tried on its own: Windows
+   * lets `0.0.0.0` be bound over a server that holds only a loopback address, and
+   * dev servers listen on exactly those. A machine without IPv6 has nothing there.
+   */
+  async portFree(port) {
+    for (const host of ['0.0.0.0', '127.0.0.1', '::', '::1']) {
+      const free = await new Promise((resolve) => {
+        const srv = net.createServer();
+        srv.once('error', (e) => resolve(host.includes(':') && ['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(e.code)));
+        srv.once('listening', () => srv.close(() => resolve(true)));
+        srv.listen({ port, host, ipv6Only: host === '::' });
+      });
+      if (!free) return false;
+    }
+    return true;
   }
 
   /** null: let the SDK spawn its own CLI, right here. */
@@ -314,6 +323,19 @@ class LocalDaemons {
 
   /** Ends what runs inside `dir`; see `endHolders` in `holders.js`. */
   endInside(dir, opts) { return endHolders(dir, opts); }
+
+  /**
+   * When a process started, as the system says it: with the pid, enough to tell
+   * it from a later one that got the same number. Null when it is gone or the
+   * system does not say.
+   */
+  async startedAt(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    const r = this.machine.platform === 'win32'
+      ? await run('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`], { timeoutMs: 30_000 })
+      : await run('ps', ['-o', 'lstart=', '-p', String(pid)], { timeoutMs: 30_000 });
+    return (r.ok && r.stdout.trim()) || null;
+  }
 
   /** Ends a process tree by pid — the only way to reach one we did not spawn. */
   async kill(pid) {

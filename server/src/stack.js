@@ -280,10 +280,11 @@ export async function findFreePort(machine, stack) {
   const taken = reservedOn(machine);
   for (let p = from; p <= to; p++) {
     if (taken.has(p)) continue;
-    if (await machine.portFree(p)) {
-      taken.add(p);
-      return p;
-    }
+    // Taken before asking: a second start asking meanwhile must not get it too.
+    taken.add(p);
+    let free = false;
+    try { free = await machine.portFree(p); } finally { if (!free) taken.delete(p); }
+    if (free) return p;
   }
   throw new Error(`No free ports in range ${from}-${to} on ${machine.name}`);
 }
@@ -306,14 +307,16 @@ export async function findFreePortBase(machine, offsets, range) {
   const span = Math.max(...offsets);
   for (let base = from; base + span <= to; base++) {
     if (offsets.some((o) => taken.has(base + o))) continue;
-    let free = true;
-    for (const o of offsets) {
-      if (!(await machine.portFree(base + o))) { free = false; break; }
-    }
-    if (free) {
-      for (const o of offsets) taken.add(base + o);
-      return base;
-    }
+    // As in `findFreePort`: taken first, given back when the block is not free.
+    for (const o of offsets) taken.add(base + o);
+    let free = false;
+    try {
+      free = true;
+      for (const o of offsets) {
+        if (!(await machine.portFree(base + o))) { free = false; break; }
+      }
+    } catch (e) { free = false; throw e; } finally { if (!free) for (const o of offsets) taken.delete(base + o); }
+    if (free) return base;
   }
   throw new Error(`No free port block (offsets ${offsets.join(',')}) in ${from}-${to} on ${machine.name}`);
 }
@@ -373,6 +376,8 @@ export function startStack(issue) {
   // What the stack being replaced still owes the machine (its stop commands) is
   // carried over: the new stack runs it before building anything.
   const owed = pendingStops(task.stack);
+  const before = task.stack?.services;
+  const held = Object.keys(children.get(key) ?? {});
   task.stack = { status: 'starting', services: {}, error: null, host: machine.host, ...(owed.length ? { leftover: owed } : {}) };
   store.touch(task);
 
@@ -395,6 +400,7 @@ export function startStack(issue) {
           throw new Error(`the previous stack could not be cleaned up: ${failures.join('; ')}`);
         }
       }
+      await stopOrphans(machine, before, held, log);
       const profile = stack.profile ?? 'debug';
       const buildCommand = stack.buildCommand && profile === 'release' && !/--release/.test(stack.buildCommand)
         ? `${stack.buildCommand} --release`
@@ -620,6 +626,33 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   const key = keyOf(task);
   if (!children.has(key)) children.set(key, {});
   children.get(key)[name] = handle;
+  if (machine.kind === 'local' && handle.pid) {
+    // Which process this is, kept with the task: after a board crash there is no
+    // handle, and only this tells our server from whoever got its pid later.
+    void machine.daemon.startedAt(handle.pid).then((startedAt) => {
+      if (!startedAt || own.exited) return;
+      own.process = { pid: handle.pid, startedAt };
+      store.touch(task);
+    }, () => {});
+  }
+}
+
+/** Whether the process a service was started as is still that same process. */
+async function ownProcessAlive(machine, svc) {
+  if (machine.kind !== 'local' || !svc?.process) return false;
+  return (await machine.daemon.startedAt(svc.process.pid)) === svc.process.startedAt;
+}
+
+/**
+ * Ends the servers of a stack that a board crash left without a handle: only
+ * processes the board itself started, checked by pid and start time.
+ */
+async function stopOrphans(machine, services, held, log) {
+  for (const [name, svc] of Object.entries(services ?? {})) {
+    if (held.includes(name) || svc.exited || !(await ownProcessAlive(machine, svc))) continue;
+    log(`stopping ${svc.label ?? name} (PID ${svc.process.pid}), left running by an earlier board`);
+    await machine.daemon.kill(svc.process.pid);
+  }
 }
 
 /** Test seam: how long the health and start loops sleep between looks. */
@@ -820,7 +853,7 @@ export function publicStack(stack) {
   if (!stack) return stack;
   const { leftover, services, ...rest } = stack;
   if (!services) return rest;
-  return { ...rest, services: Object.fromEntries(Object.entries(services).map(([name, { stop, ...svc }]) => [name, svc])) };
+  return { ...rest, services: Object.fromEntries(Object.entries(services).map(([name, { stop, process: _process, ...svc }]) => [name, svc])) };
 }
 
 /**
@@ -901,7 +934,9 @@ export async function stopStack(issue) {
     // kill gives it no chance to clean them: each service's saved stop command
     // runs first, and also after a restart, when `children` is empty.
     const failures = await runPendingStops(task, log);
+    const held = Object.keys(children.get(key) ?? {});
     await stopProcesses(key);
+    await stopOrphans(machine, task.stack.services, held, log);
     // And anything left from before a restart, which `children` cannot know about.
     // `stackOrNull`: stopping is cleanup, and it has to work for a task whose
     // project is no longer registered just as much as for one whose is.
