@@ -151,7 +151,7 @@ export default {
       },
       qaCompare: {
         name: 'Before/after captures',
-        title: 'After Browser QA, the same steps are replayed without a model on the base and on the task, for side by side captures. It starts a second copy of the app twice, so the phase takes longer. Off by default',
+        title: 'After Browser QA, the same steps are replayed without a model on the base and on the task, for side by side captures. It starts a second copy of the app twice, so the phase takes longer. If the app uses a fixed external database, both versions use the same data: what one changes, the other sees. Off by default',
       },
       fixGaps: {
         name: 'Close gaps',

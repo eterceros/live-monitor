@@ -154,7 +154,7 @@ export default {
       },
       qaCompare: {
         name: 'Capturas antes/después',
-        title: 'Tras Browser QA, los mismos pasos se repiten sin modelo en la base y en la tarea, para ver las capturas lado a lado. Arranca dos veces una segunda copia de la app, así que la fase tarda más. Apagado por defecto',
+        title: 'Tras Browser QA, los mismos pasos se repiten sin modelo en la base y en la tarea, para ver las capturas lado a lado. Arranca dos veces una segunda copia de la app, así que la fase tarda más. Si la app usa una base de datos externa fija, las dos versiones usan los mismos datos: lo que una cambie lo ve la otra. Apagado por defecto',
       },
       fixGaps: {
         name: 'Cerrar huecos',

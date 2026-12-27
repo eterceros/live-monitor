@@ -151,7 +151,7 @@ export default {
       },
       qaCompare: {
         name: 'Captures avant/après',
-        title: 'Après Browser QA, les mêmes étapes sont rejouées sans modèle sur la base et sur la tâche, pour des captures côte à côte. Une deuxième copie de l’app démarre deux fois, la phase est donc plus longue. Désactivé par défaut',
+        title: 'Après Browser QA, les mêmes étapes sont rejouées sans modèle sur la base et sur la tâche, pour des captures côte à côte. Une deuxième copie de l’app démarre deux fois, la phase est donc plus longue. Si l’app utilise une base de données externe fixe, les deux versions utilisent les mêmes données : ce que l’une modifie, l’autre le voit. Désactivé par défaut',
       },
       fixGaps: {
         name: 'Combler les lacunes',

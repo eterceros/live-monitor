@@ -1,6 +1,7 @@
 import express from 'express';
 import { ROOT } from './config.js';
 import { store } from './store.js';
+import { openSides } from './stack-side.js';
 import { listProjects } from './projects.js';
 import { machineFor, ensureHome } from './machine.js';
 import { holderMachines, getHolderByKey, holderKey } from './projectchats.js';
@@ -73,6 +74,7 @@ async function defaultFindProcesses(machine, dir) {
 
 const defaults = {
   tasks: () => store.all(),
+  sides: () => openSides(),
   projects: () => listProjects(),
   machineNames: (projectId) => holderMachines(projectId),
   async machine(name, projectId) {
@@ -123,6 +125,8 @@ export function createLeftovers(overrides = {}) {
         if (pair) add(pair.machine.path.join(pair.machine.worktreeRoot, task.branch.replaceAll('/', '-')));
       }
     }
+    // The second copy of an app, while its before/after comparison runs.
+    for (const side of deps.sides()) if ((side.machine ?? 'local') === name) claims.push({ path: side.worktreePath, live: true });
     for (const { project, name: n, machine } of pairs) {
       if (n !== name) continue;
       claims.push({ path: machine.path.join(machine.worktreeRoot, PROJECT_CHAT_DIR), live: true });
@@ -272,6 +276,8 @@ export function createLeftovers(overrides = {}) {
     }
     const dir = labels?.['com.docker.compose.project.working_dir'];
     const compose = labels?.['com.docker.compose.project'];
+    const label = labels?.[DOCKER_LABEL];
+    if (label && claims.some((c) => c.live && worktreeId(machine, c.path) === label)) return { live: true };
     const here = pairs.filter((p) => p.name === name);
     const matches = (path) => (dir ? within(machine, dir, path) : Boolean(compose) && composeName(machine.path.basename(path)) === compose);
     const held = claims.filter((c) => matches(c.path));

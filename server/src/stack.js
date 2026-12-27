@@ -897,6 +897,9 @@ export async function stopStack(issue) {
   }
 }
 
+/** The processes this run of the board started for a stack, by pid. */
+export const stackPids = (key) => Object.values(children.get(key) ?? {}).map((handle) => handle.pid).filter(Boolean);
+
 /** Called before deleting a worktree — the binaries live inside it. */
 export function stackRunning(issue) {
   const task = store.get(issue);

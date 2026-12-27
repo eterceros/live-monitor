@@ -17,6 +17,8 @@ const { openSide, closeSide, store: sideStore } = await import('../src/stack-sid
 const { store } = await import('../src/store.js');
 const { replayRows, variantsOf, ownEvidence } = await import('../../web/src/components/qaReplay.js');
 
+const { LOCALES, applyLocale, resetLocaleState, strings } = await import('../../web/src/i18n/index.js');
+
 const saved = { ...replayHooks };
 afterEach(() => { Object.assign(replayHooks, saved); });
 
@@ -37,6 +39,15 @@ test('the settings are off by default, per project, and refuse unknown names', (
   assert.throws(() => settings.updateProject('x', { qaThemes: 'dark' }), /qaThemes must be a list of/);
   settings.updateProject('x', { qaDevices: null, qaThemes: null, qaCompare: null });
   assert.deepEqual(settings.projectValues('x'), {});
+});
+
+test('the before/after setting warns in every language about a database both versions share', () => {
+  const words = { es: /base de datos externa fija.*mismos datos/, en: /fixed external database.*same data/, fr: /base de données externe fixe.*mêmes données/, de: /feste externe Datenbank.*denselben Daten/ };
+  for (const lang of LOCALES) {
+    applyLocale(lang);
+    assert.match(strings().topbar.settings.rows.qaCompare.title, words[lang]);
+  }
+  resetLocaleState();
 });
 
 test('the config names a device Playwright knows, the appearance and the side\'s patience', () => {

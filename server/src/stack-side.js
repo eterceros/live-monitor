@@ -45,3 +45,6 @@ export function openSide(parent, { worktreePath, label }) {
 }
 
 export const closeSide = (key) => { sides.delete(key); };
+
+/** The side copies in use: their worktrees are nobody's leftovers. */
+export const openSides = () => [...sides.values()];

@@ -8,13 +8,14 @@ import { execFileSync } from 'node:child_process';
 
 import { createLeftovers, parseSize, composeName } from '../src/leftovers.js';
 import { LocalMachine } from '../src/machine.js';
+import { DOCKER_LABEL, worktreeId } from '../src/taskenv.js';
 
 // Real git on a temp repo; docker and the process scan are faked.
 const git = (args, cwd) => execFileSync(
   'git', ['-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, stdio: 'pipe', encoding: 'utf8' },
 );
 
-function fixture({ docker = {}, processes = {}, tasks = [] } = {}) {
+function fixture({ docker = {}, processes = {}, tasks = [], sides = [] } = {}) {
   const root = realpathSync.native(tempDir('hfsmon-left-'));
   const repo = path.join(root, 'repo');
   const wtRoot = path.join(root, 'wt');
@@ -50,6 +51,7 @@ function fixture({ docker = {}, processes = {}, tasks = [] } = {}) {
   const placed = [];
   const api = createLeftovers({
     tasks: () => tasks,
+    sides: () => sides,
     projects: () => [{ id: 'p' }],
     machineNames: () => ['local'],
     machine: async () => machine,
@@ -116,6 +118,23 @@ test('locked is refused, dirty needs force, a worktree claimed meanwhile is kept
   await assert.rejects(f.api.remove(id('taken')), { code: 'gone' });
   assert.equal(existsSync(taken), true);
   assert.equal(existsSync(locked), true);
+});
+
+test('the copy of a running before/after comparison is nobody\'s leftover, nor is its docker', async (t) => {
+  const sides = [];
+  const docker = { containers: [] };
+  const f = fixture({ sides, docker, tasks: [{ project: 'p', issue: 5, state: 'done' }] });
+  t.after(f.cleanup);
+  const dir = path.join(f.wtRoot, 'qa-compare-5');
+  git(['worktree', 'add', '--detach', dir], f.repo);
+  const labels = { [DOCKER_LABEL]: worktreeId(new LocalMachine('local', { repoPath: f.repo, worktreeRoot: f.wtRoot }), dir) };
+  docker.containers.push({ Id: 'c5', Name: '/c5', State: { Status: 'exited' }, Config: { Labels: labels } });
+  const before = await f.api.list();
+  assert.deepEqual([named(before.items, 'worktree'), named(before.items, 'container')], [['qa-compare-5'], ['c5']]);
+  sides.push({ machine: undefined, worktreePath: dir });
+  assert.deepEqual((await f.api.list()).items, []);
+  await assert.rejects(f.api.remove(before.items[0].id, { force: true }), { code: 'gone' });
+  assert.equal(existsSync(dir), true);
 });
 
 test('a finished task goes through removePlace', async (t) => {

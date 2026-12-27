@@ -1,6 +1,7 @@
 import { qaHelpers, qaRunMark } from './qa.js';
-import { ensureStackRunning, stopStack } from './stack.js';
+import { ensureStackRunning, stackPids, stopStack } from './stack.js';
 import { openSide, closeSide } from './stack-side.js';
+import { forgetSide, rememberProcesses, rememberSide, sidesCleaned } from './qasides.js';
 import { removeWorktree } from './worktree.js';
 import { removeTaskDocker } from './taskdocker.js';
 import { taskTmpDir } from './taskenv.js';
@@ -260,6 +261,7 @@ async function replayBothSides(ctx, task) {
   if (sha === head) return { base, problem: { code: 'no_changes', detail: null } };
 
   const dir = machine.path.join(machine.worktreeRoot, `qa-compare-${task.issue}`);
+  await sidesCleaned();
   const { side, key } = openSide(task, { worktreePath: dir, label: 'before/after' });
   const out = { base };
   const stop = async () => {
@@ -271,6 +273,7 @@ async function replayBothSides(ctx, task) {
       await stop().catch((e) => log(`⚠️ could not stop the second copy of the app: ${e.message}`));
       if (side.composeProjects) await removeTaskDocker(side, machine, dir, { projects: side.composeProjects[machine.name] ?? [], log }).catch(() => {});
       await replayHooks.removeWorktree(machine, dir);
+      forgetSide(key);
       await machine.fs.rm(taskTmpDir(machine, dir), { retries: 3 });
     } catch (e) {
       log(`⚠️ could not delete ${dir}: ${e.message}`);
@@ -282,6 +285,9 @@ async function replayBothSides(ctx, task) {
     // Left by a board that stopped halfway.
     await replayHooks.removeWorktree(machine, dir);
     await git(machine, ['worktree', 'add', '--detach', dir, sha], machine.repoPath);
+    // Only what a crash leaves depends on it, so it stops nothing.
+    const unwritten = (e) => log(`⚠️ a board crash would leave ${dir} behind: ${e.message}`);
+    await rememberSide(key, side, machine).catch(unwritten);
     for (const [name, commit] of [['before', sha], ['after', head]]) {
       if (signal?.aborted) break;
       if (name === 'after') {
@@ -290,6 +296,7 @@ async function replayBothSides(ctx, task) {
       }
       log(`starting a second copy of the app at ${commit.slice(0, 8)} (${name})`);
       const stack = await replayHooks.ensureStackRunning(key, { signal });
+      await rememberProcesses(key, stackPids(key)).catch(unwritten);
       out[name] = await replayAll(ctx, name, stack.services);
       await stop();
     }

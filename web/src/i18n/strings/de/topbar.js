@@ -151,7 +151,7 @@ export default {
       },
       qaCompare: {
         name: 'Vorher/Nachher-Aufnahmen',
-        title: 'Nach Browser QA werden dieselben Schritte ohne Modell auf der Basis und in der Aufgabe wiederholt, für Aufnahmen nebeneinander. Dafür startet zweimal eine zweite Kopie der App, die Phase dauert also länger. Standardmäßig aus',
+        title: 'Nach Browser QA werden dieselben Schritte ohne Modell auf der Basis und in der Aufgabe wiederholt, für Aufnahmen nebeneinander. Dafür startet zweimal eine zweite Kopie der App, die Phase dauert also länger. Nutzt die App eine feste externe Datenbank, arbeiten beide Versionen mit denselben Daten: Was die eine ändert, sieht die andere. Standardmäßig aus',
       },
       fixGaps: {
         name: 'Lücken schließen',

@@ -49,6 +49,7 @@ import { overridesOf, detectProfile, detectDefaultBranch, isProfileId } from './
 import { tuningSnapshot, setTuning } from './tuning.js';
 import { publicWorkPlan } from './publicplan.js';
 import { reapTrash } from './trash.js';
+import { cleanLeftSides } from './qasides.js';
 import { detectRepo, detectGhUser } from './repo-identity.js';
 import { movePreflight, moveTask, retryMove, discardMove, removePlace } from './move.js';
 import { resolvedModels } from './models.js';
@@ -2336,6 +2337,8 @@ server.listen(config.port, bootHost, () => {
   console.log(`plantillas de prompt validadas: ${promptCount}`);
   // What a crash or a restart left in the trash of a worktree root (`trash.js`).
   if (process.platform === 'win32') for (const p of listProjects()) if (p.worktreeRoot) void reapTrash(p.worktreeRoot);
+  // And what it left of a before/after comparison: before anything resumes one.
+  void cleanLeftSides();
   // Before the `info()` calls below: each runner's first answer starts its first
   // background clones.
   if (process.env.HFSMON_NO_AUTOSTART !== '1') startBgClone();
