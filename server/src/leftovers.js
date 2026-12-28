@@ -8,6 +8,7 @@ import { gitBusyReason, movingReason, gitMutex } from './pipeline.js';
 import { removePlace } from './move.js';
 import { snapshot, classifyHolders } from './holders.js';
 import { removeWorktree, dirSize, RO } from './worktree.js';
+import { TRIAL_DIR, trialOf } from './startrial.js';
 import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
 /**
@@ -80,6 +81,7 @@ const defaults = {
     return machineFor(name, projectId);
   },
   holder: (projectId, name) => getHolderByKey(holderKey(projectId, name)),
+  trying: (projectId) => { const t = trialOf(projectId); return Boolean(t) && t.state !== 'done'; },
   busy: (task) => gitBusyReason(task) ?? movingReason(task),
   lock: (path, fn) => gitMutex.runExclusive(path, fn),
   removePlace,
@@ -126,6 +128,7 @@ export function createLeftovers(overrides = {}) {
     for (const { project, name: n, machine } of pairs) {
       if (n !== name) continue;
       claims.push({ path: machine.path.join(machine.worktreeRoot, PROJECT_CHAT_DIR), live: true });
+      if (name === 'local' && deps.trying(project.id)) claims.push({ path: machine.path.join(machine.worktreeRoot, TRIAL_DIR), live: true });
       const held = deps.holder(project.id, name)?.worktreePath;
       if (held) claims.push({ path: held, live: true });
     }

@@ -18,6 +18,7 @@ function repo(files) {
   }
   return dir;
 }
+const VITE = '{"devDependencies":{"vite":"7"}}';
 const cleanup = (dir) => rmSync(dir, { recursive: true, force: true });
 
 test('los seis perfiles existen y cada uno tiene etiqueta en español', () => {
@@ -49,6 +50,12 @@ test('detectProfile lee manifiestos', () => {
     [{ 'Cargo.toml': '' }, 'cli-lib'],
     [{ 'go.mod': '' }, 'cli-lib'],
     [{ 'README.md': '# x', 'notes/a.md': 'a' }, 'docs-research'],
+    // A demo inside a documentation repository does not make it a web project; an app of its own does.
+    [{ 'README.md': '# x', 'm8/demo/package.json': VITE, 'm8/demo/index.html': '' }, 'docs-research'],
+    [{ 'README.md': '# x', 'demo/package.json': VITE, 'demo/index.html': '' }, 'docs-research'],
+    [{ 'README.md': '# x', 'frontend/package.json': VITE, 'frontend/index.html': '' }, 'node-web'],
+    [{ 'README.md': '# x', 'apps/web/package.json': VITE, 'apps/web/index.html': '' }, 'node-web'],
+    [{ 'm8/demo/package.json': VITE, 'm8/demo/index.html': '' }, 'node-web'],
   ];
   for (const [files, want] of cases) {
     const dir = repo(files);

@@ -24,7 +24,7 @@ export function appState(task) {
   const stack = task?.stack ?? null;
   if (stack) {
     const services = Object.values(stack.services ?? {});
-    const base = { services, error: stack.error ?? null, canStop: stack.status !== 'starting' && stack.status !== 'stopping' };
+    const base = { services, error: stack.error ?? null, code: stack.errorCode ?? null, info: stack.errorInfo ?? null, canStop: stack.status !== 'starting' && stack.status !== 'stopping' };
     if (stack.status === 'running') {
       const up = services.filter((s) => s.healthy).length;
       return { ...base, kind: 'running', up, partial: services.length > 0 && up < services.length };
@@ -87,7 +87,7 @@ const signature = (app) => `${app.kind}\n${app.error ?? ''}`;
 export function appNotices(tasks = [], activeProject, dismissed = {}) {
   return appSummary(tasks.filter((task) => task.project === activeProject)).items
     .filter(({ app }) => isFailed(app.kind))
-    .map(({ task, app }) => ({ key: noticeKey(task), task, kind: app.kind, error: app.error, signature: signature(app) }))
+    .map(({ task, app }) => ({ key: noticeKey(task), task, kind: app.kind, error: app.error, code: app.code, info: app.info, signature: signature(app) }))
     .filter((n) => dismissed[n.key] !== n.signature);
 }
 

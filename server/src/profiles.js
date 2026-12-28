@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { AUTO_INSTALL } from './pkgmanager.js';
+import { hasWebApp } from './webstart.js';
 
 /**
  * @typedef {Object} Profile
@@ -32,7 +33,8 @@ export const PROFILES = Object.freeze({
     id: 'node-web',
     label: 'Aplicación web Node',
     // Only the install step: test commands are never invented, see
-    // `detectTestScript`.
+    // `detectTestScript`. `stack` starts empty: importing proposes what
+    // `webstart.js` reads in the project, and a person confirms it.
     overrides: { e2e: { installCommand: AUTO_INSTALL }, stack: null, qa: null },
   },
   python: {
@@ -125,7 +127,8 @@ function hasAidlcMarker(repoPath) {
 
 /**
  * Looks at the manifests in `repoPath` and names the profile that fits.
- * Read-only; never throws.
+ * Read-only; never throws. It may read a whole repository, synchronously: the
+ * board calls it through `scanProfile` (startscan.js).
  *
  * - the framework's own state wins over any manifest: `aidlc-docs/aidlc-state.md`
  *   (file), `.aws-aidlc-rule-details` (directory) or
@@ -134,13 +137,18 @@ function hasAidlcMarker(repoPath) {
  *   any other `package.json` is `node-web`;
  * - `pyproject.toml` / `requirements*.txt` / `setup.py` is `python`;
  * - `Cargo.toml` / `go.mod` is `cli-lib`;
- * - nothing but markdown and other non-code files is `docs-research`;
+ * - a front end or a NestJS application in some folder, with no manifest at the
+ *   root, is `node-web` too;
+ * - nothing but markdown and other non-code files at the root is `docs-research`,
+ *   even with a demo application further down (`m8/demo`);
  * - an empty directory (or one holding only `.git`), or an unreadable path, is `blank`.
  *
  * @param {string} repoPath
+ * @param {{ rootOnly?: boolean }} [options] `rootOnly`: without the look for an
+ *   application in the folders, so it is quick and may miss one.
  * @returns {string} a profile id.
  */
-export function detectProfile(repoPath) {
+export function detectProfile(repoPath, { rootOnly = false } = {}) {
   const entries = repoPath ? listDir(repoPath) : null;
   if (!entries) return 'blank';
   const files = entries.filter((n) => n !== '.git');
@@ -160,15 +168,15 @@ export function detectProfile(repoPath) {
     return 'python';
   }
   if (files.includes('Cargo.toml') || files.includes('go.mod')) return 'cli-lib';
-
   const isDocFile = (n) => /\.(md|markdown|txt|rst|adoc)$/i.test(n) || /^(LICENSE|COPYING)/i.test(n);
   const isHidden = (n) => n.startsWith('.');
-  if (files.filter((n) => !isHidden(n)).every((n) => isDocFile(n) || listDir(path.join(repoPath, n)))) {
-    // Directories count as docs only when the top level is prose; a directory
-    // of code without a manifest is not a research repository.
-    const hasDoc = files.some(isDocFile);
-    if (hasDoc) return 'docs-research';
-  }
+  // Directories count as docs only when the top level is prose; a directory
+  // of code without a manifest is not a research repository.
+  const isProse = files.some(isDocFile)
+    && files.filter((n) => !isHidden(n)).every((n) => isDocFile(n) || listDir(path.join(repoPath, n)));
+  // Prose at the root and a demo further down is still a documentation repository.
+  if (!rootOnly && hasWebApp(repoPath, { productOnly: isProse })) return 'node-web';
+  if (isProse) return 'docs-research';
   return 'cli-lib';
 }
 
@@ -192,6 +200,7 @@ function git(repoPath, args) {
     return execFileSync('git', ['-C', repoPath, ...args], {
       encoding: 'utf8',
       windowsHide: true,
+      timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {

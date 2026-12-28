@@ -3,6 +3,7 @@ import Icon from '../Icon.jsx';
 import { appNotices, pruneDismissed } from '../../appBand.js';
 import { read, write } from '../../storage.js';
 import { fill } from '../../i18n/index.js';
+import { sayError } from '../../startRecipe.js';
 import { useStrings } from '../../i18n/useStrings.js';
 
 const KEY = 'hfsmon-app-dismissed';
@@ -36,7 +37,7 @@ export default function AppNotices({ tasks, activeProject, onStop }) {
     setDismissed(next);
   };
   // A lost app gets our words: the server's text names a button by its old name.
-  const reasonOf = (n) => (n.kind === 'lost' ? env.appLostDetail : n.error ?? env.stackError);
+  const reasonOf = (n) => (n.kind === 'lost' ? env.appLostDetail : sayError(strings.topbar.startRecipe, n.code, n.info) ?? n.error ?? env.stackError);
   return (
     <section className="kpi-notices" aria-label={t.label}>
       <ul>
