@@ -1,7 +1,8 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { detectProfile } from './profiles.js';
-import { emptyProposal, proposeStart } from './webstart.js';
+import { composeRecipe, readCompose } from './composestart.js';
+import { decideStart, nothingRead, readProject } from './webstart.js';
 
 /**
  * Looking at a project, away from the event loop: `webstart.js` and
@@ -45,10 +46,21 @@ export function inWorker(file, data, timeoutMs) {
 
 const scan = (what, repoPath, options, timeoutMs) => inWorker(fileURLToPath(import.meta.url), { startScan: { what, repoPath, options } }, timeoutMs);
 
-/** `proposeStart`, in a worker. Out of time or broken, the proposal says so in `cut`. Never rejects. */
-export async function scanStart(repoPath, { front, timeoutMs = SCAN_TIMEOUT_MS } = {}) {
-  const { value, cut } = await scan('start', repoPath, { front }, timeoutMs);
-  return value ?? emptyProposal('unknown', cut);
+/**
+ * How to start a project (`decideStart`): its files are read in a worker, and
+ * its compose file by docker, which does not hold the event loop. Out of time or
+ * broken, the proposal says so in `cut`. Never rejects.
+ *
+ * @param {string} repoPath
+ * @param {{ front?: string, compose?: string, lockfile?: string, filled?: string[], timeoutMs?: number, exec?: Function }} [options]
+ *   the answers to the questions, and the names of the values this machine
+ *   keeps; `exec` runs git and docker, for the tests.
+ */
+export async function scanStart(repoPath, { front, compose: file, lockfile, filled, timeoutMs = SCAN_TIMEOUT_MS, exec } = {}) {
+  const { value, cut } = await scan('start', repoPath, { front, lockfile }, timeoutMs);
+  const facts = value ?? nothingRead(cut);
+  const compose = await readCompose(repoPath, { file, fronts: [...facts.fronts, ...facts.webs], exec });
+  return decideStart(facts, compose, { front, filled, composeRecipe });
 }
 
 /** `detectProfile`, in a worker; with no answer, what the files of the root alone say. Never rejects. */
@@ -58,5 +70,5 @@ export async function scanProfile(repoPath, { timeoutMs = PROFILE_TIMEOUT_MS } =
 
 if (!isMainThread && workerData?.startScan) {
   const { what, repoPath, options } = workerData.startScan;
-  parentPort.postMessage(what === 'profile' ? detectProfile(repoPath) : await proposeStart(repoPath, options));
+  parentPort.postMessage(what === 'profile' ? detectProfile(repoPath) : await readProject(repoPath, options));
 }

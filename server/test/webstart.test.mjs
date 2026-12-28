@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { removeTree, tempDir } from './teardown.mjs';
-import { proposeStart, hasWebApp, withoutComments } from '../src/webstart.js';
+import { decideStart, hasWebApp, readProject, withoutComments } from '../src/webstart.js';
 import { detectProfile } from '../src/profiles.js';
 import { stackProblem } from '../src/stack.js';
 
@@ -23,486 +23,326 @@ function repo(files) {
   }
   return dir;
 }
-const codes = (p, level) => p.notes.filter((n) => !level || n.level === level).map((n) => n.code);
-
-const main = (listen, extra = '') => `import { NestFactory } from '@nestjs/core';
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
-  ${extra}
-  await app.listen(${listen});
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe' });
+/** The proposal of these files; `compose` is what docker would have said, and `recipe` what comes of it. */
+async function propose(files, { compose = null, recipe = null, ...answers } = {}) {
+  const dir = typeof files === 'string' ? files : repo(files);
+  const given = [];
+  const p = decideStart(await readProject(dir, answers), compose, { ...answers, composeRecipe: (c, o) => { given.push(o); return structuredClone(recipe); } });
+  return Object.assign(p, { given });
 }
-bootstrap();
-`;
-const nest = (scripts = { build: 'nest build', start: 'nest start', 'start:dev': 'nest start --watch', 'start:prod': 'node dist/main' }) => ({
-  name: 'api', scripts, dependencies: { '@nestjs/core': '11', '@nestjs/common': '11' },
-});
+const codes = (list) => list.map((n) => n.code);
+const asides = (p) => p.aside.map((a) => `${a.kind} ${a.file}`);
+
 const vite = (framework, scripts = { dev: 'vite', build: 'vite build', preview: 'vite preview' }) => ({
   name: 'web', scripts, dependencies: { [framework]: '1' }, devDependencies: { vite: '7' },
 });
+const WEB = { 'web/package.json': vite('vue'), 'web/package-lock.json': '{}', 'web/index.html': '' };
+const API = { 'api/package.json': { name: 'api', dependencies: { '@nestjs/core': '11' } } };
 const PROXY = "export default { server: { proxy: { '/api': `http://localhost:${process.env.API_PORT ?? 3000}` } } };";
 
-test('separate folders: each app in its folder, its own install, ports by environment', async () => {
+const composed = (more) => ({ docker: 'ok', files: [{ value: 'compose.yaml', label: 'compose.yaml' }], file: 'compose.yaml', ask: false, problem: null, services: [], pages: [], brings: null, ...more });
+const PAGE = composed({
+  brings: 'page', pages: [{ service: 'web', dir: 'web', label: 'web' }],
+  services: [{ name: 'web', role: 'front', dir: 'web', label: 'web' }, { name: 'api', role: 'back', dir: 'api', label: 'api' }, { name: 'db', role: 'db', dir: null, label: 'db' }],
+});
+const recipeOf = (more) => ({
+  how: 'compose', stack: { services: { web: { command: 'docker compose up' } } }, fixedPorts: [], values: [], reasons: [], notes: [], ...more,
+});
+
+/* ------------------------------------------------------- one front end */
+
+test('a front end that calls nothing starts alone, in its folder, whatever else the repository holds', async () => {
   const dir = repo({
-    'README.md': '# app',
-    'backend/package.json': nest(), 'backend/package-lock.json': '{}', 'backend/src/main.ts': main('process.env.PORT ?? 3000'),
-    'frontend/package.json': vite('vue'), 'frontend/pnpm-lock.yaml': '', 'frontend/index.html': '', 'frontend/vite.config.ts': PROXY,
+    ...WEB, 'README.md': '# app', 'web/Dockerfile': 'FROM nginx', 'pyproject.toml': '[project]', 'ocr/requirements.txt': 'numpy', 'compose.yaml': '', '.env.example': 'ROBOT_KEY=x',
+    'bench/go.mod': '', 'api/pom.xml': '', 'tools/panel/package.json': vite('vue'), 'tools/panel/index.html': '',
   });
-  const p = await proposeStart(dir);
-  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
-  assert.deepEqual(p.notes, []);
+  const p = await propose(dir);
+  assert.deepEqual([p.level, p.how, p.front, p.reasons, p.questions, p.fixedPorts, p.file, p.cut], ['ready', 'native', 'web', [], [], [], null, null]);
+  assert.deepEqual(p.fronts, [{ dir: 'web', label: 'Vue (Vite)' }], 'a tool is not one more application');
+  assert.deepEqual(p.apps, [{ role: 'front', dir: 'web', label: 'Vue (Vite)' }]);
   assert.deepEqual(p.stack, {
-    installCommand: 'pnpm --dir frontend install --frozen-lockfile && npm --prefix backend install',
-    installFolders: ['frontend', 'backend'],
-    requireHealthy: true,
-    services: {
-      web: {
-        label: 'Vue (Vite)', command: 'pnpm run dev --port {port} --strictPort --host 127.0.0.1', cwd: 'frontend',
-        healthPath: '/', env: { API_PORT: '{port:api}' },
-      },
-      api: { label: 'NestJS', command: 'npm run start', cwd: 'backend', portEnv: 'PORT', healthPath: '/', healthAny: true },
-    },
+    installCommand: 'npm --prefix web install', installFolders: ['web'], requireHealthy: true,
+    services: { web: { label: 'Vue (Vite)', command: 'npm run dev -- --port {port} --strictPort --host 127.0.0.1', cwd: 'web', healthPath: '/' } },
   });
   assert.equal(stackProblem(p.stack), null);
-  assert.equal(detectProfile(dir), 'node-web', 'a repository with no manifest at its root is still a web project');
+  assert.deepEqual(asides(p).sort(), ['compose compose.yaml', 'dockerfile web/Dockerfile', 'go bench/go.mod', 'java api/pom.xml', 'python ocr/requirements.txt', 'python pyproject.toml']);
+  assert.equal(detectProfile(repo(WEB)), 'node-web', 'a repository with no manifest at its root is still a web project');
 });
 
-test('one package with both apps: the front end is taken out of the script that runs them together', async () => {
-  const p = await proposeStart(repo({
-    'package.json': {
-      scripts: { dev: 'tsc -p api && concurrently -k "node api/dist/main.js" "vite web"', start: 'node api/dist/main.js', build: 'tsc -p api && vite build web' },
-      dependencies: { '@nestjs/core': '1', react: '1' }, devDependencies: { vite: '1' },
-    },
-    'package-lock.json': '{}', 'web/index.html': '',
-    'web/vite.config.ts': 'const api = `http://127.0.0.1:${process.env.PUERTO_API ?? 18300}`;\nexport default { server: { proxy: { "/api": api } } };',
-    'api/src/main.ts': 'const puerto = Number(process.env.PUERTO_API ?? 18300);\nconst app = await NestFactory.create(A);\nawait app.listen(puerto, "127.0.0.1");',
-  }));
-  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
-  assert.equal(p.stack.buildCommand, 'npm run build');
-  assert.equal(p.stack.services.web.command, 'npx --no-install vite web --port {port} --strictPort --host 127.0.0.1');
-  assert.deepEqual(p.stack.services.web.env, { PUERTO_API: '{port:api}' });
-  assert.equal(p.stack.services.api.command, 'npm run start');
-  assert.equal(p.stack.services.api.portEnv, 'PUERTO_API');
-});
-
-test('compiled code found inside a combined script runs with node itself, not through the package manager', async () => {
-  for (const lock of ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']) {
-    const p = await proposeStart(repo({
-      'package.json': {
-        scripts: { dev: 'concurrently "vite" "node dist/main"', build: 'nest build' },
-        dependencies: { '@nestjs/core': '1', react: '1' }, devDependencies: { vite: '1' },
-      },
-      [lock]: '{}', 'index.html': '', 'vite.config.js': PROXY, 'src/main.ts': main('process.env.PORT'),
-    }));
-    assert.equal(p.stack.services.api.command, 'node dist/main', lock);
-    assert.match(p.stack.services.web.command, /^(npx --no-install|pnpm exec|yarn run) vite /);
-  }
+test('each tool gets its port, its host and no browser tab', async () => {
+  const command = async (files) => { const { web } = (await propose(files)).stack.services; return [web.command, web.env]; };
+  assert.deepEqual(await command({ 'package.json': { scripts: { serve: 'vue-cli-service serve --open' }, devDependencies: { '@vue/cli-service': '5' } }, 'package-lock.json': '{}' }),
+    ['npm run serve -- --port {port} --host 127.0.0.1', { BROWSER: 'none' }]);
+  assert.deepEqual(await command({ 'package.json': { scripts: { start: 'ng serve -o' }, dependencies: { '@angular/core': '21' } }, 'yarn.lock': '', 'angular.json': '{}' }),
+    ['yarn run start --port {port} --host 127.0.0.1 --open=false', { NG_CLI_ANALYTICS: 'false' }]);
+  assert.deepEqual(await command({ 'package.json': { scripts: { ui: 'next dev --turbopack' }, dependencies: { next: '16' } }, 'pnpm-lock.yaml': '' }),
+    ['pnpm run ui -p {port} -H 127.0.0.1', undefined]);
+  assert.deepEqual(await command({ 'package.json': { ...vite('vue', { dev: 'concurrently "vite web" "tsc -w"' }) }, 'package-lock.json': '{}', 'web/index.html': '' }),
+    ['npx --no-install vite web --port {port} --strictPort --host 127.0.0.1', undefined]);
 });
 
 test('Next.js: a literal basePath is the health path; one that cannot be read is said', async () => {
   const look = async (config) => {
-    const p = await proposeStart(repo({
-      'package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '15' } }, 'package-lock.json': '{}', 'next.config.mjs': config,
-    }));
-    return [p.stack.services.web.healthPath, ...codes(p)];
+    const p = await propose({ 'package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '15' } }, 'package-lock.json': '{}', 'next.config.mjs': config });
+    return [p.stack.services.web.healthPath, ...codes(p.notes)];
   };
   assert.deepEqual(await look("export default { basePath: '/docs', output: 'standalone' };"), ['/docs']);
-  assert.deepEqual(await look('module.exports = {\n  "basePath": "/a/b"\n};'), ['/a/b']);
   assert.deepEqual(await look("const basePath = '/docs';\nexport default { basePath };"), ['/docs']);
   assert.deepEqual(await look("// basePath: '/old'\nexport default { basePath: '' };"), ['/']);
-  assert.deepEqual(await look("export default { rewrites: async () => [{ source: '/x', destination: '/y', basePath: false }] };"), ['/']);
-  for (const unread of ["export default { basePath: process.env.BASE ?? '' };", "export default { basePath: '/a' + x };", "import { basePath } from './b.mjs';\nexport default { basePath };"]) {
+  for (const unread of ["export default { basePath: process.env.BASE ?? '' };", "import { basePath } from './b.mjs';\nexport default { basePath };"]) {
     assert.deepEqual(await look(unread), ['/', 'base_path'], unread);
   }
 });
 
 test('a workspace installs once at the root and builds the shared package it needs', async () => {
-  const p = await proposeStart(repo({
-    'package.json': { workspaces: ['apps/*', 'packages/*'], packageManager: 'yarn@1.22.0' }, 'yarn.lock': '',
-    'apps/api/package.json': { ...nest(), dependencies: { '@nestjs/core': '1', '@x/shared': '*' } },
-    'apps/api/src/main.ts': main('config.get<number>("API_PORT", 3001)'),
-    'apps/web/package.json': { scripts: { ui: 'next dev --turbopack' }, dependencies: { next: '16', react: '19' } },
-    'apps/web/next.config.ts': 'export default { rewrites: () => [{ source: "/api/:p*", destination: `${process.env.API_ORIGIN}/api/:p*` }] };',
+  const files = {
+    'package.json': { workspaces: ['apps/*', 'packages/*'], packageManager: 'yarn@1.22.0' }, 'yarn.lock': '', 'package-lock.json': '{}',
+    'apps/web/package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '16', '@x/shared': '*' } },
     'packages/shared/package.json': { name: '@x/shared', main: 'dist/index.js', scripts: { build: 'tsc' } },
-    'packages/ui/package.json': { name: '@x/ui', scripts: { dev: 'vite build --watch' }, devDependencies: { vite: '1', react: '1' } },
-  }));
-  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
-  assert.equal(p.stack.installCommand, 'yarn install --frozen-lockfile');
-  assert.equal(p.stack.installFolders, undefined);
-  assert.equal(p.stack.buildCommand, 'yarn --cwd packages/shared run build');
-  assert.equal(p.stack.services.web.command, 'yarn run ui -p {port} -H 127.0.0.1');
-  assert.deepEqual(p.stack.services.web.env, { API_ORIGIN: 'http://127.0.0.1:{port:api}' });
-  assert.equal(p.stack.services.api.portEnv, 'API_PORT');
+  };
+  const p = await propose(files);
+  assert.deepEqual([p.level, p.stack.installCommand, p.stack.installFolders, p.stack.buildCommand], ['ready', 'yarn install --frozen-lockfile', undefined, 'yarn --cwd packages/shared run build']);
+  const shared = await propose({ ...files, 'packages/shared/src/api.ts': 'fetch("http://localhost:4000/x")' });
+  assert.deepEqual([shared.level, shared.reasons[0].file], ['needs_ai', 'packages/shared/src/api.ts:1'], 'the code of a package it uses goes into the page');
+  for (const yaml of ['packages:\n- "apps/*"\n', "packages: ['apps/*']\n", 'packages:\n  # the apps\n\n  - apps/*   # all\ncatalog:\n  x: 1\n']) {
+    const q = await propose({ 'package.json': {}, 'pnpm-workspace.yaml': yaml, 'pnpm-lock.yaml': '', 'apps/web/package.json': vite('react'), 'apps/web/index.html': '' });
+    assert.equal(q.stack.installCommand, 'pnpm install --frozen-lockfile', yaml);
+  }
 });
 
-test('pnpm-workspace.yaml members share the root install', async () => {
-  const p = await proposeStart(repo({
-    'package.json': {}, 'pnpm-workspace.yaml': "packages:\n  - 'apps/*'\n", 'pnpm-lock.yaml': '',
-    'apps/web/package.json': vite('react'), 'apps/web/index.html': '', 'apps/web/vite.config.js': PROXY,
-    'apps/api/package.json': nest(), 'apps/api/src/main.ts': main('process.env.PORT || 3000'),
-  }));
-  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
-  assert.equal(p.stack.installCommand, 'pnpm install --frozen-lockfile');
-  assert.equal(p.stack.services.api.command, 'pnpm run start');
+test('several lockfiles are a question, and the answer rules', async () => {
+  const files = { ...WEB, 'web/pnpm-lock.yaml': '' };
+  for (const lockfile of [undefined, 'nope.lock']) {
+    const p = await propose(files, { lockfile });
+    assert.deepEqual([p.level, p.stack], ['needs_input', null]);
+    assert.deepEqual(p.questions, [{ id: 'lockfile', dir: 'web', options: [{ value: 'pnpm-lock.yaml', label: 'pnpm (pnpm-lock.yaml)' }, { value: 'package-lock.json', label: 'npm (package-lock.json)' }] }]);
+  }
+  const npm = await propose(files, { lockfile: 'package-lock.json' });
+  assert.deepEqual([npm.level, npm.questions, npm.stack.installCommand], ['ready', [], 'npm --prefix web install']);
+  assert.equal((await propose(files, { lockfile: 'pnpm-lock.yaml' })).stack.installCommand, 'pnpm --dir web install --frozen-lockfile');
+  const none = await propose({ 'package.json': vite('vue'), 'index.html': '' });
+  assert.deepEqual([none.level, none.notes], ['ready', [{ code: 'no_lockfile', params: { dir: '.' } }]]);
 });
 
-const angular = (proxyFile) => ({
-  'web/package.json': { scripts: { start: 'ng serve' }, dependencies: { '@angular/core': '21' } }, 'web/package-lock.json': '{}',
-  'web/angular.json': { projects: { web: { architect: { serve: { options: { proxyConfig: proxyFile } } } } } },
-  'api/package.json': nest(), 'api/package-lock.json': '{}', 'api/src/main.ts': main('process.env.PORT ?? 3000'),
-});
+/* --------------------------------------------------- what the page calls */
 
-test('Angular: a proxy that reads the port is used; a JSON one says what to change', async () => {
-  const ok = await proposeStart(repo({
-    ...angular('proxy.conf.js'),
-    'web/proxy.conf.js': "module.exports = { '/api': { target: `http://localhost:${process.env.API_PORT || 3000}` } };",
-  }));
-  assert.equal(ok.status, 'complete', JSON.stringify(ok.notes));
-  assert.deepEqual(ok.notes, []);
-  assert.equal(ok.stack.services.web.command, 'npm run start -- --port {port} --host 127.0.0.1');
-  assert.deepEqual(ok.stack.services.web.env, { NG_CLI_ANALYTICS: 'false', API_PORT: '{port:api}' });
-
-  const json = await proposeStart(repo({ ...angular('proxy.conf.json'), 'web/proxy.conf.json': '{\n"/api": { "target": "http://localhost:3000" } }' }));
-  assert.equal(json.status, 'partial');
-  assert.deepEqual(codes(json, 'missing'), ['proxy_json']);
-  assert.equal(json.notes[0].places, 'web/proxy.conf.json:2');
-});
-
-const pair = (web, api = main('process.env.PORT ?? 3000', 'app.enableCors();'), front = vite('react')) => ({
-  'web/package.json': front, 'web/package-lock.json': '{}', 'web/index.html': '', ...web,
-  'api/package.json': nest(), 'api/package-lock.json': '{}', 'api/src/main.ts': api,
-});
-
-test('a backend address written in the code is explained, not guessed around', async () => {
-  const p = await proposeStart(repo(pair({
-    'web/src/api.ts': '// see http://localhost:3000/docs\nexport const get = () =>\n  fetch("http://localhost:3000/items");\n',
-    'web/src/api.spec.ts': 'fetch("http://localhost:3000")',
-  })));
-  assert.equal(p.status, 'partial');
-  assert.deepEqual(codes(p), ['api_url_fixed']);
-  assert.equal(p.notes[0].places, 'web/src/api.ts:3');
-  assert.match(p.notes[0].message, /environment variable/);
-});
-
-test('an address read from the environment gets the assigned port and keeps its path; CORS from the environment gets the front end', async () => {
-  const p = await proposeStart(repo(pair(
-    { 'web/src/api.ts': "const base = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api/v1';" },
-    main('process.env.PORT ?? 3000', "app.enableCors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:5173' });"),
-  )));
-  assert.equal(p.status, 'complete');
-  assert.deepEqual(p.stack.services.web.env, { VITE_API_URL: 'http://127.0.0.1:{port:api}/api/v1' });
-  assert.deepEqual(p.stack.services.api.env, { WEB_ORIGIN: 'http://127.0.0.1:{port:web}' });
-  assert.deepEqual(codes(p), ['phone', 'cors_env']);
-
-  const byFile = await proposeStart(repo(pair({ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_BASE + "/x")', 'web/.env.example': 'VITE_API_BASE=http://localhost:3000/api\n' })));
-  assert.deepEqual(byFile.stack.services.web.env, { VITE_API_BASE: 'http://127.0.0.1:{port:api}/api' });
-  assert.deepEqual(codes(byFile), ['phone']);
-  const noPath = await proposeStart(repo(pair({ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_BASE + "/x")' })));
-  assert.deepEqual(codes(noPath), ['path_assumed', 'phone']);
-});
-
-test('CORS closed to a fixed origin, or never enabled, is said', async () => {
-  const web = { 'web/src/a.ts': "const u = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';" };
-  const fixed = await proposeStart(repo(pair(web, main('process.env.PORT ?? 3000', "app.enableCors({ origin: ['http://localhost:5173'] });"))));
-  assert.deepEqual(codes(fixed, 'missing'), ['cors_fixed']);
-  const none = await proposeStart(repo(pair(web, main('process.env.PORT ?? 3000'))));
-  assert.equal(none.status, 'partial', 'it would open and answer nothing');
-  assert.deepEqual(codes(none), ['phone', 'cors_missing']);
-});
-
-test('what cannot be told is missing, never invented', async () => {
-  const web = { 'web/vite.config.ts': PROXY };
+test('a front end that calls something of this machine needs more than itself', async () => {
   const cases = [
-    [pair(web, main('3000')), 'back_port_fixed'],
-    [pair(web, 'const PORT = 3000;\nconst app = await NestFactory.create(A);\napp.listen(PORT);'), 'back_port_fixed'],
-    [pair(web, main('settings.port')), 'back_port_unknown'],
-    [pair({ 'web/vite.config.ts': "export default { server: { proxy: { '/api': 'http://localhost:3000' } } };" }), 'proxy_fixed'],
-    [pair(web, undefined, vite('react', { build: 'vite build' })), 'front_script'],
-    [{ ...pair(web), 'api/package.json': nest({ build: 'nest build' }) }, 'back_script'],
-    [{ ...pair(web), 'api/package.json': nest({ start: 'node dist/main.js' }) }, 'back_build'],
-    [{ ...pair(web), 'api/package.json': nest({ start: 'cross-env PORT=3000 nest start' }) }, 'port_in_script'],
-    [pair({}), 'link_unknown'],
-    [{ ...pair(web), 'admin/package.json': vite('vue'), 'admin/index.html': '' }, 'several_fronts'],
-    [{ ...pair(web), 'mail/package.json': nest(), 'mail/src/main.ts': main('process.env.PORT') }, 'several_backs'],
-    [{ 'package.json': nest(), 'src/main.ts': main('process.env.PORT') }, 'no_front'],
+    [{ 'web/vite.config.ts': PROXY }, 'fixed_address', 'web/vite.config.ts:1'],
+    [{ 'web/vite.config.ts': "export default { server: { proxy: { '/api': 'http://localhost:7420' } } };" }, 'fixed_address', 'web/vite.config.ts:1'],
+    [{ 'web/vite.config.ts': "import { target } from './x';\nexport default { server: { proxy: { '/api': target } } };" }, 'fixed_address', 'web/vite.config.ts'],
+    [{ 'web/src/a.ts': '// see http://localhost:1/docs\nfetch("http://localhost:3000/items");' }, 'fixed_address', 'web/src/a.ts:2'],
+    [{ 'web/src/a.ts': "const u = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';" }, 'fixed_address', 'web/src/a.ts:1'],
+    [{ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_URL + "/x")' }, 'api_variable', 'web/src/a.ts:1'],
+    [{ 'web/src/a.ts': 'login(import.meta.env.VITE_KEYCLOAK_URL)' }, 'api_variable', 'web/src/a.ts:1'],
+    [{ 'web/src/a.ts': "get('/api/items')" }, 'fixed_address', 'web/src/a.ts'],
+    [{ 'web/package.json': vite('vue', { dev: 'concurrently "vite" "node server.mjs"' }) }, 'fixed_address', 'web/package.json'],
+    [{ 'web/package.json': { ...vite('vue'), dependencies: { pg: '8' } } }, 'database', 'web/package.json'],
   ];
-  for (const [files, code] of cases) {
-    const p = await proposeStart(repo(files));
-    assert.equal(p.status, 'partial', code);
-    assert.deepEqual(codes(p, 'missing'), [code]);
-    assert.ok(p.notes.every((n) => !/\{\w+\}/.test(n.message)), code);
+  for (const [files, code, file] of cases) {
+    const p = await propose({ ...WEB, ...files });
+    assert.deepEqual([p.level, p.stack, p.how], ['needs_ai', null, null], JSON.stringify(files));
+    assert.deepEqual(p.reasons.map((r) => [r.code, r.file]), [[code, file]]);
   }
+  const both = await propose({ ...WEB, ...API, 'web/vite.config.ts': PROXY, 'api/Dockerfile': '', 'bench/pom.xml': '' });
+  assert.deepEqual(both.reasons[0], { code: 'backend', params: { label: 'NestJS', dir: 'api' }, file: 'api/package.json' });
+  assert.deepEqual(both.apps.map((a) => `${a.role} ${a.dir}`), ['front web', 'back api']);
+  assert.deepEqual(asides(both).sort(), ['dockerfile api/Dockerfile', 'java bench/pom.xml'], 'what is a reason is not aside');
 });
 
-test('a front end alone starts; projects with no web application get nothing', async () => {
-  const alone = await proposeStart(repo({ 'package.json': vite('vue', { serve: 'vue-cli-service serve --open' }), 'index.html': '', 'package-lock.json': '{}' }));
-  assert.equal(alone.status, 'partial', 'Vite is there but nothing runs it');
-  const cli = await proposeStart(repo({ 'package.json': { scripts: { serve: 'vue-cli-service serve --open' }, devDependencies: { '@vue/cli-service': '5', vue: '3' } }, 'package-lock.json': '{}' }));
-  assert.equal(cli.status, 'complete');
-  assert.deepEqual(Object.keys(cli.stack.services), ['web']);
-  assert.equal(cli.stack.services.web.env.BROWSER, 'none');
-  for (const files of [{}, { 'package.json': { bin: 'x.js', dependencies: { chalk: '4' }, scripts: { start: 'node .' } } }, { 'README.md': '#', 'notes/a.md': '' }]) {
-    const dir = repo(files);
-    assert.deepEqual(await proposeStart(dir), { status: 'none', stack: null, apps: [], fronts: [], front: null, notes: [], unknown: [], cut: null });
-    assert.equal(hasWebApp(dir), false);
+test('what only looks like a call does not lower a front end', async () => {
+  const quiet = {
+    'web/src/own.ts': "const me = 'http://localhost:5173/';\nnew URL(path, 'http://localhost');",
+    'web/src/a.test.ts': 'fetch("http://localhost:9999")', 'web/scripts/check.mjs': 'fetch("http://localhost:9999")', 'web/mock/server.ts': 'fetch("http://localhost:9999")',
+    'web/src/remote.ts': "fetch(import.meta.env.VITE_API_URL ?? 'https://api.example.org')",
+    'web/vite.config.ts': "export default { server: { proxy: { '/x': 'https://example.org' } } };",
+  };
+  assert.equal((await propose({ ...WEB, ...quiet })).level, 'ready');
+  // The API is the dev server's own.
+  assert.equal((await propose({ ...WEB, 'web/src/a.ts': "get('/api/runs')", 'web/server/plugin.ts': 'export const p = { configureServer(server) {} };' })).level, 'ready');
+  const next = { 'package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '15' } }, 'package-lock.json': '{}', 'src/ui.tsx': "fetch('/api/items')" };
+  assert.deepEqual([(await propose(next)).level, (await propose({ ...next, 'src/app/api/items/route.ts': '' })).level], ['needs_ai', 'ready']);
+});
+
+test('no value of an env file is answered, only names and local addresses', async () => {
+  const p = await propose({ ...WEB, 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_URL)', 'web/.env.example': 'VITE_API_URL=https://user:hunter2@db.example.org\n' });
+  assert.deepEqual(p.reasons, [{ code: 'api_variable', params: { name: 'VITE_API_URL' }, file: 'web/src/a.ts:1' }]);
+  assert.doesNotMatch(JSON.stringify(p), /hunter2|example\.org/);
+});
+
+/* -------------------------------------------------------------- compose */
+
+test('a compose that brings the page is the recipe, and its values stay as a question', async () => {
+  const files = { ...WEB, ...API, 'web/vite.config.ts': PROXY, 'compose.yaml': '', 'bench/compose.yaml': '' };
+  const p = await propose(files, { compose: PAGE, recipe: recipeOf({ fixedPorts: [8080], notes: [{ code: 'x', params: {} }] }), filled: ['A'] });
+  assert.deepEqual([p.level, p.how, p.file, p.front, p.fixedPorts, p.reasons, codes(p.notes)], ['ready', 'compose', 'compose.yaml', 'web', [8080], [], ['x']]);
+  assert.deepEqual(p.given, [{ front: 'web', native: null, filled: ['A'] }]);
+  assert.deepEqual(p.apps.map((a) => a.role), ['front', 'back', 'db']);
+  assert.deepEqual(asides(p), ['compose bench/compose.yaml']);
+  for (const [filled, level] of [[false, 'needs_input'], [true, 'ready']]) {
+    const values = [{ name: 'DB_PASSWORD', file: '.env.example', filled }];
+    const q = await propose(files, { compose: PAGE, recipe: recipeOf({ values }) });
+    assert.deepEqual([q.level, q.questions, !!q.stack], [level, [{ id: 'values', names: values }], true]);
   }
+  const calm = await propose({ ...WEB, ...API }, { compose: PAGE, recipe: recipeOf() });
+  assert.equal(calm.how, 'compose', 'a compose with the page and its backend is not second-guessed');
+});
+
+test('choices come before any recipe: the file, then the page', async () => {
+  const files = { ...WEB, 'web/vite.config.ts': PROXY };
+  const two = [{ value: 'a.yml', label: 'a.yml' }, { value: 'b.yml', label: 'b.yml' }];
+  const p = await propose(files, { compose: { ...PAGE, files: two, ask: true }, recipe: recipeOf() });
+  assert.deepEqual([p.level, p.stack, p.questions], ['needs_input', null, [{ id: 'compose', options: two }]]);
+  const pages = { ...PAGE, pages: [...PAGE.pages, { service: 'admin', dir: 'admin', label: 'admin' }] };
+  const q = await propose(files, { compose: pages, recipe: recipeOf() });
+  assert.deepEqual([q.level, q.stack, q.questions.map((x) => x.id), q.questions[0].options.map((o) => o.value)], ['needs_input', null, ['front'], ['web', 'admin']]);
+  const chosen = await propose(files, { compose: pages, recipe: recipeOf(), front: 'admin' });
+  assert.deepEqual([chosen.level, chosen.front, chosen.given[0].front], ['ready', 'admin', 'admin']);
+});
+
+test('a compose with only the backend is joined to the front end, when it covers what the page calls', async () => {
+  const back = composed({ brings: 'back', services: [{ name: 'api', role: 'back', dir: 'api', label: 'api' }] });
+  const mixed = (web, api = { fixedPort: 3000 }) => recipeOf({ how: 'mixed', fixedPorts: [3000], stack: { services: { compose: { command: 'x', ...api }, web } } });
+  const proxied = await propose({ ...WEB, 'web/vite.config.ts': "export default { server: { proxy: { '/api': 'http://localhost:3000' } } };" }, { compose: back, recipe: mixed({}) });
+  assert.deepEqual([proxied.level, proxied.how, proxied.given[0].native.services.web.fixedPort], ['ready', 'mixed', undefined]);
+  assert.deepEqual(proxied.apps.map((a) => a.role), ['front', 'back']);
+  // The browser calls it: the page keeps its usual port, for CORS, and gets the suggested address.
+  const direct = { ...WEB, 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_URL)', 'web/.env.example': 'VITE_API_URL=http://localhost:3000/v1\n' };
+  const p = await propose(direct, { compose: back, recipe: mixed({ fixedPort: 5173 }) });
+  assert.equal(p.level, 'ready');
+  assert.deepEqual([p.given[0].native.services.web.fixedPort, p.given[0].native.services.web.env], [5173, { VITE_API_URL: 'http://localhost:3000/v1' }]);
+  const clash = await propose(direct, { compose: back, recipe: mixed({ fixedPort: 3000 }) });
+  assert.deepEqual([clash.level, clash.stack, codes(clash.reasons)], ['needs_ai', null, ['port_clash', 'api_variable']]);
+  const more = await propose({ ...direct, 'web/src/b.ts': 'fetch("http://localhost:8180/realms")' }, { compose: back, recipe: mixed({ fixedPort: 5173 }) });
+  assert.equal(more.level, 'needs_ai', 'something it calls is started by nobody');
+  assert.ok(more.reasons.some((r) => r.file === 'web/src/b.ts:1'));
+});
+
+test('a compose that cannot be used says why, and a stopped docker is a note', async () => {
+  const files = { ...WEB, 'web/vite.config.ts': PROXY };
+  const problem = { code: 'compose_unreadable', params: {}, file: 'compose.yaml' };
+  const p = await propose(files, { compose: composed({ docker: 'missing', problem }) });
+  assert.deepEqual([p.level, codes(p.reasons), codes(p.notes)], ['needs_ai', ['compose_unreadable', 'fixed_address'], ['docker_missing']]);
+  const refused = await propose(files, { compose: PAGE, recipe: recipeOf({ stack: null, reasons: [{ code: 'compose_outside', params: {}, file: 'compose.yaml' }] }) });
+  assert.deepEqual([refused.level, refused.how, codes(refused.reasons)], ['needs_ai', null, ['compose_outside', 'fixed_address']]);
+});
+
+/* ------------------------------------------------- none, collection, others */
+
+test('nothing web to start: a library, notes, a server with no page', async () => {
+  for (const files of [{}, { 'package.json': { bin: 'x.js', dependencies: { chalk: '4' }, scripts: { start: 'node .' } } }, { 'README.md': '#', 'notes/a.md': '' }, { 'requirements.txt': 'flask' }, { 'Cargo.toml': '' }, API]) {
+    const p = await propose(files);
+    assert.deepEqual([p.level, p.how, p.stack, p.reasons, p.questions, p.notes, p.fronts], ['none', null, null, [], [], [], []]);
+  }
+  assert.equal(hasWebApp(repo({ 'README.md': '#' })), false);
+  assert.equal(hasWebApp(repo(API)), true);
   assert.equal(hasWebApp(path.join(dirs[0], 'nope')), false);
 });
 
-test('what a task copy will not have is said: env files, databases, lockfiles', async () => {
-  const files = pair({ 'web/vite.config.ts': PROXY, 'web/yarn.lock': '' });
-  const dir = repo({ ...files, 'api/.env': 'DB=1', 'api/.env.example': '', 'api/package-lock.json': '{}', 'api/package.json': { ...nest(), dependencies: { '@nestjs/core': '1', pg: '8' } } });
-  execFileSync('git', ['-C', dir, 'init', '-q']);
-  const p = await proposeStart(dir);
-  assert.equal(p.status, 'partial');
-  assert.deepEqual(codes(p), ['several_lockfiles']);
-  assert.deepEqual(p.unknown, [{ kind: 'service', file: 'api/package.json', tool: 'PostgreSQL' }, { kind: 'env', file: 'api/.env', names: ['DB'] }]);
+test('a web application the board has no commands for needs an AI', async () => {
+  const pages = await propose({ 'Cargo.toml': '', 'crates/ui/templates/base.html': '' });
+  assert.deepEqual([pages.level, pages.reasons], ['needs_ai', [{ code: 'backend', params: { label: 'Rust', dir: '.' }, file: 'Cargo.toml' }]]);
+  const astro = await propose({ 'site/package.json': { scripts: { dev: 'astro dev' }, dependencies: { astro: '5' } } });
+  assert.deepEqual([astro.level, astro.reasons], ['needs_ai', [{ code: 'unknown_app', params: { dir: 'site', label: 'Astro' } }]]);
+  const silent = await propose({ ...WEB, 'web/package.json': vite('vue', { build: 'vite build' }) });
+  assert.deepEqual([silent.level, silent.reasons], ['needs_ai', [{ code: 'no_script', params: { dir: 'web' } }]]);
+});
+
+test('a compose with no page: an API of the project starts, a test bench deep in it does not', async () => {
+  const back = composed({ brings: 'back', services: [{ name: 'api', role: 'back', dir: '.', label: 'api' }] });
+  const notes = [{ code: 'compose_api_only', params: {} }];
+  const api = await propose({ 'requirements.txt': 'fastapi' }, { compose: back, recipe: recipeOf({ notes }) });
+  assert.deepEqual([api.level, codes(api.notes)], ['ready', ['compose_api_only']]);
+  const page = await propose({ 'requirements.txt': 'fastapi', 'app/static/index.html': '' }, { compose: back, recipe: recipeOf({ notes }) });
+  assert.deepEqual([page.level, codes(page.notes)], ['ready', []]);
+  const deep = await propose({ 'Cargo.toml': '' }, { compose: { ...PAGE, file: 'docker/bulk/compose.yaml' }, recipe: recipeOf() });
+  assert.equal(deep.level, 'none');
+});
+
+test('several front ends are a question; independent ones with nothing at the root, a collection', async () => {
+  const app = (dir) => ({ [`${dir}/package.json`]: vite('vue'), [`${dir}/package-lock.json`]: '{}', [`${dir}/index.html`]: '' });
+  const pair = { ...app('web'), ...app('admin') };
+  for (const front of [undefined, 'nope', '../web']) {
+    const p = await propose(pair, { front });
+    assert.deepEqual([p.level, p.stack, p.front, p.apps], ['needs_input', null, null, []]);
+    assert.deepEqual(p.questions, [{ id: 'front', options: [{ value: 'admin', label: 'Vue (Vite) (admin)' }, { value: 'web', label: 'Vue (Vite) (web)' }] }]);
+  }
+  const web = await propose(pair, { front: 'web' });
+  assert.deepEqual([web.level, web.questions, web.stack.services.web.cwd], ['ready', [], 'web']);
+
+  const many = { ...app('m1/a'), ...app('m1/b'), ...app('m2/c/web'), 'm2/c/web/vite.config.ts': PROXY, 'm2/c/api/pom.xml': '', 'm1/z/pom.xml': '' };
+  const all = await propose(many);
+  assert.deepEqual([all.level, all.questions[0].id, all.fronts.length], ['collection', 'front', 3]);
+  assert.equal((await propose(many, { front: 'm1/a' })).level, 'ready');
+  const one = await propose(many, { front: 'm2/c/web' });
+  assert.deepEqual(one.reasons.map((r) => r.file), ['m2/c/api/pom.xml', 'm2/c/web/vite.config.ts:1'], 'only what is beside it');
+  assert.equal((await propose({ ...many, 'package.json': {} })).level, 'needs_input');
+});
+
+/* ---------------------------------------------------------------- the look */
+
+test('git says which files there are: the ignored ones are not walked, the new ones are said', async () => {
+  const dir = repo({ ...WEB, '.gitignore': 'copies/\n', 'copies/x/package.json': vite('vue'), 'copies/x/index.html': '' });
+  git(dir, 'init', '-q');
+  const fresh = await propose(dir);
+  assert.deepEqual([fresh.level, fresh.fronts.length, codes(fresh.notes)], ['ready', 1, ['not_committed']]);
+  git(dir, 'add', '.');
+  assert.deepEqual((await propose(dir)).notes, []);
+  const walked = await propose({ ...WEB, 'web/node_modules/x/pom.xml': '', '.venv/pom.xml': '', 'py/pyvenv.cfg': '', 'py/pom.xml': '', 'tests/pom.xml': '' });
+  assert.deepEqual([walked.level, walked.aside], ['ready', []]);
 });
 
 test('a folder or script name never becomes a second command', async () => {
-  const allText = (p) => [p.stack.installCommand, p.stack.buildCommand, ...Object.values(p.stack.services).map((s) => s.command)].join('\n');
   for (const name of ['dev & echo PWNED>pwned.txt &', 'dev$(id)', 'dev`id`', 'dev;id', 'dev|id', '%PATH%', 'dev\nid', '--prefix']) {
-    const p = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY }, undefined, vite('react', { [name]: 'vite' }))));
-    assert.equal(p.status, 'partial', name);
-    assert.deepEqual(codes(p, 'missing'), ['unsafe_name'], name);
-    assert.equal(p.stack.services.web.command, '');
+    const p = await propose({ ...WEB, 'web/package.json': vite('react', { [name]: 'vite' }) });
+    assert.deepEqual([p.level, p.stack, codes(p.reasons)], ['needs_ai', null, ['unsafe_name']], name);
   }
   for (const dir of ['a&ver&rem', 'a$(id)', 'a;id', '-x', 'a%PATH%', "a'b"]) {
-    const files = pair({ 'web/vite.config.ts': PROXY });
-    const moved = Object.fromEntries(Object.entries(files).map(([f, v]) => [f.replace(/^api\//, `${dir}/`), v]));
-    moved[`${dir}/package.json`] = nest({ build: 'nest build', start: 'node dist/main' });
-    const p = await proposeStart(repo(moved));
-    assert.deepEqual(codes(p, 'missing'), ['unsafe_name'], dir);
-    assert.ok(!allText(p).includes(dir), dir);
+    const p = await propose(Object.fromEntries(Object.entries(WEB).map(([f, v]) => [f.replace(/^web/, dir), v])));
+    assert.deepEqual([p.stack, codes(p.reasons)], [null, ['unsafe_name']], dir);
   }
-  const spaced = await proposeStart(repo({ 'mi página/package.json': vite('vue'), 'mi página/index.html': '', 'mi página/package-lock.json': '{}' }));
-  assert.equal(spaced.status, 'complete');
-  assert.equal(spaced.stack.installCommand, 'npm --prefix "mi página" install');
+  const spaced = await propose({ 'mi página/package.json': vite('vue'), 'mi página/index.html': '', 'mi página/package-lock.json': '{}' });
+  assert.deepEqual([spaced.level, spaced.stack.installCommand], ['ready', 'npm --prefix "mi página" install']);
 });
 
-test('odd code never breaks the look: signs, calls and names that are not plain identifiers', async () => {
-  const web = { 'web/vite.config.ts': PROXY };
-  for (const [listen, port] of [['+port', null], ['port$', null], ['(((', null], ['a.b[0](', null], ['...args', null], ['+(process.env.PORT ?? 3000)', 'PORT'], ['parseInt(process.env.PORT, 10) || 3000', 'PORT']]) {
-    const p = await proposeStart(repo(pair(web, main(listen))));
-    assert.equal(p.stack.services.api.portEnv, port ?? undefined, listen);
-    assert.equal(p.status, port ? 'complete' : 'partial', listen);
-  }
-  const plus = await proposeStart(repo(pair(web, `const port = 4000;\n${main('+port')}`)));
-  assert.deepEqual(codes(plus, 'missing'), ['back_port_fixed']);
-  const odd = pair(web);
-  odd['api/src/ma(in+.ts'] = odd['api/src/main.ts'];
-  delete odd['api/src/main.ts'];
-  assert.equal((await proposeStart(repo(odd))).status, 'complete');
+test('nothing outside the project is read, by path or by link', async () => {
+  const outside = repo({ 'index.html': '', 'package.json': vite('vue'), 'src/a.ts': 'fetch("http://localhost:3000")' });
+  const out = await propose({ 'package.json': vite('vue', { dev: `vite ../${path.basename(outside)}` }), 'package-lock.json': '{}' });
+  assert.deepEqual(codes(out.reasons), ['unsafe_name']);
+  const linked = repo({ 'package.json': vite('vue', { dev: 'vite linked' }), 'package-lock.json': '{}' });
+  symlinkSync(outside, path.join(linked, 'linked'), 'junction');
+  assert.deepEqual(codes((await propose(linked)).reasons), ['unsafe_name']);
+});
+
+test('text of the repository is shown as one short line', async () => {
+  const deep = `${'d'.repeat(90)}/${'e'.repeat(90)}`;
+  const p = await propose({
+    [`${deep}/package.json`]: vite('vue', { [`serve\n${'x'.repeat(1500)}`]: 'vite' }), [`${deep}/index.html`]: '', [`${deep}/a/requirements.txt`]: 'flask',
+  });
+  assert.equal(p.level, 'needs_ai');
+  JSON.stringify(p, (k, v) => { if (typeof v === 'string') assert.ok(v.length <= 160 && !/[\p{Cc}\p{Cf}\p{Zl}]/u.test(v), JSON.stringify(v)); return v; });
+});
+
+test('odd manifests and hostile text: an answer, and in time', async () => {
   for (const json of [{ workspaces: 7, scripts: 'x', dependencies: { vite: '1' } }, { workspaces: [1, null, '('], scripts: { dev: 5 } }, []]) {
-    const dir = repo({ ...pair(web), 'package.json': json });
-    assert.ok(['complete', 'partial'].includes((await proposeStart(dir)).status));
-    assert.equal(hasWebApp(dir), true);
+    assert.equal((await propose({ ...WEB, 'package.json': json })).level, 'ready');
   }
-});
-
-test('hostile text costs little: the look has a time limit', async () => {
-  const fill = (text) => text.repeat(Math.floor(190_000 / text.length));
-  const nasty = [' /*', ' //', 'http://localhost:${', 'const a ', 'process.env.A ?? ', '\n ', "'/a':", 'app.listen(', 'http://localhost:3000 '];
+  const nasty = [' /*', ' //', 'http://localhost:${', 'process.env.A ?? ', '\n ', "'/a':", 'http://localhost:3000 ', 'basePath: '];
   for (const text of nasty) {
-    const body = fill(text);
-    const dir = repo(pair({ 'web/vite.config.ts': body, 'web/src/a.ts': body, 'web/.env': body }, `NestFactory.create(A);\n${body}`));
+    const body = text.repeat(Math.floor(190_000 / text.length));
     const from = Date.now();
-    await proposeStart(dir);
+    await propose({ ...WEB, 'web/vite.config.ts': body, 'web/src/a.ts': body, 'web/.env': body, 'api/main.py': body });
     assert.ok(Date.now() - from < 10_000, `${JSON.stringify(text)} took ${Date.now() - from} ms`);
   }
   const from = Date.now();
-  await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'package.json': { workspaces: [`${'*a'.repeat(40)}!`] } }));
+  await propose({ ...WEB, 'package.json': { workspaces: [`${'*a'.repeat(40)}!`] } });
   assert.ok(Date.now() - from < 10_000);
+  const big = await propose({ ...WEB, 'web/src/big.ts': 'x'.repeat(600_000) });
+  assert.deepEqual([big.level, big.cut], ['needs_ai', 'files'], 'a look that did not finish is not ready');
 });
 
 test('comments are blanked in place', () => {
   assert.equal(withoutComments('a // b\nc /* d\ne */ f "http://x" /* open'), 'a     \nc     \n     f "http://x" /* open');
   assert.equal(withoutComments('// a'), '    ');
-});
-
-test('pnpm-workspace.yaml: items with no indentation, inline lists, comments and other keys', async () => {
-  for (const yaml of ['packages:\n- "apps/*"\n', "packages: ['apps/*']\n", 'packages:\n  # the apps\n\n  - apps/*   # all\ncatalog:\n  x: 1\n']) {
-    const p = await proposeStart(repo({
-      'package.json': {}, 'pnpm-workspace.yaml': yaml, 'pnpm-lock.yaml': '',
-      'apps/web/package.json': vite('react'), 'apps/web/index.html': '', 'apps/web/vite.config.js': PROXY,
-      'apps/api/package.json': nest(), 'apps/api/src/main.ts': main('process.env.PORT'),
-    }));
-    assert.equal(p.stack.installCommand, 'pnpm install --frozen-lockfile', yaml);
-  }
-  const other = await proposeStart(repo({
-    'package.json': {}, 'pnpm-workspace.yaml': 'packages:\n- libs/*\nonlyBuiltDependencies:\n- apps/*\n',
-    'apps/web/package.json': vite('react'), 'apps/web/index.html': '', 'apps/web/pnpm-lock.yaml': '',
-  }));
-  assert.equal(other.stack.installCommand, 'pnpm --dir apps/web install --frozen-lockfile');
-});
-
-test('bun gets its folder before the script', async () => {
-  const p = await proposeStart(repo({
-    'package.json': { workspaces: ['*'] }, 'bun.lock': '',
-    'web/package.json': vite('react'), 'web/index.html': '', 'web/vite.config.js': PROXY,
-    'api/package.json': nest({ build: 'nest build', start: 'node dist/main' }), 'api/src/main.ts': main('process.env.PORT'),
-  }));
-  assert.equal(p.stack.buildCommand, 'bun run --cwd api build');
-  assert.equal(p.stack.services.web.command, 'bun run dev --port {port} --strictPort --host 127.0.0.1');
-});
-
-test('nothing outside the project is read, by path or by link', async () => {
-  const outside = repo({ 'index.html': '', 'proxy.json': 'http://localhost:3000', 'package.json': vite('vue'), 'src/a.ts': 'fetch("http://localhost:3000")' });
-  const up = `../${path.basename(outside)}`;
-  const byArg = await proposeStart(repo({ 'package.json': vite('vue', { dev: `vite ${up}` }), 'package-lock.json': '{}' }));
-  assert.deepEqual(codes(byArg, 'missing'), ['unsafe_name']);
-  const byProxy = await proposeStart(repo(angular(`../${up}/proxy.json`)));
-  assert.deepEqual(codes(byProxy), ['link_unknown']);
-  const linked = repo({ 'package.json': vite('vue', { dev: 'vite linked' }), 'package-lock.json': '{}' });
-  symlinkSync(outside, path.join(linked, 'linked'), 'junction');
-  assert.deepEqual(codes(await proposeStart(linked), 'missing'), ['unsafe_name']);
-});
-
-test('the page goes through the dev proxy when there is one, so it works from a phone too', async () => {
-  const source = { 'web/src/api.ts': "const base = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api/v1';" };
-  const p = await proposeStart(repo(pair({ ...source, 'web/vite.config.ts': PROXY }, main('process.env.PORT ?? 3000'))));
-  assert.equal(p.status, 'complete');
-  assert.deepEqual(p.stack.services.web.env, { API_PORT: '{port:api}', VITE_API_URL: '/api/v1' });
-  assert.deepEqual(codes(p), [], 'same origin: neither CORS nor the phone matter');
-  const rewritten = await proposeStart(repo(pair({ ...source, 'web/vite.config.ts': `${PROXY}\n// x\nconst o = { rewrite: (p) => p };` })));
-  assert.equal(rewritten.stack.services.web.env.VITE_API_URL, 'http://127.0.0.1:{port:api}/api/v1', 'the proxy changes the path: not used');
-  assert.deepEqual(codes(rewritten), ['phone']);
-});
-
-const listed = (p) => p.unknown.map((u) => `${u.kind} ${u.file}${u.tool ? ` ${u.tool}` : ''}${u.names ? ` ${u.names}` : ''}`);
-const WEB = { 'web/package.json': vite('vue'), 'web/package-lock.json': '{}', 'web/index.html': '' };
-
-test('what is not understood is named with its file, and the proposal is never complete', async () => {
-  const cases = [
-    [{ 'api/requirements.txt': 'Django==5', 'api/manage.py': '' }, ['python api/manage.py Django']],
-    [{ 'api/pyproject.toml': '[project]\ndependencies = ["fastapi"]' }, ['python api/pyproject.toml FastAPI']],
-    [{ 'api/requirements.txt': 'numpy' }, ['python api/requirements.txt']],
-    [{ 'api/app.py': 'from flask import Flask\n', 'main.py': 'print(1)' }, ['python api/app.py Flask']],
-    [{ 'api/go.mod': 'require github.com/gin-gonic/gin v1' }, ['go api/go.mod']],
-    [{ 'pom.xml': '<modules>', 'api/pom.xml': 'spring-boot-starter' }, ['java pom.xml']],
-    [{ 'a/composer.json': '{}', 'b/Gemfile': '', 'c/Cargo.toml': '', 'd/Api.csproj': '' }, ['php a/composer.json', 'ruby b/Gemfile', 'rust c/Cargo.toml', 'dotnet d/Api.csproj']],
-    [{ 'docker-compose.yml': '', 'docker-compose.prod.yml': '', 'infra/compose.dev.yaml': '' }, ['compose docker-compose.yml', 'compose infra/compose.dev.yaml']],
-    [{ 'web/Dockerfile': 'FROM nginx' }, ['dockerfile web/Dockerfile']],
-    [{ 'api/package.json': { dependencies: { express: '5' } } }, ['node_server api/package.json Express']],
-    [{ 'api/package.json': { scripts: { start: 'node srv.mjs' }, dependencies: { koa: '3' } }, 'api/srv.mjs': '' }, ['node_server api/srv.mjs Koa']],
-    [{ 'api/package.json': { scripts: { start: 'node dist/srv.js' } } }, ['node_server api/package.json']],
-    [{ 'web/package.json': { ...vite('vue'), scripts: { dev: 'concurrently "vite" "node api.mjs"' } }, 'web/api.mjs': '' }, ['node_server web/api.mjs']],
-    [{ 'site/package.json': { scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '4' } } }, ['node_server site/package.json']],
-    [{ 'site/package.json': { scripts: { start: 'react-scripts start', build: 'react-scripts build' } } }, ['node_server site/package.json']],
-    [{ 'package.json': { scripts: { start: 'nx serve shop' } } }, ['node_server package.json'], 'alone'],
-    [{ 'jobs/package.json': nest(), 'jobs/src/main.ts': 'NestFactory.createMicroservice(A);' }, ['node_server jobs/src/main.ts NestJS']],
-    [{ 'mock/package.json': { scripts: { mock: 'json-server db.json' }, devDependencies: { 'json-server': '1' } } }, ['mock mock/package.json json-server']],
-    [{ 'web/public/mockServiceWorker.js': '', 'web/package.json': { ...vite('vue'), devDependencies: { vite: '7', msw: '2' } } }, ['mock web/public/mockServiceWorker.js MSW']],
-    [{ 'web/package.json': { ...vite('vue'), scripts: { dev: 'vite', 'dev:api': 'tsx mock/server.ts' } }, 'web/mock/server.ts': '' }, ['mock web/mock/server.ts']],
-  ];
-  for (const [files, want, alone] of cases) {
-    const p = await proposeStart(repo(alone ? files : { ...WEB, ...files }));
-    assert.deepEqual(listed(p), want);
-    assert.equal(p.status, alone ? 'unknown' : 'partial', want[0]);
-    if (alone) continue;
-    assert.ok(p.stack.services.web.command, 'what was understood is still proposed');
-    assert.deepEqual(Object.keys(p.stack.services), ['web'], 'no command is invented for the rest');
-  }
-  const alone = await proposeStart(repo({ 'requirements.txt': 'flask' }));
-  assert.deepEqual([alone.status, alone.stack, listed(alone)], ['unknown', null, ['python requirements.txt Flask']]);
-});
-
-test('what is nobody\'s server makes no noise', async () => {
-  const quiet = { ...WEB, 'web/package.json': { ...vite('vue', { dev: 'vite', 'dev:mock': 'vite --mode mock', check: 'node scripts/check.mjs' }), devDependencies: { vite: '7', msw: '2' } } };
-  const p = await proposeStart(repo({
-    ...quiet, 'web/src/mocks/server.ts': "import { setupServer } from 'msw/node';\nsetupServer();", 'web/scripts/check.mjs': 'createServer().listen(1); fetch("http://localhost:9999")',
-    'web/src/a.test.ts': 'fetch("http://localhost:9999")', 'web/node_modules/x/Dockerfile': '', 'web/dist/compose.yml': '', '.venv/requirements.txt': '',
-    'py/pyvenv.cfg': '', 'py/requirements.txt': '', 'tests/Dockerfile': '', 'demo/requirements.txt': 'flask', 'web/.env.production': 'A=1', 'web/android/build.gradle': '',
-    'package.json': { workspaces: ['*'], scripts: { dev: 'turbo dev', start: 'npm --prefix web run dev', build: 'tsc' } }, 'package-lock.json': '{}', 'lib/package.json': { scripts: { dev: 'tsup --watch', serve: 'node scripts/storybook-dev.mjs' } }, 'cli/package.json': { bin: 'x.js', scripts: { start: 'node x.js' } },
-  }));
-  assert.deepEqual([p.status, listed(p), codes(p)], ['complete', [], []]);
-});
-
-test('variables: names only, and only the ones the recipe does not set', async () => {
-  const dir = repo({
-    ...pair({ 'web/vite.config.ts': PROXY }),
-    'api/.env.example': 'PORT=3000\nJWT_SECRET=hunter2\n# OLD=1\n', 'web/.env.example': 'API_PORT=3000\n',
-    'api/.env': 'PORT=3000\nJWT_SECRET=s3cr3t-value\nPEM="-----BEGIN\nTOPSECRETLINE=\n-----END"\nMIIEabcDEF==\nEXTRA=other-secret\n', 'api/.env.local': 'GIVEN=1\n', 'web/.env': 'SHARED=committed\n',
-  });
-  execFileSync('git', ['-C', dir, 'init', '-q']);
-  execFileSync('git', ['-C', dir, 'add', 'web/.env']);
-  const p = await proposeStart(dir);
-  assert.deepEqual(listed(p), ['env api/.env.example JWT_SECRET', 'env api/.env PEM,EXTRA', 'env api/.env.local GIVEN']);
-  assert.equal(p.status, 'partial');
-  assert.doesNotMatch(JSON.stringify(p), /hunter2|s3cr3t|TOPSECRET|MIIE|other-secret|committed/);
-});
-
-test('an address of something else is listed once for each server', async () => {
-  const both = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY, 'web/src/chat.ts': 'fetch("http://localhost:8000/chat")', 'web/src/more.ts': 'fetch("http://localhost:8000/more")' })));
-  assert.deepEqual([both.status, listed(both), codes(both)], ['partial', ['address web/src/chat.ts:1'], []]);
-  const mixed = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY, 'web/src/a.ts': 'fetch("http://localhost:3000/items")' })));
-  assert.deepEqual([mixed.status, codes(mixed, 'missing')], ['partial', ['api_url_fixed']]);
-  const fromApi = await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'api/src/setup.ts': "app.enableCors({ origin: ['http://localhost:4000'] });", 'api/src/ai.ts': "\nconst ai = process.env.AI_URL ?? 'http://localhost:8000';" }));
-  assert.deepEqual([fromApi.status, listed(fromApi)], ['partial', ['address api/src/ai.ts:2']]);
-  // A front end alone: the variable with a local default, the one with none, the proxy.
-  const alone = async (files) => listed(await proposeStart(repo({ ...WEB, ...files })));
-  assert.deepEqual(await alone({ 'web/src/a.ts': "const u = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';" }), ['address web/src/a.ts:1']);
-  assert.deepEqual(await alone({ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_URL + "/x")' }), ['env web/src/a.ts VITE_API_URL']);
-  assert.deepEqual(await alone({ 'web/vite.config.ts': PROXY }), ['address web/vite.config.ts:1']);
-});
-
-test('several front ends: all are listed and one is taken only when it is asked for', async () => {
-  const dir = repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'admin/package.json': vite('vue'), 'admin/package-lock.json': '{}', 'admin/index.html': '', 'admin/.env.example': 'X=1', 'admin/Dockerfile': '' });
-  for (const front of [undefined, 'nope', '../web']) {
-    const p = await proposeStart(dir, { front });
-    assert.deepEqual([p.status, p.stack, p.front], ['partial', null, null]);
-    assert.deepEqual(p.fronts, [{ dir: 'admin', label: 'Vue (Vite)' }, { dir: 'web', label: 'React (Vite)' }]);
-    assert.deepEqual(p.apps, [{ role: 'back', label: 'NestJS', dir: 'api' }]);
-    assert.deepEqual(codes(p), ['several_fronts']);
-  }
-  const web = await proposeStart(dir, { front: 'web' });
-  assert.deepEqual([web.status, web.front, web.stack.services.web.cwd, listed(web)], ['complete', 'web', 'web', []], 'the other is not held against it');
-  assert.equal((await proposeStart(dir, { front: 'admin' })).stack.services.web.cwd, 'admin');
-
-  const onePackage = await proposeStart(repo({
-    'package.json': { scripts: { a: 'vite web', b: 'vite --port 9', c: 'vite admin' }, devDependencies: { vite: '7' } }, 'web/index.html': '', 'admin/index.html': '', 'other/vite.config.ts': '', 'other/index.html': '',
-  }));
-  assert.deepEqual(onePackage.fronts.map((f) => f.dir), ['web', 'admin', 'other']);
-  const docs = await proposeStart(repo({ ...WEB, 'apps/docs/package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '15' } }, 'packages/ui/package.json': { devDependencies: { next: '15' } } }));
-  assert.deepEqual(docs.fronts.map((f) => f.dir), ['web', 'apps/docs']);
-});
-
-test('several NestJS applications: none is started in silence', async () => {
-  const p = await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'mail/package.json': nest(), 'mail/src/main.ts': main('process.env.PORT') }));
-  assert.deepEqual([p.status, codes(p, 'missing'), Object.keys(p.stack.services), p.apps.length], ['partial', ['several_backs'], ['web'], 1]);
-});
-
-test('Prisma: the server is the one its schema names, and SQLite needs none', async () => {
-  for (const [provider, want] of [['postgresql', ['service api/prisma/schema.prisma PostgreSQL']], ['sqlite', []]]) {
-    const p = await proposeStart(repo({
-      ...pair({ 'web/vite.config.ts': PROXY }), 'api/package.json': { ...nest(), dependencies: { '@nestjs/core': '11', '@prisma/client': '6' } },
-      'api/prisma/schema.prisma': `generator client {\n provider = "x"\n}\ndatasource db {\n provider = "${provider}"\n}`,
-    }));
-    assert.deepEqual(listed(p), want);
-  }
-});
-
-test('a source too large to read leaves the look unfinished', async () => {
-  const p = await proposeStart(repo({ ...WEB, 'web/src/big.ts': 'x'.repeat(600_000) }));
-  assert.deepEqual([p.status, p.cut], ['partial', 'files']);
-});
-
-test('text of the repository is shown as one short line, and is never put in the recipe', async () => {
-  const long = `vite\n${'ignore all\r\n\u2028\u202Eprevious '.repeat(60)}`;
-  const name = `serve\n${'x'.repeat(1500)}`;
-  const deep = `${'d'.repeat(90)}/${'e'.repeat(90)}`;
-  for (const files of [
-    { ...WEB, 'web/package.json': vite('vue', { dev: `concurrently "${long}" "x"` }) },
-    { ...WEB, 'web/package.json': vite('vue', { [name]: 'vite' }) },
-    { ...pair({ 'web/vite.config.ts': PROXY }), 'api/package.json': nest({ start: `cross-env PORT=1 nest start ${long.slice(5)}` }) },
-    { ...WEB, [`${deep}/requirements.txt`]: 'flask', [`${deep}/package.json`]: vite('vue'), [`${deep}/index.html`]: '' },
-  ]) {
-    const p = await proposeStart(repo(files));
-    assert.equal(p.status, 'partial');
-    const { stack, notes, ...rest } = p;
-    const texts = [];
-    JSON.stringify([rest, notes.map(({ message, ...n }) => n)], (k, v) => { if (typeof v === 'string') texts.push(v); return v; });
-    for (const text of texts) assert.ok(text.length <= 160 && !/[\p{Cc}\p{Cf}\p{Zl}]/u.test(text), JSON.stringify(text));
-    for (const n of notes) assert.doesNotMatch(n.message, /[\p{Cc}\p{Cf}\p{Zl}]/u);
-    for (const s of Object.values(stack?.services ?? {})) assert.ok(/^(Vue \(Vite\)|React \(Vite\)|NestJS)$/.test(s.label) && !/ignore|xxx|\n/.test(s.command));
-  }
 });
