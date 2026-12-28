@@ -1,0 +1,53 @@
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  alive, answers, freePort, waitFor, SKIP, SWEEP, makeSandbox, cleanup, startOldBoard, runPiped,
+} from './restart-ps1-sandbox.mjs';
+
+describe('restart.ps1 while something else runs (sandbox)', { skip: SKIP }, () => {
+  test('a live upgrade lock makes restart exit non-zero at once, with the lock message', async () => {
+    const port = await freePort();
+    const ctx = makeSandbox('lock', port);
+    try {
+      // A board holds the port: without the exit-code propagation restart would
+      // wait the whole port timeout and blame the port.
+      const old = await startOldBoard(ctx);
+      // The test process itself is the (live) lock holder.
+      fs.writeFileSync(path.join(ctx.repo, '.hfs-monitor.upgrading'),
+        JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+      const r = await runPiped(ctx, 'restart.ps1', ['-Port', String(port), '-TimeoutSeconds', '180', ...SWEEP]);
+      assert.notEqual(r.code, 0, r.output);
+      assert.match(r.output, /se esta actualizando/, r.output);
+      assert.ok(r.ms < 180_000, `exited at once, not after the 180 s port wait (${r.ms} ms)`);
+      assert.doesNotMatch(r.output, /sigue ocupado/, 'the port is not blamed');
+      assert.ok(alive(old.pid) && await answers(port), 'the board was left alone');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('a second restart while one runs is refused and leaves the first one intact', async () => {
+    const port = await freePort();
+    const ctx = makeSandbox('overlap', port, { listenDelayMs: 8000 });
+    try {
+      await startOldBoard(ctx);
+      const log = path.join(ctx.repo, 'hfs-monitor.restart.log');
+      const first = runPiped(ctx, 'restart.ps1', ['-Port', String(port), '-StartTimeoutSeconds', '90', ...SWEEP]);
+      assert.ok(await waitFor(() => fs.existsSync(log) && /Reiniciando/.test(fs.readFileSync(log, 'utf8')), 60_000), 'the first worker started');
+      const second = await runPiped(ctx, 'restart.ps1', ['-Port', String(port), ...SWEEP]);
+      assert.equal(second.code, 1, second.output);
+      assert.match(second.output, /Ya hay un reinicio en curso; este se descarta\./, second.output);
+      const r = await first;
+      assert.equal(r.code, 0, r.output);
+      assert.match(r.output, /El tablero responde/, r.output);
+      const text = fs.readFileSync(log, 'utf8');
+      assert.match(text, /Reiniciando/);
+      assert.match(text, /El tablero responde/);
+      assert.ok(await answers(port), 'the board answers');
+    } finally {
+      await cleanup(ctx);
+    }
+  });
+});
