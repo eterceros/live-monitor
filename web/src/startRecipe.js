@@ -27,29 +27,51 @@ export const withService = (stack, name, key, value) => ({
 /** The recipe in force: the board's own as it is, any other with its hidden values. */
 export const rulingRecipe = (recipe) => (recipe?.source ? recipe.stack ?? recipe.current ?? null : null);
 
+/** The proposal's recipe, when it can be used as it is: a draft of something not understood is not offered. */
+export const offered = (proposal) => (['ready', 'needs_input'].includes(proposal?.level) ? proposal.stack ?? null : null);
+
 /** What the dialog starts from: the recipe in force, else the one the files suggest. */
-export const initialRecipe = (recipe) => (recipe?.source ? rulingRecipe(recipe) : recipe?.proposal?.stack ?? null);
+export const initialRecipe = (recipe) => (recipe?.source ? rulingRecipe(recipe) : offered(recipe?.proposal));
 
-/** `board` or `file` (a recipe is in force), else what the analysis says: `complete`, `partial`, `unknown` or `none`. */
-export function recipeState(recipe) {
-  if (recipe?.source) return recipe.source === 'board' ? 'board' : 'file';
-  return recipe?.proposal?.status ?? 'none';
-}
+/** Of `[{ name, filled }]`, whether the board still lacks a value. */
+export const anyMissing = (names) => Boolean(names?.some((n) => !n.filled));
 
-// For these the server only says «a server» by naming its framework (`tool`).
-const LANGUAGES = { python: 'Python', node_server: 'JavaScript', go: 'Go', java: 'Java', php: 'PHP', ruby: 'Ruby', rust: 'Rust', dotnet: '.NET' }; // i18n-ok: proper names
+/** What only the person knows, the first thing not answered yet; null when nothing is. */
+export const openQuestion = (proposal) => (proposal?.questions ?? []).find((q) => q.id !== 'values' || anyMissing(q.names)) ?? null;
 
-/** What a thing not understood is, in words. */
-export const kindText = (s, { kind, tool }) => (LANGUAGES[kind] && tool ? fill(s.backendIn, { language: LANGUAGES[kind] }) : LANGUAGES[kind] ?? s.kinds[kind] ?? kind);
+export const usesDocker = (stack) => Object.values(stack?.services ?? {}).some((svc) => /\bdocker\b/.test(svc.command ?? ''));
 
-/** Only code that may as well be a library: no framework says it serves anything. */
-export const onlyCode = (unknown) => unknown?.length > 0 && unknown.every((u) => LANGUAGES[u.kind] && !u.tool);
+/** `docker_missing` or `docker_stopped`, when what there is to start needs Docker. */
+export const dockerProblem = (recipe, stack) => ((stack ? usesDocker(stack) : !recipe.source)
+  ? recipe.proposal.notes?.find((n) => n.code.startsWith('docker_'))?.code ?? null : null);
 
-/** The things not understood, together by what they are, in the order they came. */
-export function groupUnknown(s, unknown) {
-  const groups = new Map();
-  for (const u of unknown ?? []) groups.set(kindText(s, u), [...(groups.get(kindText(s, u)) ?? []), u]);
-  return [...groups].map(([label, items]) => ({ label, items }));
+/** The ports a recipe cannot change: with any, only one task at a time can run the app. */
+export const fixedPortsOf = (recipe, stack) => [...new Set([
+  ...Object.values(stack?.services ?? {}).flatMap((svc) => [svc.fixedPort, ...(svc.usesPorts ?? [])]).filter(Boolean),
+  ...(stack && !recipe.source ? recipe.proposal.fixedPorts ?? [] : []),
+])];
+
+export const aiWorking = (ai) => ['writing', 'trying'].includes(ai?.state);
+export const trialFailed = (trial) => trial?.state === 'done' && trial.ok === false && !trial.cancelled;
+/** Reasons a trial failed that say nothing against the recipe: trying again is what helps. */
+const NOT_THE_RECIPE = /^(trial_board_stopped|port_|docker_|values_)/;
+
+/**
+ * The one thing to do now, and so the dialog's solid button; null is to close.
+ * @param {object} now `{ recipe, ai, stack, changed, tried }`; `ai` is null when no AI loop is on screen
+ * @returns {'stop'|'accept'|'use'|'save'|'recheck'|'answer'|'try'|'ai'|null}
+ */
+export function nextStep({ recipe, ai, stack, changed, tried }) {
+  const { source, proposal, trial } = recipe;
+  if (aiWorking(ai) || (trial && trial.state !== 'done')) return 'stop';
+  if (ai) return { review: anyMissing(ai.values) ? 'answer' : 'accept', done: 'use', failed: 'ai' }[ai.state];
+  if (source && changed) return 'save';
+  if (tried) return source ? null : 'use';
+  if (!source && proposal.level === 'none') return null;
+  if (dockerProblem(recipe, stack)) return 'recheck';
+  if (!source && openQuestion(proposal)) return 'answer';
+  if (trialFailed(trial) && !NOT_THE_RECIPE.test(trial.errorCode ?? '')) return 'ai';
+  return stack ? 'try' : source ? null : 'ai';
 }
 
 /** A service's own name, and what it is when that says more: `web · Vite`. */
@@ -102,14 +124,15 @@ export function compareRecipes(now, next) {
 /** The same recipe, as far as can be seen. */
 export const sameRecipe = (a, b) => JSON.stringify(a) === JSON.stringify(b) || compareRecipes(a, b).length === 0;
 
-/** One of the server's notes in the reader's language, else its own English `message`. */
-export function recipeNoteText(t, n) {
-  const template = t.topbar.startRecipe.notes[n.code];
-  return template ? fill(template, n) : String(n.message ?? n.code);
-}
+/** A note or a reason of the server in the reader's language; `other` for one this web does not know yet. */
+export const sayCode = (texts, { code, params, file }, other = null) => (texts[code]
+  ? fill(texts[code], { file, ...Object.fromEntries(Object.entries(params ?? {}).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : v])) }) : other);
 
-/** An app that was understood, in words. */
-export const appText = (s, a) => fill(a.role === 'front' ? s.front : s.back, { label: a.label, dir: a.dir === '.' ? s.root : a.dir });
+/** What the person should know of a proposal, besides what the dialog shows in its own place. */
+export const notesOf = (s, proposal) => (proposal.notes ?? []).map((n) => {
+  const gaps = n.code === 'compose_env_copied' ? [...(n.params.left ?? []), ...(n.params.blank ?? [])] : [];
+  return sayCode(s.notes, gaps.length ? { code: 'compose_env_gaps', params: { ...n.params, gaps } } : n);
+}).filter(Boolean);
 
 /** The team's file, as a person finds it in the repository. */
 export const TEAM_FILE = '.board/stack.json';
@@ -117,42 +140,15 @@ export const TEAM_FILE = '.board/stack.json';
 /** The file a recipe in force comes from. */
 export const recipeFile = (s, recipe) => (recipe.source === 'repo' ? TEAM_FILE : recipe.file ?? s.boardConfig);
 
-/** A text of the repository on one line: no control or invisible characters, and capped. */
-const oneLine = (text, max = 200) => {
-  const line = String(text).replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/\p{Cf}/gu, '').trim();
-  return line.length > max ? `${line.slice(0, max)}…` : line;
-};
-const cleaned = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? oneLine(v) : v]));
+/** Env to read: a value kept on the machine (`{value:NAME}`) is said to be there. */
+export const envAsRead = (env, stored) => envToText(env).replace(/\{value:[^{}]+\}/g, stored);
 
-/**
- * The message «Terminar con IA» leaves in the chat's box. All that comes from
- * the repository goes in one fenced block it cannot close, announced as data.
- * @param {object} what `{ name, recipe, draft }`; `draft` is a recipe with its secrets already hidden
- */
-export function aiMessage(t, { name, recipe, draft }) {
-  const s = t.topbar.startRecipe;
-  const { proposal, trial } = recipe;
-  const part = (title, items) => items.length > 0 && `${title}:\n${items.map((x) => `- ${x}`).join('\n')}`;
-  const failed = trial?.state === 'done' && trial.ok === false && !trial.cancelled;
-  const silent = failed ? (trial.services ?? []).filter((x) => !x.ok) : [];
-  const log = failed ? (silent.find((x) => x.log?.length)?.log ?? trial.log ?? []).slice(-12).map((l) => oneLine(l)) : [];
-  const data = [
-    part(s.understood, proposal.apps.length ? proposal.apps.map((a) => appText(s, cleaned(a))) : [s.ai.nothing]),
-    part(s.notUnderstood, (proposal.unknown ?? []).map((u) => `${oneLine(kindText(s, u))}: ${[u.tool, u.file].filter(Boolean).map((x) => oneLine(x)).join(' · ')}${u.names?.length ? ` (${u.names.map((n) => oneLine(n)).join(', ')})` : ''}`)),
-    part(s.ai.notes, proposal.notes.map((n) => recipeNoteText(t, n.code === 'several_fronts' ? { ...n, list: proposal.fronts.map((f) => oneLine(f.dir)).join(', ') } : cleaned(n)))),
-    draft && `${s.ai.draft}\n${JSON.stringify(draft, null, 2).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, '')}`,
-    failed && part(s.try.failed, [trialError(s, trial), ...silent.map((x) => fill(s.try.silent, { name: serviceTitle(x.name, x.label) }))].filter(Boolean).map((x) => oneLine(x))),
-    log.length > 0 && log.join('\n'),
-  ].filter(Boolean).join('\n\n');
-  const fence = '`'.repeat(Math.max(3, ...[...data.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  return [
-    fill(s.ai.intro, { name: oneLine(name) }),
-    proposal.cut && s.cut[proposal.cut],
-    recipe.source && (recipe.source === 'board' ? s.ai.boardRules : fill(s.ai.rules, { file: recipeFile(s, recipe) })),
-    `${s.ai.data}\n${fence}\n${data}\n${fence}`,
-    fill(s.ai.ask, { guide: recipe.guide, machineFile: recipe.machineFile }),
-  ].filter(Boolean).join('\n\n');
+/** A refusal or a failure in words, from its code; null when this web does not know it. */
+export function sayError(s, code, info) {
+  const { names, who, ...rest } = info ?? {};
+  const holder = who && sayCode(s.holders, { code: who.kind, params: who });
+  return sayCode(s.errors, { code: code === 'port_busy' && holder ? 'port_busy_by' : code, params: { ...rest, who: holder, list: names?.join(', ') } });
 }
 
 /** Why a trial failed: the board's reasons in the reader's language, else as the process said it. */
-export const trialError = (s, trial) => (s.try.errors[trial.errorCode] ? fill(s.try.errors[trial.errorCode], trial.errorInfo ?? {}) : trial.error);
+export const trialError = (s, trial) => sayError(s, trial.errorCode, trial.errorInfo) ?? trial.error;

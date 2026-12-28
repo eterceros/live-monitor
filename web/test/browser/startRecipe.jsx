@@ -1,6 +1,6 @@
 // How a project's app starts, for startRecipe.spec.js: the dialog of a project
 // already on the board, or the import dialog (`?mount=import`). `/api` is
-// answered by the test. The chat it opens is tested on the real board.
+// answered by the test.
 import '../../src/i18n/boot.js';
 import '../../src/themeBoot.js';
 import React, { useState } from 'react';
@@ -25,8 +25,8 @@ function Harness() {
   const close = () => setOpen(false);
   if (!open) return <p id="closed">closed</p>;
   return importing
-    ? <ImportProjectDialog defaultAssignee="ana" onClose={close} onImported={close} onAskAi={async () => {}} />
-    : <StartRecipeDialog project="tienda" name="Tienda" onClose={close} onAskAi={async () => close()} />;
+    ? <ImportProjectDialog defaultAssignee="ana" onClose={close} onImported={close} />
+    : <StartRecipeDialog project="tienda" name="Tienda" onClose={close} />;
 }
 
 createRoot(document.getElementById('root')).render(<DialogProvider><Harness /></DialogProvider>);

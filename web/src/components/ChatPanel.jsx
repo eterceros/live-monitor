@@ -34,7 +34,7 @@ import LoginCard from './LoginCard.jsx';
 import { useDialog } from '../useDialog.jsx';
 import StopButton from './card/StopButton.jsx';
 import { ago, dayDividers } from '../time.js';
-import { joinDraft, readDrafts, saveDraft } from '../storage.js';
+import { readDrafts, saveDraft } from '../storage.js';
 import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural, splitAround } from '../i18n/index.js';
 import { TaskPlanBubble, PendingBubble, MessageBubble, ReviewWaitingBubble, AutoAppliedBubble, ThinkingBubble, BlockedBubble, DayDivider } from './chat/ChatBubbles.jsx';
@@ -294,12 +294,6 @@ export default function ChatPanel({
     // A reload two keystrokes after typing must not lose them either.
     window.addEventListener('pagehide', flushDraft);
     return () => window.removeEventListener('pagehide', flushDraft);
-  }, []);
-  useEffect(() => {
-    // A text the board leaves ready here (`appendDraft`), for this chat or another.
-    const onDraft = ({ detail: { chatId: id, text: added } }) => setDrafts((d) => ({ ...d, [id]: joinDraft(d[id], added) }));
-    window.addEventListener('chat-draft', onDraft);
-    return () => window.removeEventListener('chat-draft', onDraft);
   }, []);
   // { name, size, dataBase64 }: picked, pasted or dropped, sent with the next message.
   const attachments = useAttachments({ onProblem: (text) => say(text) });

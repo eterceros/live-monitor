@@ -45,18 +45,6 @@ export const readDrafts = () => {
   return out;
 };
 
-/** A draft with another text after it; the same one is not added twice. */
-export const joinDraft = (before, text) => (!before?.trim() ? text : before.includes(text) ? before : `${before.trimEnd()}\n\n${text}`);
-
-/**
- * Leaves a text ready in a conversation's box, after whatever was being typed
- * there. The panel on screen keeps its drafts in memory, so it hears of it too.
- */
-export const appendDraft = (chatId, text) => {
-  saveDraft(chatId, joinDraft(readDrafts()[chatId], text));
-  window.dispatchEvent(new CustomEvent('chat-draft', { detail: { chatId, text } }));
-};
-
 /**
  * Mirrors one conversation's draft. An empty draft deletes its entry, and
  * only the most recent `DRAFT_LIMIT` survive — but the conversation being

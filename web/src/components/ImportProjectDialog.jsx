@@ -50,7 +50,7 @@ function asked(data) {
   return out;
 }
 
-export default function ImportProjectDialog({ onClose, onImported, onAskAi = null, defaultAssignee = null }) {
+export default function ImportProjectDialog({ onClose, onImported, defaultAssignee = null }) {
   const t = useStrings();
   const [repoPath, setRepoPath] = useState('');
   const [answers, setAnswers] = useState({});
@@ -201,13 +201,11 @@ export default function ImportProjectDialog({ onClose, onImported, onAskAi = nul
   // Imported: what is left to decide is how its app starts.
   if (recipe) {
     const done = () => onImported(imported);
-    const name = imported.name || imported.id;
     return (
       <Dialog title={t.topbar.more.importProject} icon="plus" className="import-project" onDismiss={done} footer={<div className="start-recipe-foot" ref={setFoot} />}>
-        <p className="import-done"><Icon name="check-circle"/> <span>{fill(t.topbar.importProject.imported, { name })}</span></p>
+        <p className="import-done"><Icon name="check-circle"/> <span>{fill(t.topbar.importProject.imported, { name: imported.name || imported.id })}</span></p>
         {trouble}
-        <StartRecipe project={imported.id} name={name} recipe={recipe} onChange={setRecipe} foot={foot} onClose={done}
-          onAskAi={onAskAi && (async (text) => { await onAskAi(imported, text); onClose(); })} />
+        <StartRecipe project={imported.id} recipe={recipe} onChange={setRecipe} foot={foot} onClose={done} />
       </Dialog>
     );
   }

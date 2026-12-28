@@ -46,7 +46,6 @@ import { escapeClaimed, isScrollIntent, maximizedAfter, restoreScroll, scrollSna
 import { someoneSpeaking } from './speechOwner.js';
 import { useDialog } from './useDialog.jsx';
 import { lastChatOf, rememberChat } from './lastChat.js';
-import { appendDraft } from './storage.js';
 import { pickActiveProject, readActiveProject, rememberActiveProject, rememberNoProject } from './activeProject.js';
 import { applySnapshot, createHydrator } from './hydrate.js';
 import { noteTask } from './taskSeq.js';
@@ -567,20 +566,16 @@ export default function App() {
     }
   };
 
-  const listProject = (project) => {
+  /** An imported project is the one you want to look at, so the board goes there. */
+  const projectImported = (project) => {
+    if (!project?.id) return;
     setProjects((list) => (list.some((p) => p.id === project.id) ? list : [...list, project]));
+    selectProject(project.id);
+    openMachines(project.id);
     // And then the registry as the server has it, in case it filled in more.
     api.projects()
       .then((r) => { const list = Array.isArray(r) ? r : r?.projects; if (Array.isArray(list)) setProjects(list); })
       .catch((e) => console.warn('project registry:', e.message)); // i18n-ok: console diagnostic
-  };
-
-  /** An imported project is the one you want to look at, so the board goes there. */
-  const projectImported = (project) => {
-    if (!project?.id) return;
-    listProject(project);
-    selectProject(project.id);
-    openMachines(project.id);
   };
 
   // The bar edits the active project: its own overrides, else the board's value.
@@ -712,21 +707,6 @@ export default function App() {
       return tabs.some((t) => t.issue === entry) ? s : { ...s, chatTabs: [...tabs, { issue: entry, usedAt: Date.now() }] };
     });
     api.openProjectTab(project, machine).catch((e) => console.warn('chat tab:', e.message)); // i18n-ok: console diagnostic
-  };
-
-  /**
-   * A project's chat with a text ready in its box, never sent. The project may
-   * have just been imported, so it goes on screen first, without the machines
-   * table that would cover the chat.
-   */
-  const askInProjectChat = async (project, text) => {
-    const holder = await api.holder(project.id, 'local');
-    const chat = holder.chats.find((c) => !c.closedAt);
-    setProjectChats((prev) => [...prev.filter((h) => taskKey(h) !== taskKey(holder)), holder]);
-    listProject(project);
-    selectProject(project.id);
-    appendDraft(chat.id, text);
-    openProjectChat(project.id, 'local', chat.id);
   };
 
   /**
@@ -1376,7 +1356,7 @@ export default function App() {
         }}
         moreMenu={{
           checkingUpdates, updatesDisabled: checkingUpdates || offerOpen || upgradeDialog,
-          onCheckUpdates: checkForUpdates, onImported: projectImported, onAskAi: askInProjectChat, defaultAssignee: meta.github?.assignee ?? null,
+          onCheckUpdates: checkForUpdates, onImported: projectImported, defaultAssignee: meta.github?.assignee ?? null,
         }}
         machines={machines} machineStatus={machineStatus} onOpenMetrics={() => setMetricsOpen(true)}
         gitRefresh={{ busy: refreshingGit, run: runGitRefresh }}
@@ -1590,14 +1570,14 @@ export default function App() {
 
       {modelsOpen && <ModelsDialog onClose={() => setModelsOpen(false)} />}
       {importOpen && (
-        <ImportProjectDialog defaultAssignee={meta.github?.assignee ?? null} onClose={() => setImportOpen(false)} onImported={(p) => { setImportOpen(false); projectImported(p); }} onAskAi={askInProjectChat} />
+        <ImportProjectDialog defaultAssignee={meta.github?.assignee ?? null} onClose={() => setImportOpen(false)} onImported={(p) => { setImportOpen(false); projectImported(p); }} />
       )}
       {manageOpen && (
         <ManageProjectsDialog
           projects={projects} activeProject={activeProject} onClose={() => setManageOpen(false)}
           onImport={() => setImportOpen(true)} onSelect={selectProject}
           onToggleRestricted={toggleRestricted} onRemove={removeProject}
-          machines={machines} machineStatus={machineStatus} onInstall={openMachines} onAskAi={askInProjectChat}
+          machines={machines} machineStatus={machineStatus} onInstall={openMachines}
         />
       )}
       {/* After the manager, so it opens on top of it. */}
