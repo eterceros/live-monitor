@@ -19,9 +19,14 @@ const RESOLVER = 'board-resolve.cjs';
 const NAME = 'board-phone';
 /** The pause around each capture, for the video. */
 const PACE_MS = 900;
+/** The whole replay, a second try with Chrome included. */
 const TOTAL_MINUTES = 60;
+/** The one after a pass, which the task's run waits for. */
+export const AUTO_MINUTES = 5;
+/** Between Playwright giving up by itself, which closes the videos, and being killed. */
+const CLOSING_MS = 15_000;
 
-export function replayConfig({ baseURL, outputDir, maxWaitMinutes = 45, longWaitsPerTest = 1, channel = null }) {
+export function replayConfig({ baseURL, outputDir, maxWaitMinutes = 45, longWaitsPerTest = 1, totalMs = TOTAL_MINUTES * 60_000, channel = null }) {
   return `// Written by hfs-monitor: the recorded Browser QA spec on a phone. Not part of the repo.
 import { defineConfig, devices } from '@playwright/test';
 
@@ -33,7 +38,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   timeout: ${(maxWaitMinutes * Math.max(1, longWaitsPerTest) + 5) * 60_000},
-  globalTimeout: ${TOTAL_MINUTES * 60_000},
+  globalTimeout: ${totalMs},
   reporter: [['list']],
   use: {
     ...devices[${JSON.stringify(PHONE)}],
@@ -109,7 +114,7 @@ export const replayHooks = { run: runPlaywright, resolve: resolvePlaywright };
  * where the session runs it (the suite's folder), then the worktree, then the
  * QA folder; a project with none gets one from npx, as the live browser does.
  */
-async function resolvePlaywright(machine, { dirs, qaDir, signal, log }) {
+async function resolvePlaywright(machine, { dirs, qaDir, signal, log, timeLeft }) {
   const file = machine.path.join(qaDir, RESOLVER);
   await machine.fs.writeFile(file, `const path = require('node:path');
 const bins = String(process.env.PATH ?? process.env.Path ?? '').split(path.delimiter)
@@ -123,10 +128,10 @@ for (const dir of [...process.argv.slice(2), ...bins]) {
 `);
   const found = (r) => /^PW:(.+)$/m.exec(r.stdout ?? '')?.[1].trim() ?? null;
   try {
-    const own = found(await machine.exec('node', [file, ...dirs], { cwd: qaDir, timeoutMs: 60_000, signal }));
+    const own = found(await machine.exec('node', [file, ...dirs], { cwd: qaDir, timeoutMs: Math.min(60_000, timeLeft()), signal }));
     if (own || signal?.aborted) return own;
     log('this project has no Playwright of its own: getting one with npx');
-    return found(await machine.shell(`npx -y -p @playwright/test@${FALLBACK_PLAYWRIGHT} node "${file}"`, { cwd: qaDir, timeoutMs: 10 * 60_000, signal }));
+    return found(await machine.shell(`npx -y -p @playwright/test@${FALLBACK_PLAYWRIGHT} node "${file}"`, { cwd: qaDir, timeoutMs: Math.min(10 * 60_000, timeLeft()), signal, killTree: true }));
   } finally {
     await machine.fs.rm(file).catch(() => {});
   }
@@ -164,12 +169,16 @@ function capturesOf(files, { root, steps, evidence }) {
 /**
  * Plays the recorded spec as a phone. Answers `{ status: 'complete' | 'partial',
  * id, shots, videos, … }`, or `{ status: 'failed', code, detail }` when it left
- * no capture of any step; then its folder is gone too. Never throws.
+ * no capture of any step; then its folder is gone too. Never throws. `cwds[0]` is
+ * where the session ran the spec, and so where it runs again.
  */
 export async function replayQa({
   machine, qaDir, id, previousId = null, recordedMark, recordedServers, services, steps, evidence = [], cwds,
-  maxWaitMinutes = 45, longWaitsPerTest = 1, signal = null, log = () => {}, onProgress = () => {},
+  maxWaitMinutes = 45, longWaitsPerTest = 1, totalMinutes = TOTAL_MINUTES, signal = null, log = () => {}, onProgress = () => {},
 }) {
+  const deadline = Date.now() + totalMinutes * 60_000;
+  // Never 0, which Playwright reads as «no limit».
+  const timeLeft = (less = 0) => Math.max(1000, deadline - less - Date.now());
   const at = (...parts) => machine.path.join(qaDir, ...parts);
   const root = `replays/${id}`;
   const outputDir = at('replays', id);
@@ -190,7 +199,7 @@ export async function replayQa({
     // Folders of a replay that a board restart cut.
     const left = (await machine.fs.readdirDeep(at('replays')).catch(() => [])).map((f) => f.split('/')[0]);
     for (const old of new Set(left)) if (old !== previousId) await machine.fs.rm(at('replays', old), { retries: 3 });
-    const modules = await replayHooks.resolve(machine, { dirs: cwds, qaDir, signal, log });
+    const modules = await replayHooks.resolve(machine, { dirs: cwds, qaDir, signal, log, timeLeft });
     if (signal?.aborted) return failed('stopped');
     if (!modules) return failed('no_playwright');
     await machine.fs.mkdir(outputDir);
@@ -202,8 +211,8 @@ export async function replayQa({
     }));
     const main = mainService(services);
     const run = async (channel) => {
-      await write(`${NAME}.config.ts`, replayConfig({ baseURL: main.localUrl ?? main.url, outputDir, maxWaitMinutes, longWaitsPerTest, channel }));
-      return replayHooks.run(machine, { modules, config: at(`${NAME}.config.ts`), cwd: qaDir, signal, onLine, timeoutMs: (TOTAL_MINUTES + 2) * 60_000 });
+      await write(`${NAME}.config.ts`, replayConfig({ baseURL: main.localUrl ?? main.url, outputDir, maxWaitMinutes, longWaitsPerTest, totalMs: timeLeft(CLOSING_MS), channel }));
+      return replayHooks.run(machine, { modules, config: at(`${NAME}.config.ts`), cwd: cwds[0], signal, onLine, timeoutMs: timeLeft() });
     };
     const noBrowser = (r) => !r.ok && /Executable doesn't exist|browserType\.launch: Chromium distribution/.test(`${r.stdout}\n${r.stderr}`);
     let r = await run(null);
