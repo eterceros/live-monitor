@@ -14,7 +14,7 @@ const { store } = await import('../src/store.js');
 const { settings } = await import('../src/settings.js');
 const { saveProjects } = await import('../src/projects.js');
 const pipeline = await import('../src/pipeline.js');
-const { conflictHooks, bringMain, isPublished, carryMarks } = pipeline;
+const { conflictHooks, pushGate, bringMain, isPublished, carryMarks } = pipeline;
 const { checkRewrite, draftRewriteMessage, runRewrite, rewriteHooks } = await import('../src/rewrite.js');
 const msg = await import('../src/squashmessage.js');
 
@@ -92,7 +92,7 @@ beforeEach(() => {
     getIssue: async (issue) => ({ number: issue, title: 'Issue', body: 'x' }), testPhase: async () => {},
   });
 });
-after(() => { Object.assign(rewriteHooks, real); Object.assign(conflictHooks, realConflict); saveProjects([]); });
+after(() => { pushGate.held = () => false; Object.assign(rewriteHooks, real); Object.assign(conflictHooks, realConflict); saveProjects([]); });
 const settled = async (task) => {
   // Dozens of git processes: on a busy Windows machine that is minutes, not seconds.
   const until = Date.now() + 10 * 60_000;
@@ -492,4 +492,59 @@ test('carryMarks: only what was recorded on the replaced commit moves, and what 
   assert.deepEqual([task.fixedAt, task.e2ePassedAt, task.demoAt, task.qa.passedAt, task.qa.ranAtHead, task.changeRequests[0].reviewedAt, task.chats[0].lastSeenSha], ['b', 'z', 'b', 'b', 'y', 'a', 'b']);
   carryMarks(task, 'b', 'c', { same: false });
   assert.deepEqual([task.fixedAt, task.e2ePassedAt, task.demoAt, task.qa.passedAt], ['c', null, 'b', 'b']);
+});
+
+test('held: a task not to be published is never pushed, even with its branch on origin', async () => {
+  const w = world({ branchFile: 'shared.txt', commits: ['feat: one'] });
+  w.push();
+  const old = w.remote();
+  pushGate.held = (t) => t === w.task;
+  try {
+    await assert.rejects(checkRewrite(w.task), refusedWith('held'));
+    await assert.rejects(conflictHooks.forcePush(w.task, M, w.wt, { head: old, expected: old }), refusedWith('held'));
+    // Its conflicts are still resolved (a merge: origin has the branch), and stay here.
+    w.mainMoves('shared.txt', 'one\nTHEIRS\nthree\n');
+    Object.assign(w.task, { resolveConflicts: 'on', mode: 'auto' });
+    conflictHooks.runClaude = async () => {
+      try { w.git(['merge', 'origin/main']); } catch { /* conflict */ }
+      w.write('shared.txt', 'one\nBOTH\nthree\n');
+      w.git(['commit', '-am', 'Merge']);
+      return { ok: true, resultText: '', toolCounts: {} };
+    };
+    process.env.HFSMON_NO_AUTOSTART = '0';
+    await pipeline.refreshBranchStatus(w.task);
+    await new Promise((r) => setTimeout(r, 100));
+    await settled(w.task);
+    assert.equal(w.task.conflictRun?.status, 'resolved', w.task.conflictRun?.reason);
+    assert.equal(w.merges(), 1);
+    assert.equal(w.remote(), old);
+  } finally { process.env.HFSMON_NO_AUTOSTART = '1'; pushGate.held = () => false; }
+});
+
+test('while the rewrite runs the task is busy for everybody else, and free afterwards', async () => {
+  const w = world();
+  w.publish();
+  const c = await checkRewrite(w.task);
+  const doing = runRewrite(w.task, { message: 'feat: x', head: c.head, remoteSha: c.remoteSha, confirmPublished: true });
+  assert.equal(pipeline.gitBusyReason(w.task), 'the task is working');
+  await assert.rejects(pipeline.pushNow(w.task.id ?? `${w.task.project}#${w.task.issue}`), /the task is working/);
+  await assert.rejects(runRewrite(w.task, { message: 'y', head: c.head }), refusedWith('busy'));
+  await doing;
+  assert.equal(pipeline.gitBusyReason(w.task), null);
+  assert.equal(w.remote(), w.head());
+});
+
+test('a branch that could not be put back claims nothing', async () => {
+  const w = world({ branchFile: 'shared.txt' });
+  w.mainMoves('shared.txt', 'one\nTHEIRS\nthree\n');
+  const old = w.head();
+  Object.assign(w.task, { fixedAt: old, e2ePassedAt: old });
+  conflictHooks.runClaude = async () => ({ ok: true, resultText: '', toolCounts: {} });
+  conflictHooks.rollbackRebase = async () => false;
+  await w.run();
+  const until = Date.now() + 5 * 60_000;
+  while (w.task.conflictRun.status === 'resolving' && Date.now() < until) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual([w.task.fixedAt, w.task.e2ePassedAt], [null, null]);
+  assert.ok(w.task.conflictRun.restore.backup, 'the next check tries again');
+  await settled(w.task);
 });

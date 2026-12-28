@@ -1,5 +1,6 @@
 import { store } from './store.js';
 import { machineOf } from './machine.js';
+import { keyOf } from './keys.js';
 import { baseBranchOf } from './projects.js';
 import { runClaude } from './claude.js';
 import { renderPrompt } from './prompts.js';
@@ -13,7 +14,7 @@ import {
 } from './worktree.js';
 import {
   gitBusyReason, gitMutex, movingReason, isPublished, carryMarks, startRewriteResolution, refreshBranchStatus,
-  tunedSession, withInfraRetries, mergeHooks, ghGateHooks, noGitHubWriteHooks,
+  tunedSession, withInfraRetries, markRunning, mayPush, assertMayPush, mergeHooks, ghGateHooks, noGitHubWriteHooks,
 } from './pipeline.js';
 import { combineMessages, completeMessage, parseMessage, MESSAGE_MAX } from './squashmessage.js';
 
@@ -43,7 +44,7 @@ const refuse = (code, message, detail = null) => Object.assign(new Error(message
 const some = (list) => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ` and ${list.length - 3} more` : ''}`;
 
 /** What can be refused without git: the task's own state. */
-function assertTaskFree(task) {
+function assertTaskFree(task, { mine = false } = {}) {
   assertNoUpgradeRunning();
   if (upgradeHoldsNewWork()) throw refuse('busy', 'the board is waiting to upgrade');
   const moving = movingReason(task);
@@ -51,7 +52,7 @@ function assertTaskFree(task) {
   const pr = task.prNumber ? (task.prs ?? []).find((p) => p.number === task.prNumber) : null;
   if (task.state === 'done' || ['MERGED', 'CLOSED'].includes(pr?.state)) throw refuse('finished', 'the task is finished');
   if (task.unassigned) throw refuse('finished', 'the issue is no longer assigned to you');
-  const busy = gitBusyReason(task);
+  const busy = gitBusyReason(task, { mine });
   if (busy) throw refuse('busy', busy);
 }
 
@@ -59,8 +60,8 @@ function assertTaskFree(task) {
  * Everything known about the branch before touching it, or a refusal. Fetches
  * first: the commit it reads from origin is the one the forced push demands.
  */
-async function inspect(task) {
-  assertTaskFree(task);
+async function inspect(task, { mine = false } = {}) {
+  assertTaskFree(task, { mine });
   const machine = machineOf(task);
   const cwd = task.worktreePath;
   const { branch } = task;
@@ -82,6 +83,9 @@ async function inspect(task) {
   const remoteSha = remote.ok ? remote.stdout.trim() : null;
   const published = await isPublished(task);
   if (published && !remoteSha) throw refuse('remote_gone', `the task has a PR but origin no longer has ${branch}`);
+
+  // Rewritten here only, it would no longer fit on what origin has.
+  if (remoteSha && !mayPush(task)) throw refuse('held', 'origin has this branch and the task is not to be published yet');
 
   if (remoteSha) {
     const missing = await remoteOnlyCommits(machine, cwd, branch);
@@ -211,8 +215,11 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
   if (typed.length > MESSAGE_MAX) throw refuse('no_message', `the message is over ${MESSAGE_MAX} characters`);
 
   assertTaskFree(task);
+  // Held from here to the push: no pipeline, chat push or sync starts in between.
+  const key = keyOf(task);
+  markRunning(key, true);
   const result = await gitMutex.runExclusive(task.worktreePath, async () => {
-    const at = await inspect(task);
+    const at = await inspect(task, { mine: true });
     if (at.head !== head || at.remoteSha !== (remoteSha || null)) throw refuse('moved', 'the branch changed since the dialog opened');
     if (at.published && confirmPublished !== true) throw refuse('confirm', 'the branch is published: replacing its commits needs an explicit confirmation');
     const text = completeMessage(typed, { messages: at.messages, issue: task.issue, coAuthors: at.coAuthors });
@@ -224,13 +231,14 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
     const same = await sameTree(machine, cwd, at.head, next);
     const backup = await saveBackup(machine, cwd, branch, at.head);
     // A chat may have started while git was being asked.
-    assertTaskFree(task);
+    assertTaskFree(task, { mine: true });
     await moveBranchTo(machine, cwd, next);
     if (at.remoteSha) {
       try {
-        await withInfraRetries(task, 'merge', 'the push', () => forcePushBranch(machine, cwd, branch, {
-          head: next, expected: at.remoteSha, onLine: (l) => store.addLog(task, 'merge', l),
-        }));
+        await withInfraRetries(task, 'merge', 'the push', async () => {
+          assertMayPush(task);
+          return forcePushBranch(machine, cwd, branch, { head: next, expected: at.remoteSha, onLine: (l) => store.addLog(task, 'merge', l) });
+        });
       } catch (e) {
         await putBack(task, at, next, backup);
         throw Object.assign(new Error(`origin did not take the rewritten branch, so it is back as it was: ${e.message}`), { status: 409, code: 'push_failed' });
@@ -243,7 +251,7 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
     tellSiblings(task, null, `El tablero ha reescrito la rama \`${branch}\`: sus commits son ahora uno solo (\`${next.slice(0, 8)}\`) encima de \`origin/${base}\`. Los SHA anteriores ya no están en la rama; no los recuperes ni los mezcles.`);
     store.touch(task);
     return { head: next, backup };
-  });
+  }).finally(() => markRunning(key, false));
 
   if (result.resolve) {
     if (!startRewriteResolution(task, result.resolve, result.at.mainSha)) throw refuse('busy', 'the task is working');

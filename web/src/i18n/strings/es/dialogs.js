@@ -396,6 +396,7 @@ export default {
       moved: 'La rama cambió desde que se abrió esta ventana. Ciérrala y ábrela otra vez.',
       confirm: 'Marca la casilla para confirmar.',
       no_message: 'El commit necesita un mensaje.',
+      held: 'La tarea aún no se publica y origin ya tiene su rama: publícala primero.',
       push_failed: 'origin no aceptó el cambio. La rama está como estaba.',
       not_restored: 'El push falló y no se pudo devolver la rama a como estaba. Su copia:',
     },

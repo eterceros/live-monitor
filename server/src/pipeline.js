@@ -1999,8 +1999,9 @@ export const gitMutex = new Mutex();   // one git write at a time per worktree
  * editing, and swapping files under it is how you get a session reasoning about
  * a file that no longer says what it read.
  */
-export function gitBusyReason(task) {
-  if (ACTIVE_STATES.includes(task.state) || running.has(keyOf(task))) return 'the task is working';
+export function gitBusyReason(task, { mine = false } = {}) {
+  // `mine`: asked by the very run that holds the task, about everything else.
+  if (ACTIVE_STATES.includes(task.state) || (!mine && running.has(keyOf(task)))) return 'the task is working';
   if (isChatBusy(task)) return 'a chat turn is in progress';
   if (task.demoBusy) return 'the demo steps are being generated';
   if ((task.changeRequests ?? []).some((c) => crDrafting.has(c.reviewId) || c.draftReplies?.some((r) => r.rewriting))) {
@@ -2022,6 +2023,17 @@ export function gitBusyReason(task) {
  */
 export async function isPublished(task) {
   return Boolean(task.prNumber) || branchOnOrigin(machineOf(task), task.worktreePath, task.branch);
+}
+
+/**
+ * The one question every push of a sync, a resolution or a rewrite asks right
+ * before it goes out. `held` is the seam for a task that must not reach origin
+ * yet, even when origin already has its branch.
+ */
+export const pushGate = { held: () => false };
+export const mayPush = (task) => !pushGate.held(task);
+export function assertMayPush(task) {
+  if (!mayPush(task)) throw Object.assign(new Error('the task is not to be published yet: nothing was pushed'), { status: 409, code: 'held' });
 }
 
 /**
@@ -2263,7 +2275,10 @@ export const conflictHooks = {
     await moveBranchTo(machine, cwd, head);
     return head;
   },
-  forcePush: (task, machine, cwd, opts) => withInfraRetries(task, 'merge', 'the push', () => forcePushBranch(machine, cwd, task.branch, { ...opts, onLine: (l) => store.addLog(task, 'merge', l) })),
+  forcePush: (task, machine, cwd, opts) => withInfraRetries(task, 'merge', 'the push', async () => {
+    assertMayPush(task);
+    return forcePushBranch(machine, cwd, task.branch, { ...opts, onLine: (l) => store.addLog(task, 'merge', l) });
+  }),
   push: (task, machine, cwd) => withInfraRetries(task, 'merge', 'the push', () => pushBranch(machine, cwd, task.branch, { onLine: (l) => store.addLog(task, 'merge', l) })),
   getIssue: (issue, project) => getIssue(issue, project),
 };
@@ -2452,6 +2467,7 @@ async function runConflictResolution(task) {
   const rewrite = run.rewrite ?? null;
   const published = await conflictHooks.isPublished(task);
   const rebase = Boolean(rewrite) || !published;
+  const pushes = published && mayPush(task);
 
   if (!(await conflictHooks.isProjectWorktree(machine, cwd))) throw new Error('this task has no valid worktree');
   const mainSha = await conflictHooks.resolveRef(machine, cwd, `origin/${base}`);
@@ -2490,6 +2506,7 @@ async function runConflictResolution(task) {
       : conflictHooks.rollback(machine, cwd, headBefore)).catch(() => false);
     if (restored) run.restore = null;
     else store.addLog(task, 'merge', `⚠️ could not put the branch back at ${String(headBefore).slice(0, 8)}: check the worktree${run.restore ? ` (the branch as it was: ${run.restore.backup})` : ''}`);
+    return restored;
   };
 
   if (rebase) {
@@ -2582,22 +2599,22 @@ async function runConflictResolution(task) {
       run.restore = { ...run.restore, pushing: head };
       store.touch(task);
       await gitMutex.runExclusive(cwd, () => conflictHooks.forcePush(task, machine, cwd, { head, expected: rewrite.expected }));
-    } else if (published) await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
+    } else if (pushes) await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
   } catch (e) {
     // Nothing of this attempt was pushed: put the branch back as it was.
-    await undo();
-    Object.assign(task, marks);
+    // Not put back: nobody knows what is in the worktree, so nothing is claimed of it.
+    Object.assign(task, await undo() ? marks : { fixedAt: null, e2ePassedAt: null });
     throw e;
   }
 
   task.conflictRun = { ...run, status: 'resolved', said: true, resolvedAt: new Date().toISOString(), reason: null, restore: null, rewrite: null };
   const notes = run.notes ?? [];
-  store.addLog(task, 'merge', `${rebase ? `rebased on origin/${base}${rewrite ? ' as one commit' : ''}` : `origin/${base} merged`}${published ? ' and pushed' : '; nothing was pushed'} (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
+  store.addLog(task, 'merge', `${rebase ? `rebased on origin/${base}${rewrite ? ' as one commit' : ''}` : `origin/${base} merged`}${pushes ? ' and pushed' : '; nothing was pushed'} (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
   // How each file was resolved, as the merge commit says it; the bare list when the commit says nothing more.
   const how = notes.length ? notes.join('\n') : verdict.conflicts.map((f) => `- \`${f}\``).join('\n');
-  say(published
+  say(pushes
     ? `✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`
-    : `✅ **Resolved the conflict with origin/${base}, with a rebase.**\n\n${how}\n\nThe tests that cover what changed passed. Nothing was pushed: the branch is not published.`);
+    : `✅ **Resolved the conflict with origin/${base}, ${rebase ? 'with a rebase' : 'with a merge'}.**\n\n${how}\n\nThe tests that cover what changed passed. Nothing was pushed: ${published ? 'the task is not to be published yet' : 'the branch is not published'}.`);
   store.touch(task);
 }
 

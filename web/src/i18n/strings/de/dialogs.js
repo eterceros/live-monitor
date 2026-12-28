@@ -396,6 +396,7 @@ export default {
       moved: 'Der Branch hat sich geändert, seit dieses Fenster offen ist. Schließe es und öffne es erneut.',
       confirm: 'Setze das Häkchen, um zu bestätigen.',
       no_message: 'Der Commit braucht eine Nachricht.',
+      held: 'Die Aufgabe soll noch nicht veröffentlicht werden und origin hat ihren Branch schon: veröffentliche sie zuerst.',
       push_failed: 'origin hat die Änderung nicht angenommen. Der Branch ist wie vorher.',
       not_restored: 'Der Push schlug fehl und der Branch konnte nicht zurückgesetzt werden. Seine Sicherung:',
     },

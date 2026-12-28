@@ -396,6 +396,7 @@ export default {
       moved: 'La branche a changé depuis l’ouverture de cette fenêtre. Il faut la fermer et la rouvrir.',
       confirm: 'La case doit être cochée pour confirmer.',
       no_message: 'Le commit a besoin d’un message.',
+      held: 'La tâche n’est pas encore à publier et origin a déjà sa branche : à publier d’abord.',
       push_failed: 'origin n’a pas accepté le changement. La branche est comme avant.',
       not_restored: 'Le push a échoué et la branche n’a pas pu être rétablie. Sa sauvegarde :',
     },

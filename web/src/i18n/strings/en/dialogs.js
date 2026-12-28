@@ -396,6 +396,7 @@ export default {
       moved: 'The branch changed since this window opened. Close it and open it again.',
       confirm: 'Tick the box to confirm.',
       no_message: 'The commit needs a message.',
+      held: 'The task is not to be published yet and origin already has its branch: publish it first.',
       push_failed: 'origin did not accept the change. The branch is as it was.',
       not_restored: 'The push failed and the branch could not be put back. Its backup:',
     },
