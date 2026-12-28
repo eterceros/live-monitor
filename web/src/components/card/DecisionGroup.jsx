@@ -140,10 +140,12 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
   );
   // Held before its PR: like a draft PR's «Listo», a next step and not a decision the
   // board counts (`awaitingYou`), so it stands under its own title.
+  // `null` is «origin has no such branch»; a number, or nothing measured, does not say so.
+  const onlyHere = task.branchStatus?.unpushed === null;
   const held = (localReady || publishing) && (
     <CardSection title={publishing ? t.shared.publishing.label : t.shared.status.local_ready.label}>
       <div className="tcd-block">
-        <p className="tcd-text">{publishing ? t.shared.publishing.hint : t.card.decision.localReady}</p>
+        <p className="tcd-text">{publishing ? t.shared.publishing.hint : onlyHere ? t.card.decision.localReady : t.card.decision.localReadyPushed}</p>
         {!publishing && task.localReady?.error && (
           <p className="tcd-text tcd-local-error"><Icon name="alert-triangle" /> <b>{t.card.decision.localNotPublished}</b> {task.localReady.error}</p>
         )}

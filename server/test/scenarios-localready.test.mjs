@@ -189,6 +189,7 @@ test('17: the push went out and the PR did not: the next click opens it over the
   await settled(task);
   const pushed = onOrigin(task);
   assert.equal(pushed, headOf(task));
+  assert.equal(task.branchStatus.unpushed, 0, 'the card knows its branch is on origin, before any poll');
   assert.deepEqual([task.state, task.localReady.publish, task.prNumber ?? null], ['local_ready', false, null]);
   assert.match(task.localReady.error, /502/);
 
@@ -261,6 +262,64 @@ test('40: the board dies during the tests; after the boot it is an error, and Re
   assert.equal(booted.retried, true);
   assert.deepEqual(booted.calls, ['from:testing', 'test']);
   assert.deepEqual([booted.state, booted.localReady.publish, booted.pr], ['local_ready', false, null]);
+});
+
+/** Somebody else pushes to the base; nothing here has fetched it. */
+function moveBase() {
+  git(at('other'), 'fetch', 'origin');
+  git(at('other'), 'checkout', '-B', 'main', 'origin/main');
+  n += 1;
+  writeFileSync(at('other', `base-${n}.txt`), 'theirs\n');
+  git(at('other'), 'add', '.');
+  git(at('other'), 'commit', '-m', 'the base moves');
+  git(at('other'), 'push', 'origin', 'main');
+  return git(at('other'), 'rev-parse', 'HEAD');
+}
+
+test('the base moved a moment ago and nobody fetched: publishing asks, and what goes out has it', async () => {
+  const task = await rested();
+  await pipeline.refreshBranchStatus(task);
+  const base = moveBase();
+  await assert.rejects(publishLocal(keyOf(task)), (e) => e.code === 'TESTS_STALE' && e.behind === 1);
+  assert.deepEqual(resting(task), RESTING);
+  const later = moveBase();
+  runsWith([]);
+  await publishLocal(keyOf(task), { tests: 'now' });
+  await settled(task);
+  assert.equal(task.state, 'pr_draft', task.localReady?.error);
+  for (const sha of [base, later]) git(at('origin.git'), 'merge-base', '--is-ancestor', sha, onOrigin(task));
+});
+
+test('turning the setting off lists the task as stale when the base moved a moment ago', async () => {
+  const task = await rested();
+  await pipeline.refreshBranchStatus(task);
+  moveBase();
+  await assert.rejects(pipeline.turnLocalReadyOff([P], undefined, () => assert.fail('nothing is written')), (e) => {
+    assert.equal(e.tasks.find((t) => t.issue === task.issue).stale, true);
+    return e.code === 'LOCAL_READY_WAITING';
+  });
+});
+
+test('origin cannot be read: publishing says so and changes nothing', async () => {
+  const task = await rested();
+  const url = git(at('a'), 'remote', 'get-url', 'origin');
+  git(at('a'), 'remote', 'set-url', 'origin', at('gone.git'));
+  try {
+    for (const tests of [undefined, 'now']) {
+      await assert.rejects(publishLocal(keyOf(task), { tests }), (e) => e.status === 409 && e.code === 'FETCH_FAILED' && /not known whether origin\/main moved/.test(e.message));
+    }
+  } finally { git(at('a'), 'remote', 'set-url', 'origin', url); }
+  assert.deepEqual(resting(task), RESTING);
+});
+
+test('its issue is being closed: it is not published meanwhile', async () => {
+  const task = await rested();
+  // Refused in the end for its unpublished commits, so nothing reaches GitHub.
+  const closing = pipeline.closeIssueWithoutPr(keyOf(task), { comment: 'Already covered by the current code.', reason: 'completed' });
+  const [close, publish] = await Promise.allSettled([closing, publishLocal(keyOf(task))]);
+  assert.equal(close.reason?.code, 'PENDING_WORK');
+  assert.match(publish.reason?.message, /being closed/);
+  assert.deepEqual(resting(task), RESTING);
 });
 
 test('43: deleting the worktree keeps the branch and the state; creating it again brings the same commit', async () => {

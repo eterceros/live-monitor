@@ -1,6 +1,7 @@
 import { machineFor, requireProject } from './machine.js';
 import { shared } from './inflight.js';
 import { assertPushIdentity } from './gh-account.js';
+import { fetchRetry, gitError } from './gitfetch.js';
 import { canTrash, moveToTrash, reapTrash, clearHeavyDirs, trashHooks } from './trash.js';
 
 /**
@@ -89,6 +90,14 @@ export async function listAllBranches({ force = false, project } = {}) {
 }
 
 const branchInflight = new Map();   // project | project:force -> in-flight fetch
+
+/** Brings origin's refs up to date from a worktree. Null, or why it could not. */
+export async function fetchOrigin(machine, cwd) {
+  const r = await fetchRetry(() => machine.exec('git', ['fetch', 'origin', '--prune'], {
+    cwd, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
+  }));
+  return r.ok ? null : gitError(r) || 'git fetch failed';
+}
 
 async function fetchBranches(project) {
   const cached = branchCaches.get(project) ?? EMPTY;

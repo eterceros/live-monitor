@@ -10,6 +10,7 @@ Lo que el proyecto dice de sí mismo:
 Cuerpo del issue:
 <<issueBody>>
 <<diffSection>>
+Lo que cambia esta rama es **solo** lo que sale en `git diff origin/<<baseBranch>>...HEAD` (con tres puntos), y sus commits son los de `git log origin/<<baseBranch>>..HEAD`. No compares con la rama local `<<baseBranch>>`: suele estar atrasada, y lo que ya está en la base parecería de esta rama. Un archivo que no sale en ese diff no es de este PR: no lo cuentes como cambio suyo.
 
 ## Paralelismo: repártete el trabajo, no vayas en fila
 

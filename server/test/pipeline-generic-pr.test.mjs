@@ -214,6 +214,7 @@ test('composePrBody: añade `Closes #N` si la sesión lo olvidó y el aviso de �
     assert.ok(body.includes('No automated verification is configured for this project.'));
     assert.equal(task.prBody, body);
     assert.equal(sdk.state.prompts.length, 1, 'ningún reintento por la falta de la línea');
+    assert.ok(JSON.stringify(sdk.state.prompts[0]).includes('git diff origin/main...HEAD'), 'la sesión sabe contra qué rama comparar');
   } finally { sdk.restore(); }
 });
 

@@ -29,7 +29,7 @@ import {
   deriveBranchName, createWorktree, hasCommits, pushBranch, findBranchesForIssue, listAllBranches,
   isProjectWorktree, pendingWork, analyzeMerge, mergeBlockers, mergeMain, mergeInProgress, resolveRef,
   statusPaths, worktreePathFor, commitSubject, localBranchSha, originPushUrl, deleteLocalBranch, verifyMergeResolution, rollbackMergeAttempt,
-  RepoStateError, classifyRepoState, isSafeBranchName,
+  RepoStateError, classifyRepoState, isSafeBranchName, fetchOrigin,
   branchOnOrigin, rebaseInProgress, trackedChanges, rebaseOnMain, ownCommits, squashInPlace, squashOnMain, moveBranchTo, saveBackup,
   verifyRebaseResolution, rollbackRebaseAttempt, forcePushBranch, sameTree,
 } from './worktree.js';
@@ -1289,8 +1289,8 @@ export async function setTaskMachine(issue, name) {
   if (task.moving) {
     throw Object.assign(new Error('The task has a move in progress or failed: finish or discard it first'), { status: 409 });
   }
-  // Its commits are only on this machine: elsewhere the branch would start empty.
-  if (isUnpublished(task)) throw conflict('The task is not published yet: its branch is only on this machine. Publish the PR first');
+  // Its commits may be only on this machine: elsewhere the branch would start empty.
+  if (isUnpublished(task)) throw conflict('The task is not published yet: publish the PR first');
   // Conversations left on a machine are resumed by the move, which checks
   // their transcripts; relabelling the task would resume them where they are not.
   const withSessions = Object.entries(task.places ?? {})
@@ -1802,6 +1802,7 @@ export async function publishPr(issue, title, body, { tests } = {}) {
   if (reassigned) throw conflict(reassigned);
   if (running.has(keyOf(task)) || ACTIVE_STATES.includes(task.state)) throw new Error('The task is working');
   if (isChatBusy(task)) throw new Error('A chat turn is in progress; wait for it to finish');
+  if (closingPublishes.has(keyOf(task))) throw conflict('The issue is being closed');
   if (task.prNumber) throw new Error(`The task already has PR #${task.prNumber}`);
   // This resumes a run at the PR, which assumes everything before it is done.
   // On a task with nothing parked it would create a worktree, run the triage
@@ -1876,14 +1877,30 @@ const chatStaysLocal = (task) => isHeldLocal(task) || (waitsForPublish(task) && 
 export const publishHooks = {
   isProjectWorktree: (...args) => isProjectWorktree(...args),
   ensureWorktree: (key) => ensureWorktree(key),
+  fetch: (task) => fetchOrigin(machineOf(task), task.worktreePath),
   measure: (task) => refreshBranchStatus(task, { force: true }),
   headCommit: (...args) => headCommit(...args),
   bringMain: (task, options) => bringMain(task, options),
 };
 const publishStarting = new Set();   // task keys between the click and the run
 
-/** Whether a publication works right now: from the click to the PR. One parked on the quota does not. */
-export const isPublishingNow = (task) => publishStarting.has(keyOf(task)) || (running.has(keyOf(task)) && isPublishing(task));
+/**
+ * Whether a publication works right now: from the click until the task is a PR
+ * draft. Not until `prNumber`: that is written a moment before the state. One
+ * parked on the quota does not.
+ */
+export const isPublishingNow = (task) => publishStarting.has(keyOf(task))
+  || (running.has(keyOf(task)) && task.localReady?.publish === true);
+
+/** Closing the issue and publishing its PR exclude each other; `publishLocal` asks the other half. */
+function assertNotPublishing(task) {
+  if (isPublishingNow(task)) throw conflict('Cannot close the issue now: its PR is being published');
+  if (isPublishing(task)) throw conflict('Cannot close the issue now: its publication waits for the account quota');
+}
+
+/** Whether the tests are not from what would be published, by the last measure of the branch. */
+const testsStale = async (task) => !hasNoVerification(task)
+  && ((task.branchStatus?.behind ?? 0) > 0 || task.e2ePassedAt !== await publishHooks.headCommit(machineOf(task), task.worktreePath));
 
 /**
  * «Publicar PR» on a task in «Lista en local»: brings the base in when it moved,
@@ -1912,6 +1929,7 @@ export async function publishLocal(issue, { tests } = {}) {
     const busy = gitBusyReason(task);
     if (busy) throw conflict(`Cannot publish now: ${busy}`);
     if (task.state !== 'local_ready' || !isUnpublished(task) || !task.branch) throw conflict('This task is not waiting to be published');
+    if (closingPublishes.has(key)) throw conflict('The issue is being closed');
     if (isPublishing(task)) throw conflict('Its publication already waits for the account quota');
   };
   check();
@@ -1919,14 +1937,18 @@ export async function publishLocal(issue, { tests } = {}) {
   store.touch(task);   // every open board shows it from the click on
   try {
     if (!(await publishHooks.isProjectWorktree(machineOf(task), task.worktreePath))) await publishHooks.ensureWorktree(key);
+    // The poll's origin/<base> can be minutes old, and what is decided below hangs on it.
+    const unread = await publishHooks.fetch(task);
+    if (unread) {
+      throw Object.assign(conflict(`Could not read origin, so it is not known whether origin/${baseOf(task)} moved: ${unread}`), { code: 'FETCH_FAILED' });
+    }
     await publishHooks.measure(task);
     const behind = task.branchStatus?.behind ?? 0;
     const conflicts = task.branchStatus?.conflictFiles ?? [];
     if (conflicts.length) {
       throw Object.assign(conflict(`origin/${baseOf(task)} conflicts with this branch in ${conflicts.length} file(s): resolve it before publishing`), { code: 'MERGE_CONFLICT', conflicts });
     }
-    const stale = !hasNoVerification(task)
-      && (behind > 0 || task.e2ePassedAt !== await publishHooks.headCommit(machineOf(task), task.worktreePath));
+    const stale = await testsStale(task);
     if (stale && !tests) {
       throw Object.assign(conflict(behind > 0
         ? `origin/${baseOf(task)} moved: the branch has to be brought up to date, and its tests are from before that`
@@ -1966,6 +1988,27 @@ export const waitingToPublish = (projects) => {
 };
 
 /**
+ * What the dialog is told of a waiting task, against origin as it is now. One
+ * that cannot be measured (no worktree, origin or its machine away) goes with
+ * what is known: `publishLocal` measures again, and refuses if it still cannot.
+ */
+async function waitingRow(task, fetches) {
+  let stale = !hasNoVerification(task) && (task.branchStatus?.behind > 0 || !task.e2ePassedAt);
+  try {
+    if (await publishHooks.isProjectWorktree(machineOf(task), task.worktreePath)) {
+      // Once per checkout: its worktrees share the refs, and fetches at once race for them.
+      const checkout = `${machineNameOf(task)} ${task.project}`;
+      if (!fetches.has(checkout)) fetches.set(checkout, publishHooks.fetch(task));
+      if (!(await fetches.get(checkout))) {
+        await publishHooks.measure(task);
+        stale = await testsStale(task);
+      }
+    }
+  } catch { /* what is known stands */ }
+  return { project: task.project, issue: task.issue, title: task.title, stale };
+}
+
+/**
  * Turns the setting off (`apply` writes it) for `projects`, publishing exactly
  * the waiting tasks the person ticked: `publish` is `[{ project, issue }]`.
  * With tasks waiting and no list, nothing is changed and the 409 carries them;
@@ -1977,22 +2020,19 @@ export const waitingToPublish = (projects) => {
 export async function turnLocalReadyOff(projects, publish, apply, { tests } = {}) {
   if (tests !== undefined && !['now', 'first'].includes(tests)) throw Object.assign(new Error('tests must be now or first'), { status: 400 });
   const waiting = waitingToPublish(projects);
-  const refuse = (message, code) => Object.assign(new Error(message), {
-    status: 409,
-    code,
-    tasks: waiting.map((t) => ({
-      project: t.project, issue: t.issue, title: t.title,
-      stale: !hasNoVerification(t) && (t.branchStatus?.behind > 0 || !t.e2ePassedAt),
-    })),
-  });
+  const refuse = async (message, code) => {
+    const fetches = new Map();
+    return Object.assign(new Error(message), { status: 409, code, tasks: await Promise.all(waiting.map((t) => waitingRow(t, fetches))) });
+  };
   if (waiting.length && !Array.isArray(publish)) {
-    throw refuse(`${waiting.length} task(s) are ready and not published: choose which ones to publish`, 'LOCAL_READY_WAITING');
+    throw await refuse(`${waiting.length} task(s) are ready and not published: choose which ones to publish`, 'LOCAL_READY_WAITING');
   }
-  const chosen = (publish ?? []).map((ref) => {
+  const chosen = [];
+  for (const ref of publish ?? []) {
     const task = waiting.find((t) => t.project === ref?.project && t.issue === Number(ref?.issue));
-    if (!task) throw refuse(`#${ref?.issue ?? '?'} is not waiting to be published: nothing was changed`, 'LOCAL_READY_CHANGED');
-    return task;
-  });
+    if (!task) throw await refuse(`#${ref?.issue ?? '?'} is not waiting to be published: nothing was changed`, 'LOCAL_READY_CHANGED');
+    chosen.push(task);
+  }
   const result = apply();
   const failed = [];
   for (const task of new Set(chosen)) {
@@ -7505,6 +7545,7 @@ export async function composePrBody(task, issue) {
     // No default in `AUTOMATIC` for this one: a body written without having
     // seen the diff is exactly what this phase exists to prevent.
     diffSection: await diffSection(task),
+    baseBranch: baseOf(task),
     triageSummary: task.triageSummary ? `\nLo que dijo el triage del issue:\n${task.triageSummary}\n` : '',
     qaSection: qaSection(task),
   });
@@ -7692,6 +7733,11 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
   await withInfraRetries(task, 'pr', 'the push', () => steps.pushBranch(machineOf(task), task.worktreePath, task.branch, { onLine: (l) => store.addLog(task, 'pr', l), replaceOwn: isPublishing(task) }));
 
   await assertPushedToRepo(task, steps);
+  // Known here, not at the next poll: a run cut before the PR rests with its branch on origin.
+  if (task.branchStatus) {
+    task.branchStatus = { ...task.branchStatus, unpushed: 0 };
+    store.touch(task);
+  }
 
   // A retry after a crash between push and here already has its PR — as long
   // as that PR is still open. One merged since belongs to an earlier cycle,
@@ -12306,6 +12352,7 @@ export async function draftIssueClosing(issue, { chatId = null } = {}) {
   if (!task) throw new Error(`Unknown task #${issue}`);
   assertNotMoving(task);
   if (task.issueClosed) throw conflict('The issue is already closed: there is nothing to propose');
+  assertNotPublishing(task);
   const key = keyOf(task);
   if (closingDrafts.has(key)) throw conflict('The closing proposal is already being drafted');
   if (task.closing?.status === 'publishing') throw conflict('This issue\'s closing is being published: wait for it to finish');
@@ -12341,6 +12388,7 @@ export async function draftIssueClosing(issue, { chatId = null } = {}) {
   const commits = await hasCommits(machine, task.worktreePath, { base: baseOf(task) }).catch(() => false);
 
   const previous = task.closing?.status === 'closed' ? 'closed' : (task.closing?.draftedAt ? 'drafted' : 'idle');
+  assertNotPublishing(task);   // the reads above took time
   closingDrafts.add(key);
   const closing = closingOf(task);
   closing.status = 'drafting';
@@ -12572,6 +12620,7 @@ export async function closeIssueWithoutPr(issue, { comment, reason, duplicateOf 
   assertNotMoving(task);
   const busy = gitBusyReason(task);
   if (busy) throw conflict(`Cannot close the issue now: ${busy}`);
+  assertNotPublishing(task);
 
   const key = keyOf(task);
   // Two clicks must not leave two comments. The `finally` is what makes the

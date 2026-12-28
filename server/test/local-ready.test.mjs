@@ -60,6 +60,7 @@ beforeEach(() => {
   Object.assign(publishHooks, {
     isProjectWorktree: async () => true,
     ensureWorktree: async () => { throw new Error('not expected'); },
+    fetch: async () => null,
     measure: async (task) => { task.branchStatus = { ...measured }; },
     headCommit: async () => HEAD,
     bringMain: async (task, options) => { brought.push(options.reason); return { merged: true, behind: 1, conflicts: [], blocked: null }; },

@@ -11,7 +11,7 @@ const { config } = await import('../src/config.js');
 const { store } = await import('../src/store.js');
 const { saveProjects } = await import('../src/projects.js');
 const { keyOf } = await import('../src/keys.js');
-const { publishLocal, publishHooks, pipelineHooks, isPublishingNow, isRunning, registerChangeRequest, startChangeRequest } = await import('../src/pipeline.js');
+const { publishLocal, publishHooks, pipelineHooks, isPublishingNow, isRunning, registerChangeRequest, startChangeRequest, closeIssueWithoutPr, draftIssueClosing } = await import('../src/pipeline.js');
 
 const HEAD = '5835cde9aa11bb22cc33';
 const P = 'held';
@@ -27,6 +27,7 @@ before(() => {
   }]);
   Object.assign(publishHooks, {
     isProjectWorktree: async () => true,
+    fetch: async () => null,
     measure: async (task) => { task.branchStatus = { behind: 0, conflictFiles: [], dirty: 0 }; },
     headCommit: async () => HEAD,
   });
@@ -70,6 +71,57 @@ for (const [name, run, state] of [
     assert.deepEqual(seen.at(-1), [false, false], 'the last thing a board hears is that nothing runs');
   });
 }
+
+test('it is still being published after the PR has its number, until the state says so', async () => {
+  const task = rested();
+  let between;
+  pipelineHooks.run = async (t) => {
+    t.prNumber = 9;
+    store.touch(t);
+    between = [isPublishingNow(t), t.state];
+    delete t.localReady;
+    store.setState(t, 'pr_draft');
+    assert.equal(isPublishingNow(t), false, 'nor a moment longer: the demo steps are not the publication');
+  };
+  await publishLocal(keyOf(task));
+  await ended(task);
+  assert.deepEqual(between, [true, 'local_ready']);
+  assert.equal(task.state, 'pr_draft');
+});
+
+test('its issue cannot be closed, nor a closing drafted, from the click to the PR or while it waits for the quota', async () => {
+  const task = rested();
+  const closing = { comment: 'Already covered.', reason: 'completed', force: true };
+  const refused = async (pattern) => {
+    for (const ask of [() => closeIssueWithoutPr(keyOf(task), closing), () => draftIssueClosing(keyOf(task))]) {
+      await assert.rejects(ask(), (e) => e.status === 409 && pattern.test(e.message));
+    }
+  };
+  let arrived;
+  let release;
+  const inChecks = new Promise((r) => { arrived = r; });
+  const { measure } = publishHooks;
+  publishHooks.measure = async (t) => { arrived(); await new Promise((r) => { release = r; }); return measure(t); };
+  pipelineHooks.run = async (t) => {
+    await assert.rejects(closeIssueWithoutPr(keyOf(t), closing), (e) => e.status === 409);
+    await assert.rejects(draftIssueClosing(keyOf(t)), (e) => e.status === 409);
+    t.prNumber = 9;
+    delete t.localReady;
+    store.setState(t, 'pr_draft');
+  };
+  try {
+    const click = publishLocal(keyOf(task));
+    await inChecks;
+    await refused(/its PR is being published/);
+    release();
+    await click;
+  } finally { publishHooks.measure = measure; }
+  await ended(task);
+  assert.deepEqual([task.state, task.localReady?.error, task.closing ?? null], ['pr_draft', undefined, null]);
+
+  Object.assign(task, { state: 'local_ready', prNumber: null, localReady: { at: 'x', publish: true }, quotaPark: { resumeFrom: 'pr' } });
+  await refused(/waits for the account quota/);
+});
 
 test('a click the server turns down leaves nothing publishing', async () => {
   const task = rested({ e2ePassedAt: 'older' });

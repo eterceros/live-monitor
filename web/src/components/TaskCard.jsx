@@ -402,7 +402,7 @@ export default function TaskCard({
   // The drafting session runs inside the worktree — that is what lets it cite
   // real paths — and publishing is already in flight once it started.
   const closePublishing = task.closing?.status === 'publishing';
-  const closeBlocked = !task.hasWorktree || closePublishing;
+  const closeBlocked = !task.hasWorktree || closePublishing || working;
   const closeWhy = task.closable?.why ?? null;
   // The cycle's PR if it is still live. Derived, never stored: the day it
   // merges the hints below stop saying anything, with no field to clear and

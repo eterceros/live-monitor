@@ -40,6 +40,7 @@ export default function DangerGroup({ task, m, h, compact = false, variant = 'ex
             <button type="button" className={`btn btn-sm ${task.closable ? 'btn-warn' : 'btn-secondary'}`} disabled={closeBlocked}
               onClick={() => onCloseIssue(task.issue)}
               title={closePublishing ? t.card.danger.closePublishing
+                : busy ? t.card.danger.closeLocked
                 : !task.hasWorktree ? t.card.danger.closeNeedsWorktree
                   : [task.closable
                     ? (closeWhy ? fill(t.card.danger.closeSuggestedWhy, { why: closeWhy }) : t.card.danger.closeSuggested)

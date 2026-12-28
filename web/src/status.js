@@ -125,8 +125,11 @@ const PUBLISHING = {
   get hint() { return strings().shared.publishing.hint; },
 };
 
-/** Whether a task held before its PR is being published. Tests asked for first show as tests. */
-export const isPublishingTask = (task) => task?.publishing === true && !task.prNumber
+/**
+ * Whether a task held before its PR is being published. Tests asked for first
+ * show as tests. Having a PR number does not end it: the state changes later.
+ */
+export const isPublishingTask = (task) => task?.publishing === true
   && (task.state === 'local_ready' || (task.phase === 'pr' && task.state !== 'error'));
 
 /** Whether a finished task is held before its PR: it has only its local branch. */

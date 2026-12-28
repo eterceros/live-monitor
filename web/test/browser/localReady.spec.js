@@ -254,6 +254,43 @@ for (const lang of LOCALES) {
   });
 }
 
+for (const lang of LOCALES) {
+  test(`${lang}: «only on its machine» is said only while origin has no such branch`, async ({ page }) => {
+    const s = textsOf(lang);
+    await openBoard(page, { lang, tasks: [
+      task(101, 'never pushed'),
+      task(102, 'pushed, then the board restarted', { branchStatus: { ...git, unpushed: 0 }, localReady: { at: 'x', publish: false, error: 'restarted' } }),
+      task(103, 'nothing measured', { branchStatus: null }),
+    ] });
+    for (const [issue, says, not] of [[101, 'localReady', 'localReadyPushed'], [102, 'localReadyPushed', 'localReady'], [103, 'localReadyPushed', 'localReady']]) {
+      const c = card(page, issue);
+      await c.locator('.tc-head button').last().click();
+      await expect(c).toContainText(s.card.decision[says]);
+      await expect(c).not.toContainText(s.card.decision[not]);
+    }
+  });
+
+  test(`${lang}: publishing goes on being said once the PR has its number, and the issue cannot be closed meanwhile`, async ({ page }) => {
+    const s = textsOf(lang);
+    const going = { publishing: true, pipelineRunning: true, phase: 'pr', localReady: { at: 'x', publish: true } };
+    await openBoard(page, { lang, tasks: [
+      task(101, 'has its number', { ...going, prNumber: 9, prUrl: 'https://example.test/pull/9' }),
+      task(102, 'on its way', going),
+      task(103, 'resting'),
+    ] });
+    await expect(card(page, 101).locator('.tc-head')).toContainText(s.shared.publishing.label);
+    await expect(card(page, 101).locator('.tc-head')).not.toContainText(s.shared.status.local_ready.label);
+    const close = async (issue) => {
+      await card(page, issue).locator('.tc-head button').last().click();
+      return card(page, issue).getByRole('button', { name: s.card.danger.closeIssue });
+    };
+    const locked = await close(102);
+    await expect(locked).toBeDisabled();
+    await expect(locked).toHaveAttribute('title', s.card.danger.closeLocked);
+    await expect(await close(103)).toBeEnabled();
+  });
+}
+
 test('a conflict keeps its two ways out', async ({ page }) => {
   const s = textsOf('es');
   const { sent } = await openBoard(page, { tasks: [task(101, 'x', { branchStatus: { ...git, behind: 2, conflicts: 1, conflictFiles: ['a.js'] } })] });
