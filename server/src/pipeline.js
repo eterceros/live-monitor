@@ -89,7 +89,7 @@ import {
   splitPlan, carryFor, manualQaRecord, qaRunMark, mergeQaResults, nextCarry, previousAttemptSection, scenariosOf, SUGGESTED_SCENARIOS,
   evidenceTakenAt, withTakenAt, isEvidenceFile,
 } from './qa.js';
-import { replayQa } from './qareplay.js';
+import { AUTO_MINUTES, replayQa } from './qareplay.js';
 import { withRun, newRunId } from './runs.js';
 import { opencodeMcpServers } from './opencode.js';
 import { BOARD_TOOL_NAMES, boardMcpServers } from './boardlogs.js';
@@ -6698,7 +6698,7 @@ export function forcedQaPlan(plan, initial) {
 
 /**
  * One full QA pass: stack up, refined plan, live exploration plus spec, videos
- * condensed, results stored. Returns `{ verdict, failing }`, or null when the
+ * condensed, results stored. Returns `{ verdict, failing, services }`, or null when the
  * issue turns out to have no UI side, no plan could be had, or there are no
  * usable servers (each logged as what it is) — or, with `manual` (the button),
  * throws why instead of that `null`. Throws in the pipeline when the task's
@@ -6709,7 +6709,7 @@ async function runQaOnce(task, issue, { manual = false, state = null, trigger = 
   // that is skipped or refused is in the history too; its id is the pass's
   // `runId` (evidence URLs, the session's run mark), and every log line the
   // pass writes is tagged with it.
-  return withRun(task, { kind: 'qa', trigger: trigger ?? (manual ? 'button' : 'pipeline'), id: newRunId(), machine: runMachineOf(task) },
+  const outcome = await withRun(task, { kind: 'qa', trigger: trigger ?? (manual ? 'button' : 'pipeline'), id: newRunId(), machine: runMachineOf(task) },
     async (record) => {
       const progress = { current: null };
       const ctl = controlOf(task);
@@ -6734,6 +6734,18 @@ async function runQaOnce(task, issue, { manual = false, state = null, trigger = 
       onChange: (t) => store.touch(t),
       onEnd: logRunEnd,
     });
+  // The same spec on a phone: no model, and the verdict does not depend on it.
+  // Waited for, because what comes next in the run (closing gaps, the merge of
+  // main) changes the code and the app it is looking at; so its time is short.
+  // Once the pass is closed and on disk: a board that dies meanwhile must not
+  // lose, and pay again for, a session that had ended.
+  if (outcome?.verdict === 'pass' && settings.qaPhoneFor(task.project) && !stopRequested(task)) {
+    store.flush();
+    await replayOnPhone(task, {
+      machine: machineOf(task), commit: task.qa.passedAt, trigger: 'auto', totalMinutes: AUTO_MINUTES, servers: async () => outcome.services,
+    });
+  }
+  return outcome;
 }
 
 /**
@@ -7075,13 +7087,6 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
     throw new QuotaExhausted('browser_qa');
   }
 
-  // 4. The same spec on a phone: no model, and the verdict above does not
-  // depend on it. After the result is saved: a board that dies meanwhile must
-  // not lose, and pay again for, a session that had ended.
-  if (merged?.verdict === 'pass' && settings.qaPhoneFor(task.project) && !stopRequested(task)) {
-    await replayOnPhone(task, { machine, commit: headAtStart, trigger: 'auto', servers: async () => stack.services });
-  }
-
   if (!merged) {
     store.addLog(task, 'qa', '⚠️ the QA ended without readable results; the evidence stays in the panel');
     return { verdict: 'unverified', failing: [] };
@@ -7092,7 +7097,7 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
   });
   const { passed, failed, unverified } = merged.counts;
   store.addLog(task, 'qa', `Browser QA: ${merged.verdict} · ${passed} pass, ${failed} fail, ${unverified} unverified · ${evidence.length} evidence item(s) · ${Math.max(1, Math.round((Date.now() - startedAt) / 60000))} min`);
-  return { verdict: merged.verdict, failing };
+  return { verdict: merged.verdict, failing, services: stack.services };
 }
 
 /**
@@ -7171,7 +7176,7 @@ function claimQa(task, { phone = false } = {}) {
  * `error` of the last try when it left none (the earlier `result` stays then).
  * Never throws, and touches neither the verdict nor its marks.
  */
-async function replayOnPhone(task, { machine, commit, trigger, servers }) {
+async function replayOnPhone(task, { machine, commit, trigger, servers, totalMinutes }) {
   const cfg = cfgOf(task);
   const { dir: qaDir, plan, passedAt, runId, evidence, servers: recordedServers } = task.qa;
   const previous = task.qa.replay?.result ?? null;
@@ -7196,7 +7201,7 @@ async function replayOnPhone(task, { machine, commit, trigger, servers }) {
     steps: plan.steps, evidence, cwds: [machine.path.join(task.worktreePath, cfg.e2e?.relativeCwd ?? '.'), task.worktreePath, qaDir],
     maxWaitMinutes: cfg.qa?.maxWaitMinutes ?? 45,
     longWaitsPerTest: Math.max(1, ...scenariosOf(plan.steps).map((g) => g.steps.filter((s) => s.longWait).length)),
-    signal, log: (l) => store.addLog(task, 'qa', l), onProgress: (steps) => save({ running: { ...run, ...steps } }),
+    totalMinutes, signal, log: (l) => store.addLog(task, 'qa', l), onProgress: (steps) => save({ running: { ...run, ...steps } }),
   });
   const { status, ...rest } = outcome;
   const ended = { ...about, at: new Date().toISOString() };
@@ -7218,28 +7223,55 @@ function phoneRefusal(task) {
   return null;
 }
 
-/** Whether the spec of the last pass is still where that pass ran. After a move it is on the other machine. */
+/** An address with its server written down: on this machine, or any with a port. */
+const FIXED_SERVER = /https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|[^/\s'"`]+:\d)/i;
+
+/**
+ * Whether the spec of the last pass can be played again: it is still where that
+ * pass ran (after a move it is on the other machine), and it finds its servers. A
+ * pass from before `servers` was kept does not say whose an address in its spec
+ * was, and that port may be another task's by now.
+ */
 async function hasRecordedSpec(task, machine) {
-  const { dir, machine: recordedOn } = task.qa ?? {};
-  return Boolean(dir) && recordedOn === machine.name && machine.fs.exists(machine.path.join(dir, 'qa.spec.ts'));
+  const { dir, machine: recordedOn, servers } = task.qa ?? {};
+  if (!dir || recordedOn !== machine.name) return false;
+  const file = machine.path.join(dir, 'qa.spec.ts');
+  if (!(await machine.fs.exists(file))) return false;
+  return Boolean(servers) || !FIXED_SERVER.test(await machine.fs.readFile(file, 'utf8'));
+}
+
+// What the panel asks the machine, by task: the panel polls, and a poll must
+// neither start a git each time nor wait for a machine that went silent.
+const panelReads = new WeakMap();
+const PANEL_READ_MS = 10_000;
+const PANEL_WAIT_MS = 1500;
+const UNREAD = { head: null, hasSpec: null };
+
+/** `{ head, hasSpec }`, at most `PANEL_READ_MS` old, or the last known while the machine takes its time. */
+async function panelRead(task) {
+  const about = [task.machine, task.worktreePath, task.qa.runId, task.qa.passedAt].join(' ');
+  let read = panelReads.get(task);
+  if (read?.about !== about) panelReads.set(task, read = { about, value: UNREAD, at: 0, since: 0, pending: null });
+  if (!read.pending && Date.now() - read.at >= PANEL_READ_MS) {
+    read.since = Date.now();
+    read.pending = (async () => {
+      const machine = machineOf(task);
+      const [head, hasSpec] = await Promise.all([headCommit(machine, task.worktreePath).catch(() => null), hasRecordedSpec(task, machine)]);
+      return { head, hasSpec };
+    })().catch(() => UNREAD).then((value) => Object.assign(read, { value, at: Date.now(), pending: null }));
+  }
+  if (read.pending) await Promise.race([read.pending, sleep(read.since + PANEL_WAIT_MS - Date.now())]);
+  return read.value;
 }
 
 /**
  * `qaInfo` plus what the panel says of the phone captures before they are taken.
- * `head`, `codeChanged` and `hasSpec` are null when the machine did not answer.
+ * `head`, `codeChanged` and `hasSpec` are null when the machine did not answer (`panelRead`).
  */
 export async function qaPanelInfo(task) {
   const testedCommit = task.qa?.passedAt ?? null;
-  let head = null;
-  let hasSpec = false;
-  if (task.qa?.results?.verdict === 'pass' && task.worktreePath) {
-    try {
-      const machine = machineOf(task);
-      [head, hasSpec] = await Promise.all([headCommit(machine, task.worktreePath).catch(() => null), hasRecordedSpec(task, machine)]);
-    } catch {
-      hasSpec = null;
-    }
-  }
+  const { head, hasSpec } = task.qa?.results?.verdict === 'pass' && task.worktreePath
+    ? await panelRead(task) : { head: null, hasSpec: false };
   const blocked = phoneRefusal(task)?.[1] ?? (hasSpec === false ? 'qa_no_spec' : null);
   return {
     ...qaInfo(task),
@@ -7275,7 +7307,7 @@ export async function startPhoneReplay(issue) {
     const machine = machineOf(task);
     if (!(await isProjectWorktree(machine, task.worktreePath))) throw refused('This task has no worktree', 'qa_no_worktree');
     if (!(await hasRecordedSpec(task, machine))) {
-      throw refused(`The recorded steps of the last Browser QA are not on ${machine.name}: run Browser QA again`, 'qa_no_spec');
+      throw refused(`The recorded steps of the last Browser QA cannot be played again on ${machine.name}: run Browser QA again`, 'qa_no_spec');
     }
     const commit = await headCommit(machine, task.worktreePath);
     ended = runWithControl(ctl, () => replayOnPhone(task, {

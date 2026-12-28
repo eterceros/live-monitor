@@ -8,11 +8,11 @@
 // gets its own `runId` (the evidence URLs are versioned with it), and a
 // pipeline that reaches Browser QA while a click's pass runs waits for it.
 // No real model and no real stack: `claudeHooks.query` is a fake.
-import './isolate.mjs';
+import { DATA_DIR } from './isolate.mjs';
 
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 
@@ -202,7 +202,7 @@ test('the evidence URL carries the pass\'s runId (and differs between two runs);
 // The button
 
 /** A click's pass that ends with `verdict`; answers what was there when the phone replay began, or null when it did not. */
-async function passWithPhone(verdict, on) {
+async function passWithPhone(verdict, on, start = (task) => runBrowserQa(keyOf(task))) {
   quietGit();
   qaHooks.ensureStackRunning = async () => RUNNING;
   qaHooks.issueFor = async (task) => issueOf(task);
@@ -215,12 +215,16 @@ async function passWithPhone(verdict, on) {
   const { resolve } = replayHooks;
   let during = null;
   settings.qaPhoneFor = () => on;
-  replayHooks.resolve = async () => {
-    during = { qa: structuredClone(task.qa), busy: gitBusyReason(task) };
+  replayHooks.resolve = async (_m, { timeLeft }) => {
+    const saved = JSON.parse(readFileSync(path.join(DATA_DIR, 'tasks.filed.json'), 'utf8'));
+    during = {
+      qa: structuredClone(task.qa), busy: gitBusyReason(task), run: structuredClone(task.runs.at(-1)), timeLeft: timeLeft(),
+      saved: structuredClone(Object.values(saved.tasks ?? saved).find((t) => t.issue === task.issue)),
+    };
     return null;                                          // no Playwright: the replay ends here
   };
   try {
-    await runBrowserQa(keyOf(task));
+    await start(task);
   } finally {
     delete settings.qaPhoneFor;
     replayHooks.resolve = resolve;
@@ -239,6 +243,18 @@ test('a pass with the setting on is replayed on a phone after its result is save
   assert.deepEqual([task.qa.replay.running, task.qa.replay.error.code, task.qa.replay.error.commit], [null, 'no_playwright', HEAD]);
   assert.equal(task.qa.passedAt, HEAD);
   assert.equal(task.qa.servers.web.localUrl, 'http://127.0.0.1:1');
+});
+
+test('the replay after a pass starts with that run closed and on disk, and has minutes, not an hour', async () => {
+  const { during } = await passWithPhone('pass', true, (task) => {
+    task.qa.carry = null;
+    return PIPELINE_STEPS.runQaOnce(task, issueOf(task));
+  });
+  assert.equal(during.run.outcome, 'pass');
+  assert.ok(during.run.endedAt);
+  assert.equal(during.saved.runs.at(-1).outcome, 'pass', 'a restart now does not call it interrupted');
+  assert.deepEqual([during.saved.qa.passedAt, during.saved.qa.results.verdict], [HEAD, 'pass']);
+  assert.ok(during.timeLeft <= 5 * 60_000, `${during.timeLeft} ms`);
 });
 
 test('nothing is replayed when the verdict is not a pass, or the setting is off', async () => {
