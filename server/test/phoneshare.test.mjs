@@ -86,10 +86,12 @@ test('the addresses offered: private IPv4 only, the likeliest first', () => {
     Tailscale: [v4('100.101.1.2')],
     'Wi-Fi': [{ address: 'fe80::1', family: 'IPv6', internal: false }, v4('192.168.1.20')],
     Loopback: [v4('127.0.0.1', '00:00:00:00:00:00', true)],
+    utun4: [v4('100.90.1.2'), { address: 'fd7a:115c:a1e0::5', family: 'IPv6', internal: false }],
+    Hotspot: [v4('100.72.3.4')],
     Public: [v4('8.8.4.4'), v4('172.32.0.1'), v4('100.128.0.1'), v4('169.254.3.4')],
   });
   assert.deepEqual(list.map((a) => [a.address, a.kind]), [
-    ['192.168.1.20', 'lan'], ['100.101.1.2', 'tailnet'], ['172.20.0.1', 'virtual'], ['192.168.56.1', 'virtual'],
+    ['192.168.1.20', 'lan'], ['100.72.3.4', 'lan'], ['100.101.1.2', 'tailnet'], ['100.90.1.2', 'tailnet'], ['172.20.0.1', 'virtual'], ['192.168.56.1', 'virtual'],
   ]);
 });
 
@@ -219,6 +221,19 @@ test('it ends when the machine leaves that network', async () => {
   phoneHooks.addresses = () => [];
   sweepPhoneShares();
   assert.equal(publicPhoneShare(task), null);
+});
+
+test('after a sleep, a share trusted on a private network ends if this one is not', async () => {
+  const task = running();
+  await open(task);
+  phoneHooks.now = () => realNow() + 5 * 60_000;
+  await sweepPhoneShares();
+  assert.ok(publicPhoneShare(task), 'still private');
+  phoneHooks.networks = async () => new Map([['test', 'public']]);
+  phoneHooks.now = () => realNow() + 10 * 60_000;
+  await sweepPhoneShares();
+  assert.equal(publicPhoneShare(task), null);
+  assert.ok(task.log.some((l) => /closed \(network_changed\)/.test(l.line)));
 });
 
 test('opening again replaces the share: the old code is dead', async () => {

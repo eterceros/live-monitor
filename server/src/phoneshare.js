@@ -44,7 +44,9 @@ const refuse = (code, message, status = 409) => Object.assign(new Error(message)
 
 // --- this machine's addresses ------------------------------------------------
 
-const isTailnet = (ip) => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
+const isShared = (ip) => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
+/** Tailscale's IPv4 range is also what some hotspots and modems hand out: its interface must say so too. */
+const isTailscale = (name, list) => /tailscale/i.test(name) || list.some((a) => /^fd7a:115c:a1e0:/i.test(a.address));
 const isPrivate = (ip) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 const VIRTUAL_NAME = /^(vethernet|docker|br-|veth|virbr|vmnet|vmware|vboxnet|virtualbox|lxc|podman|cni|tun|tap)/i;
 // VirtualBox host-only, VMware and Hyper-V/WSL adapters, which Windows may name «Ethernet 2».
@@ -59,7 +61,7 @@ export function phoneAddresses(interfaces = os.networkInterfaces()) {
   for (const [name, list] of Object.entries(interfaces)) {
     for (const { address, family, internal, mac } of list ?? []) {
       if (internal || !(family === 'IPv4' || family === 4)) continue;
-      const kind = isTailnet(address) ? 'tailnet' : isPrivate(address) ? 'lan' : null;
+      const kind = isShared(address) ? (isTailscale(name, list) ? 'tailnet' : 'lan') : isPrivate(address) ? 'lan' : null;
       if (!kind) continue;
       out.push({ address, name, kind: kind === 'lan' && (VIRTUAL_NAME.test(name) || VIRTUAL_MAC.test(mac ?? '')) ? 'virtual' : kind });
     }
@@ -124,6 +126,7 @@ function networkOf({ name, kind }) {
 const shares = new Map();     // task key -> share
 const opening = new Set();    // task keys being opened
 let sweeper = null;
+let sweptAt = 0;
 
 const servicesOf = (task) => task?.stack?.services ?? {};
 const crashed = (svc) => svc.exited && svc.exitCode !== 0;
@@ -151,12 +154,24 @@ function close(share, why) {
   store.addLog(task, 'stack', `phone access to ${share.label} closed (${why})`);
 }
 
+/** After a sleep the same address may belong to another network: who trusted a private one is asked again. */
+async function recheckNetworks() {
+  networks = null;
+  await checkNetworks().catch(() => {});
+  for (const share of [...shares.values()]) {
+    if (share.network === 'private' && networkOf(share) !== 'private') close(share, 'network_changed');
+  }
+}
+
 function sweep() {
+  const slept = phoneHooks.now() - sweptAt > 3 * SWEEP_MS;
+  sweptAt = phoneHooks.now();
   const present = new Set(phoneHooks.addresses().map((a) => a.address));
   for (const share of [...shares.values()]) {
     const why = endReason(share) ?? (present.has(share.address) ? null : 'address_gone');
     if (why) close(share, why);
   }
+  return slept && shares.size ? recheckNetworks() : undefined;
 }
 
 // `touch` is what announces a stop: the share ends before the port is released.
@@ -238,7 +253,7 @@ export async function openPhoneShare(task, { service, address, minutes = DEFAULT
     const openPort = isLoopback(target.hostname) && await accepts(Number(target.port), address);
     port = await findFreePort(local, { portRange: config.stack?.portRange });
     const share = {
-      taskKey, service, label: svc.label ?? service, address, kind: from.kind, network, port, openPort,
+      taskKey, service, label: svc.label ?? service, address, name: from.name, kind: from.kind, network, port, openPort,
       // `href` is compared with the service's own `url`, so it keeps its spelling.
       target: { href: svc.url, origin: target.origin, host: target.host, hostname: target.hostname, port: Number(target.port) },
       key: randomBytes(16).toString('base64url'),
@@ -261,7 +276,7 @@ export async function openPhoneShare(task, { service, address, minutes = DEFAULT
     share.timer = setTimeout(() => close(share, 'expired'), minutes * 60_000);
     share.timer.unref?.();
     // Timers stop while a laptop sleeps, and a laptop also changes network.
-    sweeper ??= setInterval(sweep, SWEEP_MS);
+    if (!sweeper) { sweptAt = phoneHooks.now(); sweeper = setInterval(sweep, SWEEP_MS); }
     sweeper.unref?.();
     store.addLog(task, 'stack', `phone access to ${share.label} open on ${address}:${port} for ${minutes} min`);
     return phoneState(task);
