@@ -13,7 +13,7 @@ import { stopStack, pendingStops } from './stack.js';
 import { recordComposeProjects } from './taskdocker.js';
 import { cleanupDeletedWorktree, usesDocker } from './cleanup.js';
 import {
-  createWorktree, removeWorktree, isProjectWorktree, pendingWork, mergeInProgress, resolveRef, pushBranch,
+  createWorktree, removeWorktree, isProjectWorktree, pendingWork, mergeInProgress, rebaseInProgress, resolveRef, pushBranch,
   worktreePathFor, localBranchExists, dirtyPaths, fetchBranch, aheadBehind, fastForwardTo, wipCommit,
   foreignWorktreeFor, dirSize,
 } from './worktree.js';
@@ -436,7 +436,7 @@ async function inspectSource(task, { fetchFn = cachedFetch } = {}) {
   await fetchFn(machine, wt, task.branch).catch(() => null);
   const [pw, stuck] = await Promise.all([
     pendingWork(machine, wt, task.branch).catch(() => null),
-    mergeInProgress(machine, wt).catch(() => false),
+    mergeInProgress(machine, wt).then((m) => m || rebaseInProgress(machine, wt)).catch(() => false),
   ]);
   if (pw) {
     out.dirty = dirtyPaths(pw.dirty);

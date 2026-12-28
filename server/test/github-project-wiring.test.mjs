@@ -49,7 +49,7 @@ const GITHUB = srcFile('github.js');
  * one that starts importing it must be added: the last test below fails when
  * `server/src/` grows an importer this list does not name.
  */
-const SWEPT = ['pipeline.js', 'move.js', 'poller.js', 'index.js', 'issuedraft.js', 'decide.js', 'prwatch.js'];
+const SWEPT = ['pipeline.js', 'move.js', 'poller.js', 'index.js', 'issuedraft.js', 'decide.js', 'prwatch.js', 'rewrite.js'];
 
 /**
  * Every door of `github.js` that runs `gh` against one repository, and WHERE

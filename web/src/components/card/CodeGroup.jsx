@@ -92,7 +92,7 @@ export function ReadyButton({ task, m, h }) {
 export default function CodeGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
   const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, busy } = m;
-  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onCreateWorktree } = h;
+  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onRewrite, onCreateWorktree } = h;
   const [creating, setCreating] = useState(false);
   const showGit = Boolean(git) && !compact;
   const showReady = task.state === 'pr_draft' && Boolean(task.prNumber);
@@ -186,6 +186,12 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
                 : canPush ? t.card.code.pushTitle : dirtyN > 0 ? plural(dirtyN, t.card.code.commitFirst) : t.card.code.nothingToPush,
                 checkedAt && fill(t.card.code.gitChecked, { ago: checkedAt })].filter(Boolean).join(' · ')}>
               <Icon name="arrow-up" /> Push{unpushed > 0 ? ` · ${unpushed}` : ''}{/* i18n-ok: git verb */}
+            </button>
+          )}
+          {showGit && onRewrite && task.state !== 'done' && (
+            <button type="button" className="btn btn-secondary btn-sm tcc-rewrite" disabled={gitBusy} onClick={() => onRewrite(task.issue)}
+              title={gitBusy ? fill(t.card.code.rewriteWaits, { work: workTitle }) : t.card.code.rewriteTitle}>
+              <Icon name="branch" /> Rebase + squash{/* i18n-ok: git verbs */}
             </button>
           )}
           {git?.conflicts > 0 && !compact && (

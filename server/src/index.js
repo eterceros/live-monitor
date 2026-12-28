@@ -54,6 +54,7 @@ import { movePreflight, moveTask, retryMove, discardMove, removePlace } from './
 import { resolvedModels } from './models.js';
 import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from './github.js';
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
+import { checkRewrite, draftRewriteMessage, runRewrite } from './rewrite.js';
 import { startStackFresh, stopStack, publicStack, stackConfig } from './stack.js';
 import { repoStackEvents } from './repo-stack.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
@@ -1635,6 +1636,17 @@ app.post('/api/projects/:project/tasks/:issue/ready', reviewAction((req) =>
   })));
 app.post('/api/projects/:project/tasks/:issue/merge-main', reviewAction((req) => bringMainNow(taskKey(req))));
 app.post('/api/projects/:project/tasks/:issue/push', reviewAction((req) => pushNow(taskKey(req))));
+// «Rebase + squash»: what it would do, the commit message an agent drafts, and doing it.
+const rewriteAction = (fn) => withTask(async (task, req, res) => {
+  try {
+    res.json(await fn(task, req.body ?? {}));
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message, code: e.code ?? null, detail: e.detail ?? null });
+  }
+});
+app.post('/api/projects/:project/tasks/:issue/rewrite/check', rewriteAction((task) => checkRewrite(task)));
+app.post('/api/projects/:project/tasks/:issue/rewrite/message', rewriteAction((task) => draftRewriteMessage(task)));
+app.post('/api/projects/:project/tasks/:issue/rewrite', rewriteAction((task, body) => runRewrite(task, body)));
 app.post('/api/projects/:project/tasks/:issue/merge-help', action((issue) => askMergeHelp(issue)));
 app.post('/api/projects/:project/tasks/:issue/retry', (req, res) => res.json({ ok: retry(taskKey(req)) }));
 // «Detener»: 409 when there is no pipeline run to stop (or the task is moving).

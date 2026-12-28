@@ -13,7 +13,7 @@ export default {
     testing: { label: 'Testing', hint: 'Playwright e2e' },
     browser_qa: { label: 'Browser QA', hint: 'como un tester, con vídeo' },
     fix_gaps: { label: 'Cerrando huecos', hint: 'arregla lo que falta antes del PR' },
-    resolving_conflicts: { label: 'Resolviendo conflictos', hint: 'integra la rama base en la del PR y hace push' },
+    resolving_conflicts: { label: 'Resolviendo conflictos', hint: 'integra la rama base y la vuelve a probar' },
     pr_draft: { label: 'PR Draft', hint: 'listo para revisar' },
     ready: { label: 'Waiting Approval', hint: 'revisor asignado' },
     waiting_approval: { label: 'Waiting Approval', hint: 'PR abierto' },

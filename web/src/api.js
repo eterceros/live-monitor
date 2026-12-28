@@ -299,6 +299,11 @@ export const api = {
   acceptFix: (project, issue) => send(`${T(project, issue)}/accept-fix`),
   mergeMain: (project, issue) => send(`${T(project, issue)}/merge-main`),
   push: (project, issue) => send(`${T(project, issue)}/push`),
+  // «Rebase + squash». `rewriteCheck` answers what would happen, or refuses with
+  // a `code`; `rewriteMessage` waits for the agent that writes the commit message.
+  rewriteCheck: (project, issue) => send(`${T(project, issue)}/rewrite/check`),
+  rewriteMessage: (project, issue) => send(`${T(project, issue)}/rewrite/message`),
+  rewrite: (project, issue, body) => send(`${T(project, issue)}/rewrite`, body),
   mergeHelp: (project, issue) => send(`${T(project, issue)}/merge-help`),
   // «🚀 Arrancar tarea»: the board works this task now, whatever autostart
   // says; a manual task stays manual and gets one run.

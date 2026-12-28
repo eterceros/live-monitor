@@ -30,6 +30,8 @@ import {
   isProjectWorktree, pendingWork, analyzeMerge, mergeBlockers, mergeMain, mergeInProgress, resolveRef,
   statusPaths, worktreePathFor, commitSubject, localBranchSha, originPushUrl, deleteLocalBranch, verifyMergeResolution, rollbackMergeAttempt,
   RepoStateError, classifyRepoState, isSafeBranchName,
+  branchOnOrigin, rebaseInProgress, trackedChanges, rebaseOnMain, ownCommits, squashInPlace, squashOnMain, moveBranchTo, saveBackup,
+  verifyRebaseResolution, rollbackRebaseAttempt, forcePushBranch, sameTree,
 } from './worktree.js';
 import {
   getIssue, currentLogin, orgMembers, repoPermission, prFeedback, createDraftPr, linkedPullRequests, findPrForBranch,
@@ -65,6 +67,7 @@ import { hasScopes, planScopes, describePlan } from './testscope.js';
 import { withVoiceRule } from './voice.js';
 import { takeAnswerMark } from './answermark.js';
 import { IDLE_PR_STATES, decide as decideConflict, pickToStart, maxParallelOf, maxAttemptsOf, unsafeConflicts, resolutionNotes } from './conflicts.js';
+import { combineMessages, rebaseNotes } from './squashmessage.js';
 import { choosePrTitle, prTypeFor, PR_TITLE_MAX } from './prtitle.js';
 import { canAutoStart, modeOf, resumeStateFor, keepsForced, newestFirst, SETTABLE_MODES } from './mode.js';
 import {
@@ -2013,7 +2016,36 @@ export function gitBusyReason(task) {
 }
 
 /**
+ * Whether somebody outside this board can have the branch: it has a PR, or
+ * origin has it. Decides how its base is brought in: merged when it is, rebased
+ * when it is not.
+ */
+export async function isPublished(task) {
+  return Boolean(task.prNumber) || branchOnOrigin(machineOf(task), task.worktreePath, task.branch);
+}
+
+/**
+ * Carries what is recorded against a commit to the one that replaced it.
+ *
+ * With the same files everything still holds, under the new sha. With other
+ * files only the fix does (it is done, whatever it now sits on): the suite is
+ * needed again, and the QA and the demo stay on the old sha, which is what makes
+ * them not count for this one. `reviewedAt` never moves: it is what a reviewer saw.
+ */
+export function carryMarks(task, before, after, { same }) {
+  const move = (o, k) => { if (o?.[k] && o[k] === before) o[k] = after; };
+  move(task, 'fixedAt');
+  if (!same) { task.e2ePassedAt = null; return; }
+  move(task, 'e2ePassedAt');
+  move(task, 'demoAt');
+  for (const k of ['passedAt', 'ranAtHead', 'forcedNoUiAt']) move(task.qa, k);
+  move(task.qa?.carry, 'at');
+  for (const chat of chatsOf(task)) move(chat, 'lastSeenSha');
+}
+
+/**
  * Brings origin/<base> into the task's branch, or explains why it did not.
+ * Merged into a published branch; one nobody else has is rebased on it.
  *
  * Returns `{ merged, behind, conflicts, blocked }` and never throws for the
  * ordinary refusals — a conflict is not a failure of the board, it is work that
@@ -2032,6 +2064,9 @@ export async function bringMain(task, { reason = 'on request' } = {}) {
   return gitMutex.runExclusive(task.worktreePath, async () => {
     if (await mergeInProgress(machineOf(task), task.worktreePath)) {
       return { merged: false, behind: null, conflicts: [], blocked: 'hay un merge a medias en el worktree' };
+    }
+    if (await rebaseInProgress(machineOf(task), task.worktreePath)) {
+      return { merged: false, behind: null, conflicts: [], blocked: 'there is a half-finished rebase in the worktree' };
     }
     // Everything from here on talks about this exact commit: the poll refreshes
     // origin/<base> on its own cadence and could move it under us.
@@ -2061,6 +2096,21 @@ export async function bringMain(task, { reason = 'on request' } = {}) {
         merged: false, behind: verdict.behind, conflicts: [],
         blocked: `there is uncommitted work the merge would overwrite: ${what.slice(0, 3).join('; ')}`,
       };
+    }
+
+    if (!(await isPublished(task))) {
+      const done = await rebaseOnMain(machineOf(task), task.worktreePath, {
+        mainSha,
+        branch: task.branch,
+        squashMessage: (commits) => combineMessages(commits.filter((c) => !c.merge).map((c) => c.message), { issue: task.issue }),
+        onLine: (l) => store.addLog(task, 'merge', l),
+      });
+      carryMarks(task, done.before, done.head, { same: false });
+      store.addLog(task, 'merge', `rebased on origin/${baseOf(task)} (${verdict.behind} commit(s), ${reason})`
+        + `${done.squashed ? '; its commits could not be replayed one by one and are now a single one' : ''}`
+        + `; the e2e tests are needed again${done.backup ? `; the branch as it was: ${done.backup}` : ''}`);
+      store.touch(task);
+      return { merged: true, behind: verdict.behind, conflicts: [], blocked: null };
     }
 
     const headBefore = await headCommit(machineOf(task), task.worktreePath);
@@ -2123,6 +2173,17 @@ export async function askMergeHelp(issue) {
   }
 
   const files = verdict.conflicts.map((f) => `- \`${f}\``).join('\n');
+  if (!(await isPublished(task))) {
+    sendChat(keyOf(task), principalChat(task)?.id ?? null, [
+      `Pon esta rama (\`${task.branch}\`) encima de \`origin/${baseOf(task)}\` con un rebase. Está ${verdict.behind} commit(s) por detrás y no se resuelve solo: hay conflicto en ${verdict.conflicts.length} archivo(s).`,
+      '',
+      files,
+      '',
+      `Haz \`git rebase origin/${baseOf(task)}\` (nunca un merge: la rama no está publicada), resuelve cada conflicto conservando lo que hace esta rama **y** lo que traiga la rama base —ninguna de las dos partes se descarta sin decirlo—, sigue con \`GIT_EDITOR=true git rebase --continue\` y comprueba que compila. No hagas push. Si algún conflicto no tiene una resolución evidente, para y explícame las dos versiones en vez de elegir por tu cuenta.`,
+    ].join('\n'));
+    store.addLog(task, 'merge', `the session was asked to resolve ${verdict.conflicts.length} conflict(s) with a rebase`);
+    return { asked: true, conflicts: verdict.conflicts };
+  }
   sendChat(keyOf(task), principalChat(task)?.id ?? null, [
     `Integra \`origin/${baseOf(task)}\` en esta rama (\`${task.branch}\`). Está ${verdict.behind} commit(s) por detrás y el merge no se resuelve solo: hay conflicto en ${verdict.conflicts.length} archivo(s).`,
     '',
@@ -2183,6 +2244,26 @@ export const conflictHooks = {
     return r.ok ? r.stdout : '';
   },
   rollback: (...args) => rollbackMergeAttempt(...args),
+  // The same steps for a branch that is rebased instead.
+  isPublished: (task) => isPublished(task),
+  /** The uncommitted tracked files; throws when a rebase is already half-done there. */
+  trackedChanges: async (machine, cwd) => {
+    if (await rebaseInProgress(machine, cwd)) throw new Error('there is a half-finished rebase in the worktree');
+    return trackedChanges(machine, cwd);
+  },
+  ownCommits: (...args) => ownCommits(...args),
+  saveBackup: (...args) => saveBackup(...args),
+  squashInPlace: (...args) => squashInPlace(...args),
+  verifyRebase: (...args) => verifyRebaseResolution(...args),
+  rollbackRebase: (...args) => rollbackRebaseAttempt(...args),
+  /** Everything since `mainSha` as one commit with `message`; returns it. */
+  finalSquash: async (machine, cwd, { mainSha, message }) => {
+    const head = await squashOnMain(machine, cwd, { mainSha, message });
+    if (!head) throw new Error('the branch adds nothing to its base');
+    await moveBranchTo(machine, cwd, head);
+    return head;
+  },
+  forcePush: (task, machine, cwd, opts) => withInfraRetries(task, 'merge', 'the push', () => forcePushBranch(machine, cwd, task.branch, { ...opts, onLine: (l) => store.addLog(task, 'merge', l) })),
   push: (task, machine, cwd) => withInfraRetries(task, 'merge', 'the push', () => pushBranch(machine, cwd, task.branch, { onLine: (l) => store.addLog(task, 'merge', l) })),
   getIssue: (issue, project) => getIssue(issue, project),
 };
@@ -2246,16 +2327,64 @@ function noteConflictSkipped(task, { reason, say }) {
   store.touch(task);
 }
 
+/**
+ * Undoes a rebase the board was in the middle of when it stopped: the worktree
+ * is left half-way, and nothing else would ever put it back. Not when the
+ * rewritten branch had already reached origin: then it is the good one.
+ */
+async function restoreInterruptedRebase(task) {
+  const run = task.conflictRun;
+  if (!run?.restore || running.has(keyOf(task))) return;
+  const { head, pushing, marks } = run.restore;
+  const machine = machineOf(task);
+  const cwd = task.worktreePath;
+  await gitMutex.runExclusive(cwd, async () => {
+    if (!task.conflictRun?.restore) return;
+    const midway = await rebaseInProgress(machine, cwd);
+    const now = await headCommit(machine, cwd);
+    if (pushing) {
+      const remote = await machine.exec('git', ['ls-remote', 'origin', `refs/heads/${task.branch}`], { cwd, timeoutMs: 60_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+      if (!remote.ok) return;   // origin does not answer: asked again at the next check
+      if (remote.stdout.split(/\s/)[0] === pushing) {
+        carryMarks(task, head, pushing, { same: await sameTree(machine, cwd, head, pushing) });
+        task.conflictRun = { ...run, restore: null, rewrite: null, status: 'resolved' };
+        store.addLog(task, 'merge', 'the rewritten branch had reached origin before the board restarted: it stays');
+        store.touch(task);
+        return;
+      }
+    }
+    // Files edited since then and no rebase under way: somebody took over, and a reset would lose it.
+    const edited = !midway && (await trackedChanges(machine, cwd)).length > 0;
+    const ok = (now === head && !midway) || (!edited && await rollbackRebaseAttempt(machine, cwd, { branch: task.branch, headBefore: head }));
+    if (ok) Object.assign(task, marks);
+    task.conflictRun = { ...run, restore: null, rewrite: null };
+    store.addLog(task, 'merge', ok
+      ? `the rebase the restart cut was undone: ${task.branch} is back at ${head.slice(0, 8)}`
+      : `⚠️ the restart cut a rebase and the worktree has other changes now: the branch as it was is ${run.restore.backup}`);
+    store.touch(task);
+  });
+}
+
+/**
+ * «Rebase + squash» on a branch that conflicts with its base: the same
+ * resolution, asked for by a person. `rewrite` is `{ message, expected }`, the
+ * confirmed commit message and the commit origin was at (null when unpublished).
+ */
+export function startRewriteResolution(task, rewrite, mainSha) {
+  return startConflictResolution(task, { rewrite, mainSha });
+}
+
 /** Claims the task and runs the resolution in the background. */
-function startConflictResolution(task) {
+function startConflictResolution(task, { rewrite = null, mainSha: against = null } = {}) {
   const key = keyOf(task);
   if (running.has(key)) return false;
   const from = task.state;
-  const mainSha = task.branchStatus?.mainSha ?? null;
+  const mainSha = against ?? task.branchStatus?.mainSha ?? null;
   const prev = task.conflictRun?.mainSha === mainSha ? task.conflictRun : null;
   task.conflictRun = {
-    status: 'resolving', from, mainSha, attempts: (prev?.attempts ?? 0) + 1, reason: null,
-    startedAt: new Date().toISOString(), said: false,
+    // One a person asked for is not one of the board's own attempts.
+    status: 'resolving', from, mainSha, attempts: (prev?.attempts ?? 0) + (rewrite ? 0 : 1), reason: null,
+    startedAt: new Date().toISOString(), said: false, ...(rewrite ? { rewrite } : {}),
   };
   running.add(key);
   store.setState(task, 'resolving_conflicts');
@@ -2268,11 +2397,13 @@ function startConflictResolution(task) {
         status: quota ? 'waiting_quota' : 'needs_attention',
         reason: quota ? 'the account quota ran out' : reasonOf(e),
         // A quota stop is not an attempt: it tries again when the window reopens.
-        attempts: quota ? Math.max(0, (task.conflictRun?.attempts ?? 1) - 1) : task.conflictRun?.attempts,
+        attempts: quota && !rewrite ? Math.max(0, (task.conflictRun?.attempts ?? 1) - 1) : task.conflictRun?.attempts,
         said: true,
+        rewrite: null,
       };
       store.addLog(task, 'merge', quota
-        ? `⏳ quota exhausted: the conflict resolution resumes on its own ${describeResume(quotaHold())}`
+        ? rewrite ? '⏳ quota exhausted: the branch is as it was; press «Rebase + squash» again when the window reopens'
+          : `⏳ quota exhausted: the conflict resolution resumes on its own ${describeResume(quotaHold())}`
         : `⚠️ the conflict with origin/${baseOf(task)} was not resolved: ${reasonOf(e)}`);
       if (!quota) {
         store.addChat(task, null, 'assistant', `⚠️ **I could not resolve the conflict with origin/${baseOf(task)}.** ${reasonOf(e)}\n\nThe branch is as it was; resolve it by hand or ask me here.`);
@@ -2318,30 +2449,63 @@ async function runConflictResolution(task) {
   const run = task.conflictRun;
   const base = baseOf(task);
   const say = (md) => store.addChat(task, null, 'assistant', md);
+  const rewrite = run.rewrite ?? null;
+  const published = await conflictHooks.isPublished(task);
+  const rebase = Boolean(rewrite) || !published;
 
   if (!(await conflictHooks.isProjectWorktree(machine, cwd))) throw new Error('this task has no valid worktree');
   const mainSha = await conflictHooks.resolveRef(machine, cwd, `origin/${base}`);
   if (!mainSha) throw new Error(`could not read origin/${base}`);
+  // The person confirmed against one commit of the base and one of origin's branch.
+  if (rewrite && mainSha !== run.mainSha) throw new Error(`origin/${base} moved meanwhile: press «Rebase + squash» again`);
   const verdict = await conflictHooks.analyzeMerge(machine, cwd, mainSha);
   if (verdict.clean) {
+    if (rewrite) throw new Error('the conflict is gone: press «Rebase + squash» again');
     store.addLog(task, 'merge', `the conflict is gone: origin/${base} merges cleanly`);
     task.conflictRun = { ...run, status: 'gone', mainSha, said: true };
     return;
   }
   const unsafe = unsafeConflicts(verdict.conflicts);
-  if (unsafe.length) throw new Error(`the conflict touches files that need a person: ${unsafe.slice(0, 3).join(', ')}`);
+  if (unsafe.length && !rewrite) throw new Error(`the conflict touches files that need a person: ${unsafe.slice(0, 3).join(', ')}`);
   const blockers = await conflictHooks.mergeBlockers(machine, cwd, mainSha);
   if (blockers.blocked) throw new Error('there is uncommitted work in the worktree that the merge would overwrite');
+  if (rebase) {
+    const dirty = await conflictHooks.trackedChanges(machine, cwd);
+    if (dirty.length) throw new Error(`a rebase needs a worktree with no uncommitted changes, and there are in: ${dirty.slice(0, 3).join(', ')}`);
+  }
   if (quotaHoldsNewWork(task)) throw new QuotaExhausted('merge');
-  if (!canAutoStart(task)) throw new Error('the task is manual');
+  if (!rewrite && !canAutoStart(task)) throw new Error('the task is manual');
 
   const issue = await conflictHooks.getIssue(task.issue, task.project);
   const cfg = cfgOf(task);
   const headBefore = await conflictHooks.headCommit(machine, cwd);
+  // What a failed attempt gives back together with the branch.
+  const marks = { fixedAt: task.fixedAt ?? null, e2ePassedAt: task.e2ePassedAt ?? null };
   run.mainSha = mainSha;
-  store.addLog(task, 'merge', `resolving the conflict with origin/${base} (${verdict.behind} commit(s) behind): ${verdict.conflicts.length} file(s) — attempt ${run.attempts} of ${maxAttemptsOf(cfg.limits)}`);
+  store.addLog(task, 'merge', `resolving the conflict with origin/${base} (${verdict.behind} commit(s) behind): ${verdict.conflicts.length} file(s) — ${rewrite ? 'on your request' : `attempt ${run.attempts} of ${maxAttemptsOf(cfg.limits)}`}${rebase ? ', with a rebase' : ''}`);
   store.touch(task);
+  const undo = async () => {
+    const restored = await (rebase
+      ? conflictHooks.rollbackRebase(machine, cwd, { branch: task.branch, headBefore })
+      : conflictHooks.rollback(machine, cwd, headBefore)).catch(() => false);
+    if (restored) run.restore = null;
+    else store.addLog(task, 'merge', `⚠️ could not put the branch back at ${String(headBefore).slice(0, 8)}: check the worktree${run.restore ? ` (the branch as it was: ${run.restore.backup})` : ''}`);
+  };
 
+  if (rebase) {
+    const commits = await conflictHooks.ownCommits(machine, cwd, mainSha);
+    const backup = await conflictHooks.saveBackup(machine, cwd, task.branch, headBefore);
+    run.restore = { head: headBefore, backup, marks };
+    store.addLog(task, 'merge', `the branch as it was is kept in ${backup}`);
+    store.touch(task);
+    // One commit stops the rebase once. A past merge cannot be replayed: its resolution would be asked for again.
+    if (rewrite || commits.some((c) => c.merge)) {
+      const message = rewrite?.message ?? combineMessages(commits.filter((c) => !c.merge).map((c) => c.message), { issue: task.issue });
+      await conflictHooks.squashInPlace(machine, cwd, { mainSha, message }).catch(async (e) => { await undo(); throw e; });
+    }
+  }
+
+  let head;
   try {
     const tune = tunedSession(task, 'fix', { stage: 'merge', cfg });
     const onEvent = claudeLogger(task, 'merge');
@@ -2357,10 +2521,10 @@ async function runConflictResolution(task) {
       onEvent,
       // Nobody answers in this phase: a question would park the task for good.
       canUseTool: async (name) => (name === 'AskUserQuestion'
-        ? { behavior: 'deny', message: 'Nadie responde en esta fase: decide tú y sigue, o aborta el merge y explícalo.' }
+        ? { behavior: 'deny', message: `Nadie responde en esta fase: decide tú y sigue, o aborta el ${rebase ? 'rebase' : 'merge'} y explícalo.` }
         : { behavior: 'allow' }),
       hooks: ghGateHooks(task, 'merge'),
-      prompt: renderPrompt('resolve-conflicts', {
+      prompt: renderPrompt(rebase ? 'resolve-conflicts-rebase' : 'resolve-conflicts', {
         ...promptVarsFor(task, 'merge'),
         issueNumber: issue.number,
         issueTitle: issue.title,
@@ -2377,9 +2541,10 @@ async function runConflictResolution(task) {
     if (session.sessionId && principalChat(task)) principalChat(task).sessionId = session.sessionId;
     store.touch(task);
 
-    const check = await conflictHooks.verify(machine, cwd, { headBefore, mainSha, files: verdict.conflicts });
+    const check = await (rebase ? conflictHooks.verifyRebase : conflictHooks.verify)(machine, cwd, { headBefore, mainSha, branch: task.branch, files: verdict.conflicts });
     if (!check.ok) throw new Error(`the resolution did not pass its checks: ${check.problems.join('; ')}`);
-    run.notes = resolutionNotes(await conflictHooks.mergeMessage(machine, cwd).catch(() => ''));
+    run.notes = rebase ? rebaseNotes(session.resultText)
+      : resolutionNotes(await conflictHooks.mergeMessage(machine, cwd).catch(() => ''));
 
     // The merge can leave the branch with nothing of its own: the work already
     // landed in the base by another road (its PR merged, a cherry-pick). There
@@ -2388,8 +2553,7 @@ async function runConflictResolution(task) {
     // (EHR #686). The attempt is undone like any that is not pushed, and the
     // card is told, so a person can close what is already done.
     if (await conflictHooks.sameTree(machine, cwd, mainSha)) {
-      const restored = await conflictHooks.rollback(machine, cwd, headBefore).catch(() => false);
-      if (!restored) store.addLog(task, 'merge', `⚠️ could not put the branch back at ${String(headBefore).slice(0, 8)}: check the worktree`);
+      await undo();
       const reason = `after merging origin/${base} the branch adds nothing: its work is already there`;
       task.conflictRun = { ...run, status: 'already_in_base', mainSha, said: true, reason };
       store.addLog(task, 'merge', `${reason}; no tests were run and nothing was pushed`);
@@ -2404,22 +2568,36 @@ async function runConflictResolution(task) {
     if (task.fixedAt && task.fixedAt === headBefore) task.fixedAt = headAfter;
     task.e2ePassedAt = null;
     await conflictHooks.testPhase(task);
-    task.e2ePassedAt = await conflictHooks.headCommit(machine, cwd);
+    head = await conflictHooks.headCommit(machine, cwd);
+    if (rewrite) {
+      // Whatever the session and the test repairs left, as the one commit that
+      // was confirmed. Same files as the tested ones, so the marks move with it.
+      const tested = head;
+      head = await conflictHooks.finalSquash(machine, cwd, { mainSha, message: rewrite.message });
+      if (task.fixedAt === headAfter || task.fixedAt === tested) task.fixedAt = head;
+    }
+    task.e2ePassedAt = head;
 
-    await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
+    if (rewrite?.expected) {
+      run.restore = { ...run.restore, pushing: head };
+      store.touch(task);
+      await gitMutex.runExclusive(cwd, () => conflictHooks.forcePush(task, machine, cwd, { head, expected: rewrite.expected }));
+    } else if (published) await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
   } catch (e) {
     // Nothing of this attempt was pushed: put the branch back as it was.
-    const restored = await conflictHooks.rollback(machine, cwd, headBefore).catch(() => false);
-    if (!restored) store.addLog(task, 'merge', `⚠️ could not put the branch back at ${String(headBefore).slice(0, 8)}: check the worktree`);
+    await undo();
+    Object.assign(task, marks);
     throw e;
   }
 
-  task.conflictRun = { ...run, status: 'resolved', said: true, resolvedAt: new Date().toISOString(), reason: null };
+  task.conflictRun = { ...run, status: 'resolved', said: true, resolvedAt: new Date().toISOString(), reason: null, restore: null, rewrite: null };
   const notes = run.notes ?? [];
-  store.addLog(task, 'merge', `origin/${base} merged and pushed (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
+  store.addLog(task, 'merge', `${rebase ? `rebased on origin/${base}${rewrite ? ' as one commit' : ''}` : `origin/${base} merged`}${published ? ' and pushed' : '; nothing was pushed'} (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
   // How each file was resolved, as the merge commit says it; the bare list when the commit says nothing more.
   const how = notes.length ? notes.join('\n') : verdict.conflicts.map((f) => `- \`${f}\``).join('\n');
-  say(`✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`);
+  say(published
+    ? `✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`
+    : `✅ **Resolved the conflict with origin/${base}, with a rebase.**\n\n${how}\n\nThe tests that cover what changed passed. Nothing was pushed: the branch is not published.`);
   store.touch(task);
 }
 
@@ -2572,8 +2750,9 @@ async function measureBranchStatus(task, { includeBusy = false, force = false } 
   const busy = gitBusyReason(task);
   if (busy && !includeBusy) return;   // measuring a moving target says nothing
 
+  if (task.conflictRun?.restore) await restoreInterruptedRebase(task);
   const { dirty, unpushed, behind } = await pendingWork(machineOf(task), task.worktreePath, task.branch, { base: baseOf(task) });
-  const mergeStuck = await mergeInProgress(machineOf(task), task.worktreePath);
+  const mergeStuck = await mergeInProgress(machineOf(task), task.worktreePath) || await rebaseInProgress(machineOf(task), task.worktreePath);
   let conflicts = [];
   let mainSha = null;
   // A merge already under way owns the index: leave it alone while busy.
