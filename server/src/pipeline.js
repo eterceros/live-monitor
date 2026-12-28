@@ -2280,6 +2280,15 @@ export function carryMarks(task, before, after, { same }) {
 }
 
 /**
+ * Whether the task's worktree has the task's branch checked out. Asked before
+ * any rewrite: it changes whatever is there, and a chat may have left another.
+ */
+async function onOwnBranch(task) {
+  const on = await machineOf(task).exec('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: task.worktreePath });
+  return on.stdout.trim() === `refs/heads/${task.branch}`;
+}
+
+/**
  * Brings origin/<base> into the task's branch, or explains why it did not.
  * Merged into a published branch; one nobody else has is rebased on it.
  *
@@ -2339,9 +2348,7 @@ export async function bringMain(task, { reason = 'on request' } = {}) {
     }
 
     if (!(await isPublished(task))) {
-      // The rebase rewrites whatever is checked out, and a chat may have left another branch there.
-      const on = await machineOf(task).exec('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: task.worktreePath });
-      if (on.stdout.trim() !== `refs/heads/${task.branch}`) {
+      if (!(await onOwnBranch(task))) {
         return { merged: false, behind: verdict.behind, conflicts: [], blocked: `the worktree is not on ${task.branch}` };
       }
       const done = await rebaseOnMain(machineOf(task), task.worktreePath, {
@@ -2788,6 +2795,8 @@ async function runConflictResolution(task) {
 
   const issue = await conflictHooks.getIssue(task.issue, task.project);
   const cfg = cfgOf(task);
+  // Before `headBefore` is read: undoing the attempt puts the task's branch at that commit.
+  if (rebase && !(await onOwnBranch(task))) throw new Error(`the worktree is not on ${task.branch}`);
   const headBefore = await conflictHooks.headCommit(machine, cwd);
   // What a failed attempt gives back together with the branch.
   const marks = { fixedAt: task.fixedAt ?? null, e2ePassedAt: task.e2ePassedAt ?? null };

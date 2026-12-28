@@ -470,6 +470,29 @@ test('unpublished conflict, resolved by itself: rebased, tested, not pushed', as
   assert.ok(w.task.chats[0].messages.some((m) => /Nothing was pushed/.test(m.text ?? m.content ?? '')));
 });
 
+test('unpublished conflict with another branch checked out: no session starts and neither branch moves', async () => {
+  const w = world({ branchFile: 'shared.txt', commits: ['feat: one'] });
+  const old = w.head();
+  w.git(['checkout', '-b', 'chat/other']);
+  const theirs = w.commit('chat: theirs', 'chat.txt', 'x\n');
+  w.mainMoves('shared.txt', 'one\nTHEIRS\nthree\n');
+  Object.assign(w.task, { resolveConflicts: 'on', mode: 'auto' });
+  let sessions = 0;
+  // It gives up, so the attempt is undone.
+  conflictHooks.runClaude = async () => { sessions += 1; return { ok: true, resultText: 'no', toolCounts: {} }; };
+  process.env.HFSMON_NO_AUTOSTART = '0';
+  try {
+    await pipeline.refreshBranchStatus(w.task);
+    await new Promise((r) => setTimeout(r, 100));
+    await settled(w.task);
+  } finally { process.env.HFSMON_NO_AUTOSTART = '1'; }
+  assert.deepEqual([w.git(['rev-parse', w.branch]), w.git(['rev-parse', 'chat/other'])], [old, theirs]);
+  assert.equal(w.git(['symbolic-ref', '--short', 'HEAD']), 'chat/other');
+  assert.deepEqual([sessions, w.backups()], [0, []]);
+  assert.equal(w.task.conflictRun.status, 'needs_attention');
+  assert.match(w.task.conflictRun.reason, /the worktree is not on/);
+});
+
 test('a resolution left half-done, with markers, with tests in red or a refused push: exactly as before', async () => {
   const cases = {
     half: { session: (w) => resolver(w, { finish: false }) },
