@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  alive, answers, freePort, waitFor, SKIP, SWEEP, makeSandbox, cleanup, startOldBoard, runPiped,
+  alive, answers, freePort, waitFor, SKIP, SWEEP, makeSandbox, cleanup, startOldBoard, runPiped, workerState,
 } from './restart-ps1-sandbox.mjs';
 
 describe('restart.ps1 while something else runs (sandbox)', { skip: SKIP }, () => {
@@ -30,17 +30,27 @@ describe('restart.ps1 while something else runs (sandbox)', { skip: SKIP }, () =
 
   test('a second restart while one runs is refused and leaves the first one intact', async () => {
     const port = await freePort();
-    const ctx = makeSandbox('overlap', port, { listenDelayMs: 8000 });
+    const ctx = makeSandbox('overlap', port, { listenGate: 'listen.gate' });
+    const gate = path.join(ctx.repo, 'listen.gate');
     try {
+      fs.writeFileSync(gate, '');
       await startOldBoard(ctx);
+      // The new board stays silent until the second restart has been refused, so
+      // the first one cannot finish before it, however slow PowerShell is.
+      fs.rmSync(gate);
       const log = path.join(ctx.repo, 'hfs-monitor.restart.log');
-      const first = runPiped(ctx, 'restart.ps1', ['-Port', String(port), '-StartTimeoutSeconds', '90', ...SWEEP]);
+      const first = runPiped(ctx, 'restart.ps1', ['-Port', String(port), '-StartTimeoutSeconds', '180',
+        // Below runPiped's limit: a worker that disappears is reported by the script itself.
+        '-FollowSeconds', '240', ...SWEEP]);
+      first.catch(() => {}); // awaited below; a failure before that must not be masked
       assert.ok(await waitFor(() => fs.existsSync(log) && /Reiniciando/.test(fs.readFileSync(log, 'utf8')), 60_000), 'the first worker started');
       const second = await runPiped(ctx, 'restart.ps1', ['-Port', String(port), ...SWEEP]);
       assert.equal(second.code, 1, second.output);
       assert.match(second.output, /Ya hay un reinicio en curso; este se descarta\./, second.output);
+      assert.ok(!fs.existsSync(path.join(ctx.repo, '.hfs-monitor.restart.result')), 'the first restart was still running');
+      fs.writeFileSync(gate, '');
       const r = await first;
-      assert.equal(r.code, 0, r.output);
+      assert.equal(r.code, 0, `${r.output}\n${workerState(ctx)}`);
       assert.match(r.output, /El tablero responde/, r.output);
       const text = fs.readFileSync(log, 'utf8');
       assert.match(text, /Reiniciando/);

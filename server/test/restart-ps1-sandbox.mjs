@@ -41,8 +41,12 @@ const srv = http.createServer((req, res) => {
   res.writeHead(404);
   res.end();
 });
-// listenDelayMs: a slow board, so two restarts can overlap.
-setTimeout(() => srv.listen(cfg.port, '127.0.0.1'), cfg.listenDelayMs || 0);
+// listenGate: the board stays silent until the test creates the file.
+const gate = cfg.listenGate && path.join(root, cfg.listenGate);
+(function open() {
+  if (gate && !fs.existsSync(gate)) { setTimeout(open, 100); return; }
+  srv.listen(cfg.port, '127.0.0.1');
+})();
 `;
 
 export const readPid = (ctx) => {
@@ -94,6 +98,16 @@ export async function startOldBoard(ctx) {
   return child;
 }
 
+/** What the detached worker left behind: the front alone cannot tell a dead worker from a slow one. */
+export function workerState(ctx) {
+  const read = (f) => {
+    try { return fs.readFileSync(path.join(ctx.repo, f), 'utf8').trim(); } catch (e) { return `(${e.code})`; }
+  };
+  const pid = readPid(ctx);
+  return `board pid ${pid} alive: ${pid > 0 && alive(pid)}\nresult: ${read('.hfs-monitor.restart.result')}`
+    + `\nworker log:\n${read('hfs-monitor.restart.log')}\nboard err log:\n${read('hfs-monitor.err.log')}`;
+}
+
 /** Runs a script with PIPED stdio and resolves on `close` (EOF on the pipes), not `exit`. */
 export function runPiped(ctx, script, args, timeoutMs = 300_000) {
   return new Promise((resolve, reject) => {
@@ -103,7 +117,7 @@ export function runPiped(ctx, script, args, timeoutMs = 300_000) {
     let output = '';
     child.stdout.on('data', (d) => { output += d; });
     child.stderr.on('data', (d) => { output += d; });
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`${script} did not close its pipes in ${timeoutMs} ms:\n${output}`)); }, timeoutMs);
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`${script} did not close its pipes in ${timeoutMs} ms:\n${output}\n${workerState(ctx)}`)); }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, output, ms: Date.now() - t0 }); });
   });
