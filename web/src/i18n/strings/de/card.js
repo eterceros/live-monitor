@@ -147,6 +147,13 @@ export default {
     ended: 'Der Zugang wurde geschlossen.',
     qrLabel: 'QR-Code, um {label} auf dem Handy zu öffnen',
     scan: 'Richten Sie die Handykamera auf den Code.',
+    waiting: 'Warten, bis das Handy den Code öffnet…',
+    arrived: 'Das Handy hat diesen Computer erreicht. Das erste Laden kann etwa 10 Sekunden dauern.',
+    late: {
+      lan: 'Das Handy ist noch nicht angekommen. Falls Sie den Code schon gescannt haben, lässt das Netz wahrscheinlich nicht zu, dass sich Geräte sehen, oder das Handy nutzt mobile Daten. Verbinden Sie es mit demselben WLAN wie diesen Computer.',
+      tailnet: 'Das Handy ist noch nicht angekommen. Falls Sie den Code schon gescannt haben, ist Tailscale auf dem Handy wahrscheinlich aus oder nutzt ein anderes Konto. Schalten Sie es ein und scannen Sie erneut.',
+    },
+    tryOther: 'Die andere Adresse verwenden: {address} ({name})',
     until: 'Aktiv bis {time}.',
     endsEarlier: 'Er schließt sich früher, wenn Sie die App stoppen oder das Board neu startet.',
     copy: 'Link kopieren',

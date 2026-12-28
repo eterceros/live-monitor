@@ -91,7 +91,7 @@ test('the addresses offered: private IPv4 only, the likeliest first', () => {
     Public: [v4('8.8.4.4'), v4('172.32.0.1'), v4('100.128.0.1'), v4('169.254.3.4')],
   });
   assert.deepEqual(list.map((a) => [a.address, a.kind]), [
-    ['192.168.1.20', 'lan'], ['100.72.3.4', 'lan'], ['100.101.1.2', 'tailnet'], ['100.90.1.2', 'tailnet'], ['172.20.0.1', 'virtual'], ['192.168.56.1', 'virtual'],
+    ['100.101.1.2', 'tailnet'], ['100.90.1.2', 'tailnet'], ['192.168.1.20', 'lan'], ['100.72.3.4', 'lan'], ['172.20.0.1', 'virtual'], ['192.168.56.1', 'virtual'],
   ]);
 });
 
@@ -101,7 +101,7 @@ test('off by default, and the card never carries the key', async () => {
   assert.equal(publicPhoneShare(task), null);
   const share = await open(task);
   assert.match(share.url, new RegExp(`^http://127\\.0\\.0\\.1:${share.port}${KEY_PATH}[\\w-]{22}$`));
-  assert.deepEqual(Object.keys(publicPhoneShare(task)).sort(), ['service', 'until']);
+  assert.deepEqual(Object.keys(publicPhoneShare(task)).sort(), ['arrived', 'service', 'until']);
   assert.doesNotMatch(JSON.stringify(task), new RegExp(share.url.split('/').pop()), 'nothing is written with the task');
 });
 
@@ -124,6 +124,25 @@ test('without the key nothing reaches the app; with it the page opens as its own
   assert.deepEqual(page.headers.getSetCookie(), ['a=1', 'b=2']);
   assert.equal(seen[0].headers.host, `127.0.0.1:${appPort}`, 'a dev server that checks Host accepts it');
   assert.equal(seen[0].headers['x-forwarded-host'], `127.0.0.1:${share.port}`);
+});
+
+test('it says when another device opens the code, once; not this machine, nor a wrong key', async () => {
+  const task = running();
+  const share = await open(task);
+  const from = (localAddress, path) => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: share.port, path, localAddress, agent: false }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+  });
+  const code = new URL(share.url).pathname;
+  const arrived = () => [phoneState(task).share.arrived, publicPhoneShare(task).arrived];
+  assert.equal(await from('127.0.0.1', code), 303);
+  assert.equal(await from('127.0.0.2', `${KEY_PATH}wrong`), 403);
+  assert.equal(await from('127.0.0.2', '/'), 403);
+  assert.deepEqual(arrived(), [false, false]);
+  assert.equal(await from('127.0.0.2', code), 303);
+  assert.equal(await from('127.0.0.2', code), 303);
+  assert.deepEqual(arrived(), [true, true]);
+  assert.equal(task.log.filter((l) => /another device opened the code/.test(l.line)).length, 1);
+  assert.equal((await open(task)).arrived, false, 'a new code waits again');
 });
 
 test('the app gets its own cookies, never the board’s nor the key', async () => {

@@ -146,6 +146,13 @@ export default {
     ended: 'Access was closed.',
     qrLabel: 'QR code to open {label} on the phone',
     scan: 'Point the phone’s camera at the code.',
+    waiting: 'Waiting for the phone to open the code…',
+    arrived: 'The phone has reached this computer. The first load can take about 10 seconds.',
+    late: {
+      lan: 'The phone has not arrived yet. If you already scanned the code, most likely the network does not let devices see each other, or the phone is on mobile data. Connect it to the same Wi-Fi as this computer.',
+      tailnet: 'The phone has not arrived yet. If you already scanned the code, most likely Tailscale is off on the phone or uses another account. Turn it on and scan again.',
+    },
+    tryOther: 'Use the other address: {address} ({name})',
     until: 'On until {time}.',
     endsEarlier: 'It closes earlier if you stop the app or the board restarts.',
     copy: 'Copy link',

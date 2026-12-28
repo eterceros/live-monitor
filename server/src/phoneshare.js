@@ -53,7 +53,8 @@ const VIRTUAL_NAME = /^(vethernet|docker|br-|veth|virbr|vmnet|vmware|vboxnet|vir
 const VIRTUAL_MAC = /^(0a:00:27|00:50:56|00:0c:29|00:15:5d)/i;
 
 /**
- * The addresses a phone could use, likeliest first. Only private ranges: a
+ * The addresses a phone could use, likeliest first: Tailscale's also works from
+ * mobile data and on a Wi-Fi that keeps devices apart. Only private ranges: a
  * public address would offer the app to the whole Internet, not to «this network».
  */
 export function phoneAddresses(interfaces = os.networkInterfaces()) {
@@ -66,7 +67,7 @@ export function phoneAddresses(interfaces = os.networkInterfaces()) {
       out.push({ address, name, kind: kind === 'lan' && (VIRTUAL_NAME.test(name) || VIRTUAL_MAC.test(mac ?? '')) ? 'virtual' : kind });
     }
   }
-  const rank = { lan: 0, tailnet: 1, virtual: 2 };
+  const rank = { tailnet: 0, lan: 1, virtual: 2 };
   return out.sort((a, b) => rank[a.kind] - rank[b.kind]);
 }
 
@@ -182,11 +183,11 @@ store.on('task', (task) => {
   if (why) close(share, why);
 });
 
-/** What every card may know: that it is on and until when. Never the key. */
+/** What every card may know: that it is on, until when, and whether another device used the code. Never the key. */
 export function publicPhoneShare(task) {
   if (!shares.size) return null;
   const share = shares.get(keyOf(task));
-  return share ? { service: share.service, until: share.until } : null;
+  return share ? { service: share.service, until: share.until, arrived: share.arrived } : null;
 }
 
 /** What the dialog shows. The URL carries the key: only for who already passed the board's guard. */
@@ -208,7 +209,7 @@ export function phoneState(task) {
     platform: process.platform,
     share: share ? {
       service: share.service, label: share.label, address: share.address, kind: share.kind, network: share.network,
-      port: share.port, url: urlOf(share), until: share.until, openPort: share.openPort,
+      port: share.port, url: urlOf(share), until: share.until, openPort: share.openPort, arrived: share.arrived,
     } : null,
   };
 }
@@ -258,6 +259,7 @@ export async function openPhoneShare(task, { service, address, minutes = DEFAULT
       target: { href: svc.url, origin: target.origin, host: target.host, hostname: target.hostname, port: Number(target.port) },
       key: randomBytes(16).toString('base64url'),
       until: phoneHooks.now() + minutes * 60_000,
+      arrived: false,
       sockets: new Set(),
     };
     share.server = relay(share);
@@ -286,6 +288,18 @@ export async function openPhoneShare(task, { service, address, minutes = DEFAULT
   } finally {
     opening.delete(taskKey);
   }
+}
+
+/**
+ * The code was opened from another device: said once, and the log line pushes it
+ * to the board's pages. A connection of this machine to its own address comes
+ * from that same address.
+ */
+function arrive(share, from) {
+  if (share.arrived || from === share.address) return;
+  share.arrived = true;
+  const task = store.get(share.taskKey);
+  if (task) store.addLog(task, 'stack', `phone access to ${share.label}: another device opened the code`);
 }
 
 /** Closes the share of a task; closing none is fine. */
@@ -347,6 +361,7 @@ function relay(share) {
     if (req.url.startsWith(KEY_PATH)) {
       if (!same(req.url.slice(KEY_PATH.length), share.key)) return say(res, 403, 'This code is no longer valid. Scan the current one.');
       admit(req.socket);
+      arrive(share, req.socket.remoteAddress);
       const left = Math.max(1, Math.floor((share.until - phoneHooks.now()) / 1000));
       res.writeHead(303, {
         location: '/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',

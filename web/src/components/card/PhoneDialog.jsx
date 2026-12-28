@@ -10,6 +10,8 @@ import { useStrings } from '../../i18n/useStrings.js';
 
 const CHROME_DOCS = 'https://developer.chrome.com/docs/devtools/remote-debugging/local-server';
 const INSPECT = 'chrome://inspect/#devices';
+/** How long the code is shown before saying why the phone may not be arriving. */
+export const LATE_MS = 20_000;
 
 /** The two PowerShell lines that open and close one port, for the person to run. The board runs neither. */
 export function firewallCommands({ port, kind }) {
@@ -53,6 +55,7 @@ export default function PhoneDialog({ task, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [note, setNote] = useState('');
+  const [late, setLate] = useState(null);   // the link nobody opened for LATE_MS
   const had = useRef(false);
 
   const take = (next) => {
@@ -62,8 +65,8 @@ export default function PhoneDialog({ task, onClose }) {
   };
   const failed = (e) => setError(t.errors[e.data?.code] ?? e.message);
 
-  // Read again when the card says something changed: it expired, the app stopped.
-  const mark = `${task.phoneShare?.until ?? ''}|${task.stack?.status ?? ''}`;
+  // Read again when the card says something changed: it expired, the phone arrived, the app stopped.
+  const mark = `${task.phoneShare?.until ?? ''}|${task.phoneShare?.arrived ?? ''}|${task.stack?.status ?? ''}`;
   useEffect(() => {
     let gone = false;
     api.phone(task.project, task.issue).then((s) => { if (!gone) take(s); }, (e) => { if (!gone) failed(e); });
@@ -91,6 +94,13 @@ export default function PhoneDialog({ task, onClose }) {
     } finally { setBusy(false); }
   };
   const share = state?.share ?? null;
+  const waitingOn = share && !share.arrived ? share.url : null;
+  useEffect(() => {
+    if (!waitingOn) return undefined;
+    const timer = setTimeout(() => setLate(waitingOn), LATE_MS);
+    return () => clearTimeout(timer);
+  }, [waitingOn]);
+
   const services = state?.services ?? [];
   const addresses = state?.addresses ?? [];
   // What was picked may be gone since (another network, another start).
@@ -104,12 +114,16 @@ export default function PhoneDialog({ task, onClose }) {
   const enable = () => run(() => api.phoneOpen(task.project, task.issue, {
     service: pickedService.name, address: pickedAddress.address, minutes: minutes ?? state.defaultMinutes, confirmPublic: accepted,
   }));
+  const disable = () => run(async () => { const next = await api.phoneClose(task.project, task.issue); had.current = false; return next; });
+  const isLate = waitingOn !== null && late === waitingOn;
+  const arrival = share?.arrived ? t.arrived : isLate ? t.late[share.kind] ?? t.late.lan : t.waiting;
+  // Only picked for the person: opening it goes through the same form, with its warning.
+  const other = isLate ? addresses.find((a) => a.address !== share.address && a.kind !== 'virtual') : null;
   const copy = async () => setNote((await copyText(share.url)) ? t.copied : t.copyFailed);
   const usb = services.find((s) => s.name === (share?.service ?? pickedService?.name));
 
   const footer = share ? (
-    <button type="button" className="btn btn-md btn-stop" disabled={busy}
-      onClick={() => run(async () => { const next = await api.phoneClose(task.project, task.issue); had.current = false; return next; })}>
+    <button type="button" className="btn btn-md btn-stop" disabled={busy} onClick={disable}>
       <Icon name="stop" /> {t.disable}
     </button>
   ) : (
@@ -169,6 +183,16 @@ export default function PhoneDialog({ task, onClose }) {
             <p className="phone-url">{share.url}</p>
             <button type="button" className="btn btn-sm" onClick={copy}><Icon name="copy" /> {t.copy}</button>
           </div>
+        </div>
+      )}
+      {share && (
+        <div className="phone-note">
+          <p role="status">{arrival}</p>
+          {other && (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { setAddress(other.address); disable(); }}>
+              {fill(t.tryOther, { address: other.address, name: other.name })}
+            </button>
+          )}
         </div>
       )}
       {(share?.network === 'public' || share?.network === 'unknown') && <p className="phone-note">{t.network[share.network]}</p>}

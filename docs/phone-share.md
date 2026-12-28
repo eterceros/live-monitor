@@ -4,6 +4,16 @@ While a task's app runs, the green band of its card has «On the phone». It ask
 which service, which network address of this machine and for how long (15, 60 or
 240 minutes), and shows a QR code. `server/src/phoneshare.js` does the work.
 
+Tailscale's address, if this machine has one, is offered first: it also works
+from mobile data and on a Wi-Fi that keeps devices apart. Then come the local
+networks. The board only reads the addresses; it never changes Tailscale.
+
+With the code on screen, the dialog says whether another device has opened it
+(a request with the key from an address that is not the share's own). After 20
+seconds without one it says the likely cause and offers the other address, which
+goes back to the form with its warnings. Once it arrives, the dialog says that
+the first load can take about 10 seconds: a development build is large.
+
 ## How it is reached
 
 The board opens one more listener, on the chosen address only, and relays HTTP

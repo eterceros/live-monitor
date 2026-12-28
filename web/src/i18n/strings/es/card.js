@@ -153,6 +153,13 @@ export default {
     ended: 'El acceso se cerró.',
     qrLabel: 'Código QR para abrir {label} en el teléfono',
     scan: 'Apunta la cámara del teléfono al código.',
+    waiting: 'Esperando a que el teléfono abra el código…',
+    arrived: 'El teléfono ya llegó a este computador. La primera carga puede tardar unos 10 segundos.',
+    late: {
+      lan: 'El teléfono todavía no ha llegado. Si ya escaneaste el código, lo más probable es que la red no deje que los equipos se vean entre sí o que el teléfono esté en datos móviles. Conéctalo a la misma wifi que este computador.',
+      tailnet: 'El teléfono todavía no ha llegado. Si ya escaneaste el código, lo más probable es que el teléfono no tenga Tailscale activo o use otra cuenta. Actívalo y escanea otra vez.',
+    },
+    tryOther: 'Usar la otra dirección: {address} ({name})',
     until: 'Activo hasta las {time}.',
     endsEarlier: 'Se cierra antes si paras la app o se reinicia el tablero.',
     copy: 'Copiar enlace',
