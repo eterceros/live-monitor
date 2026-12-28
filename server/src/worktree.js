@@ -417,8 +417,12 @@ export async function commitSubject(machine, wtPath, { base = DEFAULT_BASE, rang
  * `integrate: false` for a caller whose contract is to leave the branch as it
  * was when origin refuses (a move between machines): the rejection is then a
  * plain error, as it was before the merge was added.
+ *
+ * `replaceOwn: true` only for «Publish PR», which is the person's say-so: when
+ * all origin has are this branch's own versions from before the board rewrote
+ * it, they are replaced, with a lease on the commit just read.
  */
-export async function pushBranch(machine, wtPath, branch, { onLine, integrate = true } = {}) {
+export async function pushBranch(machine, wtPath, branch, { onLine, integrate = true, replaceOwn = false } = {}) {
   // Pushed as the project's GitHub account, or not at all (`gh-account.js`).
   // Only a local worktree can be asked; a runner's paths are not this machine's.
   if (machine.kind === 'local') await assertPushIdentity(wtPath);
@@ -433,7 +437,7 @@ export async function pushBranch(machine, wtPath, branch, { onLine, integrate = 
   // or someone else pushing). Never forced here: the only thing done on its own
   // is to bring them in with a merge, which loses nothing and leaves the next
   // push a fast-forward. A forced push is a person's decision, with a lease.
-  const remoteOnly = await integrateRemoteBranch(machine, wtPath, branch, { onLine });
+  const remoteOnly = await integrateRemoteBranch(machine, wtPath, branch, { onLine, replaceOwn });
   const again = await push();
   if (!again.ok) throw new Error(`git push failed: ${again.stderr}`);
   return { merged: true, remoteOnly };
@@ -461,7 +465,7 @@ export async function remoteOnlyCommits(machine, wtPath, branch) {
  * the merge is aborted (the worktree is left as it was) and the error carries
  * the commits and files involved: the person decides, nothing is overwritten.
  */
-async function integrateRemoteBranch(machine, wtPath, branch, { onLine } = {}) {
+async function integrateRemoteBranch(machine, wtPath, branch, { onLine, replaceOwn = false } = {}) {
   const fetched = await machine.exec('git', ['fetch', 'origin', branch], {
     cwd: wtPath, onLine, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
   });
@@ -470,9 +474,24 @@ async function integrateRemoteBranch(machine, wtPath, branch, { onLine } = {}) {
   // bring back, twice, the commits that were rebased or squashed.
   const old = await machine.exec('git', [RO, 'for-each-ref', `--contains=refs/remotes/origin/${branch}`, '--format=%(refname)', `${BACKUP_PREFIX}${branch}/`], { cwd: wtPath });
   if (old.ok && old.stdout.trim()) {
+    if (replaceOwn) {
+      const expected = await resolveRef(machine, wtPath, `refs/remotes/origin/${branch}`);
+      const head = await localBranchSha(machine, wtPath, branch);
+      if (!head) throw new Error(`git push failed: could not read ${branch}`);
+      onLine?.(`origin/${branch} only has this branch from before it was rewritten (${lines(old.stdout).pop()}): replacing it, with a lease on ${String(expected).slice(0, 8)}`);
+      await forcePushBranch(machine, wtPath, branch, { head, expected, onLine });
+      return [];
+    }
     throw Object.assign(new Error(`git push rejected: origin/${branch} still has the history this branch had before it was rewritten; it was not merged back and nothing was forced. Use «Rebase + squash» to replace it, or go back to ${lines(old.stdout).pop()}`), { code: 'PUSH_DIVERGED' });
   }
   const remoteOnly = await remoteOnlyCommits(machine, wtPath, branch);
+  // The same old history with somebody's commits on top: a merge would bring it back too.
+  const added = await machine.exec('git', [RO, 'rev-list', '--reverse', `refs/remotes/origin/${branch}`, '--not', 'HEAD', `--glob=${BACKUP_PREFIX}${branch}/*`], { cwd: wtPath });
+  const theirs = added.ok ? lines(added.stdout) : [];
+  if (theirs.length && theirs.length < remoteOnly.length) {
+    const tip = await resolveRef(machine, wtPath, `refs/remotes/origin/${branch}`);
+    throw Object.assign(new Error(`git push rejected: origin/${branch} has the history this branch had before it was rewritten plus ${theirs.length} newer commit(s); nothing was merged or forced. In the worktree, bring those over with «git cherry-pick ${theirs.map((s) => s.slice(0, 10)).join(' ')}», replace origin's branch with «git push --force-with-lease=${branch}:${tip} origin ${branch}», and press the button again`), { code: 'PUSH_DIVERGED', remoteOnly });
+  }
   const who = [...new Set(remoteOnly.map((c) => c.author))].join(', ');
   onLine?.(`push rejected: origin/${branch} has ${remoteOnly.length} commit(s) this branch lacks${who ? ` (by ${who})` : ''}; merging them in, nothing is forced`);
   const m = await machine.exec('git', ['merge', '--no-edit', '-m', `Merge origin/${branch} into ${branch}`, `origin/${branch}`], {

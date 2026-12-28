@@ -13,7 +13,7 @@ import {
   remoteOnlyCommits, branchesContaining, squashOnMain, moveBranchTo, saveBackup, forcePushBranch, sameTree, trackedChanges, RO,
 } from './worktree.js';
 import {
-  gitBusyReason, gitMutex, movingReason, isPublished, carryMarks, startRewriteResolution, refreshBranchStatus,
+  gitBusyReason, gitMutex, movingReason, isPublished, carryMarks, startRewriteResolution, refreshBranchStatus, restoreInterruptedRebase,
   tunedSession, withInfraRetries, markRunning, mayPush, assertMayPush, mergeHooks, ghGateHooks, noGitHubWriteHooks,
 } from './pipeline.js';
 import { combineMessages, completeMessage, parseMessage, MESSAGE_MAX } from './squashmessage.js';
@@ -159,6 +159,7 @@ const fallbackOf = (task, at) => combineMessages(at.messages, { issue: task.issu
 
 /** What the dialog shows: the facts, and a message made of the commits until the agent's arrives. */
 export async function checkRewrite(task) {
+  if (task.conflictRun?.restore) await restoreInterruptedRebase(task);
   const at = await inspect(task);
   return {
     branch: at.branch, base: at.base, head: at.head, remoteSha: at.remoteSha, published: at.published,
@@ -214,6 +215,7 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
   if (!typed) throw refuse('no_message', 'the commit needs a message');
   if (typed.length > MESSAGE_MAX) throw refuse('no_message', `the message is over ${MESSAGE_MAX} characters`);
 
+  if (task.conflictRun?.restore) await restoreInterruptedRebase(task);
   assertTaskFree(task);
   // Held from here to the push: no pipeline, chat push or sync starts in between.
   const key = keyOf(task);
@@ -232,7 +234,14 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
     const backup = await saveBackup(machine, cwd, branch, at.head);
     // A chat may have started while git was being asked.
     assertTaskFree(task, { mine: true });
-    await moveBranchTo(machine, cwd, next);
+    // On disk before the branch moves: a board that dies before the push finishes it, or undoes this.
+    const before = task.conflictRun ?? null;
+    if (at.remoteSha) {
+      task.conflictRun = { ...before, restore: { head: at.head, backup, pushing: next, expected: at.remoteSha, clean: true } };
+      store.touch(task);
+      store.flush();
+    }
+    await moveBranchTo(machine, cwd, next).catch((e) => { task.conflictRun = before; store.touch(task); throw e; });
     if (at.remoteSha) {
       try {
         await withInfraRetries(task, 'merge', 'the push', async () => {
@@ -241,9 +250,12 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
         });
       } catch (e) {
         await putBack(task, at, next, backup);
+        task.conflictRun = before;
+        store.touch(task);
         throw Object.assign(new Error(`origin did not take the rewritten branch, so it is back as it was: ${e.message}`), { status: 409, code: 'push_failed' });
       }
     }
+    task.conflictRun = before;
     carryMarks(task, at.head, next, { same });
     store.addLog(task, 'merge', `rebase + squash: ${at.commits.length} commit(s) are now ${next.slice(0, 8)} on origin/${base}`
       + `${at.remoteSha ? ', pushed with a lease' : '; nothing was pushed'}; `

@@ -467,7 +467,8 @@ test('the Push button and the machine change are refused, saying so', async () =
 
 test('no new place that pushes or opens a PR goes unnoticed', () => {
   // A new one must ask `localready.js` first, then be added here.
-  const known = { 'pipeline.js': 1, 'worktree.js': 1 };
+  // Two in worktree.js: the plain push and the forced one, whose callers ask `assertMayPush`.
+  const known = { 'pipeline.js': 1, 'worktree.js': 2 };
   const dir = path.resolve(import.meta.dirname, '..', 'src');
   const found = {};
   for (const name of readdirSync(dir).filter((f) => f.endsWith('.js'))) {
@@ -523,6 +524,7 @@ test('resolved and tested, it goes back to resting and nothing is pushed', async
   const calls = [];
   let head = 'h0';
   Object.assign(conflictHooks, {
+    isPublished: async () => true,   // origin has the branch: merged, and held all the same
     isProjectWorktree: async () => true, resolveRef: async () => 'm1', mergeBlockers: async () => ({ blocked: false }),
     analyzeMerge: async () => ({ mainSha: 'm1', behind: 1, clean: false, conflicts: ['a.js'] }),
     getIssue: async (issue) => ({ number: issue, title: 'Issue', body: 'x' }),
@@ -545,7 +547,7 @@ test('resolved and tested, it goes back to resting and nothing is pushed', async
   assert.deepEqual(calls, ['test']);
   assert.equal(task.state, 'local_ready');
   assert.equal(task.localReady.publish, false);
-  assert.ok(logged(task, /not pushed/));
+  assert.ok(logged(task, /nothing was pushed/));
 });
 
 // --- Restart ----------------------------------------------------------------------------------
@@ -590,7 +592,7 @@ test('with a real origin: resting leaves no branch there, publishing leaves exac
     headCommit: headOf,
     fixPhase: async () => { writeFileSync(path.join(work, 'a.txt'), 'two\n'); git(work, 'commit', '-am', 'fix: two'); },
     draftPrPhase: async (t, issue) => pipeline.draftPrPhase(t, issue, prSteps([], {
-      pushBranch: () => pushBranch(M, work, t.branch, {}),
+      pushBranch: (m, cwd, branch, options) => pushBranch(M, work, branch, options),
       localBranchSha: headOf,
       remoteBranchSha: async () => onOrigin().split(/\s/)[0],
       commitSubject: async () => git(work, 'log', '-1', '--format=%s'),
@@ -609,4 +611,18 @@ test('with a real origin: resting leaves no branch there, publishing leaves exac
   assert.equal(task.localReady?.error, undefined);
   assert.equal(task.state, 'pr_draft');
   assert.equal(onOrigin().split(/\s/)[0], await headOf());
+
+  // Origin has the branch from before the board rewrote it: only the click replaces it.
+  const old = await headOf();
+  Object.assign(task, { state: 'local_ready', localReady: { at: 'x', publish: false }, prNumber: null, prUrl: null, prs: [] });
+  git(work, 'update-ref', `refs/board-backup/${task.branch}/20260101000000000`, old);
+  git(work, 'commit', '--amend', '-m', 'fix: two, rewritten');
+  task.e2ePassedAt = await headOf();
+  await assert.rejects(pipeline.pushNow(keyOf(task)));
+  assert.equal(onOrigin().split(/\s/)[0], old);
+  await publishLocal(keyOf(task));
+  await settled(task);
+  assert.equal(task.localReady?.error, undefined);
+  assert.equal(onOrigin().split(/\s/)[0], await headOf());
+  assert.notEqual(await headOf(), old);
 });

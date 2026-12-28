@@ -47,6 +47,8 @@ const run = (args, cwd) => execFileSync('git', args, { cwd, stdio: 'pipe' }).toS
   run(['config', 'user.email', 'other@example.com'], at('other'));
 }
 
+/** The projects of the running test: a test can have more than one world. */
+let projects = [];
 function world({ branchFile = 'mine.txt', commits = ['feat: one', 'fix: two\n\nWhy two.', 'fix: three'] } = {}) {
   n += 1;
   const root = tempDir('hfsmon-rewrite-');
@@ -74,7 +76,8 @@ function world({ branchFile = 'mine.txt', commits = ['feat: one', 'fix: two\n\nW
   };
   commits.forEach((m, i) => w.commit(m, branchFile, `${branchFile === 'shared.txt' ? 'one\nMINE' : 'mine'} ${i}\nthree\n`));
   const project = `p${n}`;
-  saveProjects([{ id: project, name: project, repo: `o/${project}`, repoPath: at('repo'), worktreeRoot: root, baseBranch: 'main', assignee: 'me', reviewer: null, overrides: { e2e: null, stack: null } }]);
+  projects.push({ id: project, name: project, repo: `o/${project}`, repoPath: at('repo'), worktreeRoot: root, baseBranch: 'main', assignee: 'me', reviewer: null, overrides: { e2e: null, stack: null } });
+  saveProjects(projects);
   w.task = store.addTask({ number: n, title: 'The thing', labels: [], url: `https://x/${n}`, closed: false }, project);
   Object.assign(w.task, { state: 'pr_draft', branch, worktreePath: at('wt') });
   w.task.chats[0].sessionId = 's';
@@ -85,14 +88,18 @@ function world({ branchFile = 'mine.txt', commits = ['feat: one', 'fix: two\n\nW
 
 const real = { ...rewriteHooks };
 const realConflict = { ...conflictHooks };
+const realHeld = pushGate.held;
 before(() => settings.update({ autoStart: false }));
 beforeEach(() => {
+  projects = [];
+  // A conflict left by an earlier test, whose project is gone, would stop the tick before it reaches this one's.
+  for (const t of store.all()) t.branchStatus = null;
   Object.assign(rewriteHooks, real, { openPrsInto: async () => [], currentLogin: async () => 'me' });
   Object.assign(conflictHooks, realConflict, {
     getIssue: async (issue) => ({ number: issue, title: 'Issue', body: 'x' }), testPhase: async () => {},
   });
 });
-after(() => { pushGate.held = () => false; Object.assign(rewriteHooks, real); Object.assign(conflictHooks, realConflict); saveProjects([]); });
+after(() => { pushGate.held = realHeld; Object.assign(rewriteHooks, real); Object.assign(conflictHooks, realConflict); saveProjects([]); });
 const settled = async (task) => {
   // Dozens of git processes: on a busy Windows machine that is minutes, not seconds.
   const until = Date.now() + 10 * 60_000;
@@ -300,6 +307,23 @@ test('an ordinary push after a rewrite never merges the old history back', async
   assert.equal(w.remote(), old);
 });
 
+test('publishing over the history from before a rewrite: replaced when it is all ours, explained when somebody added to it', async () => {
+  const rewrite = async (w) => {
+    await wt.saveBackup(M, w.wt, w.branch, w.head());
+    await wt.moveBranchTo(M, w.wt, await wt.squashOnMain(M, w.wt, { mainSha: w.main(), message: 'feat: one' }));
+  };
+  const ours = world(); ours.push(); await rewrite(ours);
+  await wt.pushBranch(M, ours.wt, ours.branch, { replaceOwn: true });
+  assert.equal(ours.remote(), ours.head());
+  assert.equal(ours.own(), 1);
+
+  const added = world(); added.push(); await rewrite(added);
+  const [head, theirs] = [added.head(), added.outsiderPushes()];
+  await assert.rejects(wt.pushBranch(M, added.wt, added.branch, { replaceOwn: true }), (e) => e.code === 'PUSH_DIVERGED'
+    && e.message.includes(`cherry-pick ${theirs.slice(0, 10)}»`) && e.message.includes(`--force-with-lease=${added.branch}:${theirs}`));
+  assert.deepEqual([added.head(), added.remote()], [head, theirs]);
+});
+
 // --- refusals ------------------------------------------------------------------------
 
 test('refused, touching nothing: origin ahead, others\' commits, stacked branches or PRs, unsaved work, busy, finished, moving', async () => {
@@ -486,6 +510,134 @@ test('a restart in the middle of a rebase: the next check puts the branch back; 
   assert.equal(z.task.fixedAt, next);
 });
 
+/** A conflicting branch whose rebase a restart cut at the conflict. */
+async function cutRebase() {
+  const w = world({ branchFile: 'shared.txt', commits: ['feat: one'] });
+  w.mainMoves('shared.txt', 'one\nTHEIRS\nthree\n');
+  const old = w.head();
+  const backup = await wt.saveBackup(M, w.wt, w.branch, old);
+  try { w.git(['rebase', 'origin/main']); } catch { /* conflict */ }
+  w.task.conflictRun = { status: 'interrupted', from: 'pr_draft', restore: { head: old, backup } };
+  return { ...w, old, backup };
+}
+const said = (w, re) => w.task.log.some((l) => re.test(l.line));
+
+test('a cut rebase with a chat or an agent in the worktree is left alone, and the log says where the backup is', async () => {
+  const cases = {
+    chat: (w) => { w.task.chats[0].busy = true; return () => { w.task.chats[0].busy = false; }; },
+    demo: (w) => { w.task.demoBusy = true; return () => { w.task.demoBusy = false; }; },
+    chatEnded: (w) => { w.task.conflictRun.restore.touched = true; return () => {}; },
+  };
+  for (const [name, busy] of Object.entries(cases)) {
+    const w = await cutRebase();
+    w.write('shared.txt', 'half resolved\n');
+    const free = busy(w);
+    await pipeline.refreshBranchStatus(w.task, { includeBusy: true });
+    free();
+    assert.equal(w.task.conflictRun.restore, null, name);
+    assert.ok(said(w, new RegExp(w.backup)), name);
+    await pipeline.refreshBranchStatus(w.task);
+    assert.equal(await wt.rebaseInProgress(M, w.wt), true, name);
+    assert.equal(w.read('shared.txt'), 'half resolved\n', name);
+  }
+});
+
+test('a cut rebase somebody finished or committed on is never reset; one that did not move since is', async () => {
+  const finished = await cutRebase();
+  finished.write('shared.txt', 'one\nBOTH\nthree\n');
+  finished.git(['add', 'shared.txt']);
+  finished.git(['-c', 'core.editor=true', 'rebase', '--continue']);
+  const midway = await cutRebase();
+  midway.write('shared.txt', 'one\nBOTH\nthree\n');
+  midway.git(['add', 'shared.txt']);
+  midway.git(['commit', '-m', 'by hand']);
+  for (const w of [finished, midway]) {
+    const theirs = w.head();
+    w.task.conflictRun.restore.cutAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    await pipeline.refreshBranchStatus(w.task);
+    assert.equal(w.head(), theirs);
+    assert.equal(w.task.conflictRun.restore, null);
+    assert.ok(said(w, new RegExp(w.backup)));
+  }
+  // The run's own commits: nothing moved HEAD after its last sign of life.
+  finished.task.conflictRun.restore = { head: finished.old, backup: finished.backup, cutAt: new Date(Date.now() + 5000).toISOString() };
+  await pipeline.refreshBranchStatus(finished.task);
+  assert.equal(finished.head(), finished.old);
+});
+
+test('boot: a resolution cut in any of its states keeps when it was last alive, and that time never grows', () => {
+  const w = world();
+  for (const state of ['resolving_conflicts', 'testing']) {
+    Object.assign(w.task, { state, conflictRun: { status: 'resolving', from: 'pr_draft', restore: { head: 'a', backup: 'b' } }, updatedAt: '2026-12-01T00:00:00.000Z' });
+    store.persist(w.task);
+    store.flush();
+    const boot = () => { const s = new store.constructor(); return Object.values(s.tasks).find((t) => t.issue === w.task.issue); };
+    const t = boot();
+    assert.deepEqual([t.conflictRun.status, t.conflictRun.restore.cutAt], ['interrupted', '2026-12-01T00:00:00.000Z'], state);
+    assert.equal(boot().conflictRun.restore.cutAt, t.conflictRun.restore.cutAt);
+  }
+});
+
+/** A published branch as a crash between moving it and the forced push leaves it: what the board had on disk is put back. */
+async function cutRewrite() {
+  const w = world();
+  w.publish();
+  const old = w.head();
+  let saved;
+  writeFileSync(path.join(w.origin, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const flush = store.flush;
+  store.flush = function (...a) { saved ??= structuredClone(w.task.conflictRun); return flush.apply(this, a); };
+  try { await assert.rejects(w.run(), refusedWith('push_failed')); } finally { store.flush = flush; }
+  assert.equal(w.task.conflictRun, null, 'a branch put back leaves nothing pending');
+  writeFileSync(path.join(w.origin, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const next = saved.restore.pushing;
+  await wt.moveBranchTo(M, w.wt, next);
+  w.task.conflictRun = saved;
+  w.task.fixedAt = old;
+  return { ...w, old, next };
+}
+
+test('a restart between the rewrite and its push: the next check or button finishes it with the same lease', async () => {
+  const actions = {
+    poll: (w) => pipeline.refreshBranchStatus(w.task),
+    dialog: (w) => checkRewrite(w.task),
+    push: (w) => pipeline.pushNow(w.task.id ?? `${w.task.project}#${w.task.issue}`),
+  };
+  for (const [name, act] of Object.entries(actions)) {
+    const w = await cutRewrite();
+    w.task.chats[0].busy = true;
+    await pipeline.refreshBranchStatus(w.task, { includeBusy: true });
+    assert.deepEqual([w.remote(), w.head()], [w.old, w.next], `${name}: it waits for the chat`);
+    w.task.chats[0].busy = false;
+    await act(w);
+    assert.deepEqual([w.remote(), w.head()], [w.next, w.next], name);
+    assert.equal(w.task.conflictRun.restore, null, name);
+    assert.equal(w.task.fixedAt, w.next, name);
+  }
+});
+
+test('a cut rewrite is never forced on an origin that moved, refuses it, or that the task may not reach: the branch goes back', async () => {
+  const moved = await cutRewrite();
+  const theirs = moved.outsiderPushes();
+  await pipeline.refreshBranchStatus(moved.task);
+  assert.deepEqual([moved.remote(), moved.head(), moved.task.conflictRun.restore], [theirs, moved.old, null]);
+
+  const refused = await cutRewrite();
+  writeFileSync(path.join(refused.origin, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await pipeline.refreshBranchStatus(refused.task);
+  assert.deepEqual([refused.remote(), refused.head(), refused.task.conflictRun.restore], [refused.old, refused.old, null]);
+
+  const held = await cutRewrite();
+  Object.assign(held.task, { prNumber: null, prs: [], state: 'local_ready', localReady: { at: 'x', publish: false } });
+  await pipeline.refreshBranchStatus(held.task);
+  assert.deepEqual([held.remote(), held.head(), held.task.conflictRun.restore], [held.old, held.old, null]);
+
+  const later = await cutRewrite();
+  const mine = later.commit('later', 'later.txt', 'x\n');
+  await pipeline.refreshBranchStatus(later.task);
+  assert.deepEqual([later.remote(), later.head(), later.task.conflictRun.restore], [later.old, mine, null]);
+});
+
 test('carryMarks: only what was recorded on the replaced commit moves, and what a reviewer saw never does', () => {
   const task = { fixedAt: 'a', e2ePassedAt: 'z', demoAt: 'a', qa: { passedAt: 'a', ranAtHead: 'y' }, changeRequests: [{ reviewedAt: 'a' }], chats: [{ lastSeenSha: 'a' }] };
   carryMarks(task, 'a', 'b', { same: true });
@@ -518,7 +670,35 @@ test('held: a task not to be published is never pushed, even with its branch on 
     assert.equal(w.task.conflictRun?.status, 'resolved', w.task.conflictRun?.reason);
     assert.equal(w.merges(), 1);
     assert.equal(w.remote(), old);
-  } finally { process.env.HFSMON_NO_AUTOSTART = '1'; pushGate.held = () => false; }
+  } finally { process.env.HFSMON_NO_AUTOSTART = '1'; pushGate.held = realHeld; }
+});
+
+test('an unpublished task whose branch is on origin: neither its conflict resolution nor «Rebase + squash» pushes it', async () => {
+  // The real gate, not a stub: the mark of `localready.js` is what holds it.
+  const w = world({ branchFile: 'shared.txt', commits: ['feat: one'] });
+  w.push();
+  const old = w.remote();
+  Object.assign(w.task, { state: 'local_ready', localReady: { at: 'x', publish: false }, resolveConflicts: 'on', mode: 'auto' });
+  const refused = () => assert.rejects(runRewrite(w.task, { message: 'x', head: w.head(), remoteSha: old, confirmPublished: true }), refusedWith('held'));
+  await refused();
+  w.mainMoves('shared.txt', 'one\nTHEIRS\nthree\n');
+  await refused();
+  conflictHooks.runClaude = async () => {
+    try { w.git(['merge', 'origin/main']); } catch { /* conflict */ }
+    w.write('shared.txt', 'one\nBOTH\nthree\n');
+    w.git(['commit', '-am', 'Merge']);
+    return { ok: true, resultText: '', toolCounts: {} };
+  };
+  process.env.HFSMON_NO_AUTOSTART = '0';
+  try {
+    await pipeline.refreshBranchStatus(w.task);
+    await new Promise((r) => setTimeout(r, 100));
+    await settled(w.task);
+  } finally { process.env.HFSMON_NO_AUTOSTART = '1'; }
+  assert.equal(w.task.conflictRun?.status, 'resolved', w.task.conflictRun?.reason);
+  assert.equal(w.task.state, 'local_ready');
+  await refused();
+  assert.equal(w.remote(), old);
 });
 
 test('while the rewrite runs the task is busy for everybody else, and free afterwards', async () => {

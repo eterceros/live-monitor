@@ -220,6 +220,7 @@ class Store extends EventEmitter {
     // A crash mid-phase leaves tasks stranded in a running state; on boot,
     // park them in error so the user can hit "retry" deliberately.
     for (const t of Object.values(this.tasks)) {
+      const lastSeen = t.updatedAt ?? null;
       migrateTask(t);
       migrateChats(t);
       resetChatsOnBoot(t);
@@ -260,6 +261,10 @@ class Store extends EventEmitter {
       // A conflict resolution the restart cut: the branch is back to what it
       // was (the next poll re-measures it), and the task returns to the state
       // it rested in. Not an error: nothing the person asked for was lost.
+      // Also from the tests it runs, where the card says `testing`: `cutAt` is its last sign of life.
+      if (t.conflictRun?.status === 'resolving' && t.conflictRun.restore) {
+        t.conflictRun = { ...t.conflictRun, status: 'interrupted', restore: { ...t.conflictRun.restore, cutAt: lastSeen } };
+      }
       if (t.state === 'resolving_conflicts') {
         t.state = t.conflictRun?.from ?? (isUnpublished(t) ? 'local_ready' : 'pr_draft');
         if (t.conflictRun) t.conflictRun = { ...t.conflictRun, status: 'interrupted', reason: 'the board restarted during the resolution' };

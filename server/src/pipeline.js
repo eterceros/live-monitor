@@ -2234,8 +2234,12 @@ export async function bringMain(task, { reason = 'on request' } = {}) {
   if (!task.branch || !(await isProjectWorktree(machineOf(task), task.worktreePath))) {
     return { merged: false, behind: null, conflicts: [], blocked: 'this task has no valid worktree' };
   }
+  if (task.conflictRun?.restore) await restoreInterruptedRebase(task);
   const busy = gitBusyReason(task);
   if (busy) return { merged: false, behind: null, conflicts: [], blocked: busy };
+  if (task.conflictRun?.restore) {
+    return { merged: false, behind: null, conflicts: [], blocked: 'a rewrite the restart cut is still to be settled: try again' };
+  }
 
   return gitMutex.runExclusive(task.worktreePath, async () => {
     if (await mergeInProgress(machineOf(task), task.worktreePath)) {
@@ -2478,7 +2482,7 @@ export function conflictTick() {
       wanted: resolveConflictsWanted(task),
       canAuto: canAutoStart(task),
       held: Boolean(movingReason(task)),
-      busy: Boolean(gitBusyReason(task)),
+      busy: Boolean(gitBusyReason(task) || task.conflictRun?.restore),
       dirty: task.branchStatus.dirty > 0,
       mainSha: task.branchStatus.mainSha ?? null,
       files: task.branchStatus.conflictFiles ?? [],
@@ -2507,41 +2511,100 @@ function noteConflictSkipped(task, { reason, say }) {
 }
 
 /**
- * Undoes a rebase the board was in the middle of when it stopped: the worktree
- * is left half-way, and nothing else would ever put it back. Not when the
- * rewritten branch had already reached origin: then it is the good one.
+ * Settles a rebase or a rewrite the board was in the middle of when it stopped:
+ * nothing else would ever do it.
+ *
+ * Rewritten and only the push missing: it is pushed under the lease the person
+ * confirmed, or the branch goes back. Cut half-way: undone, but only while what
+ * is there is what the run left. With a chat or an agent at work there, or
+ * commits made since, nothing is touched and the log says where the backup is.
  */
-async function restoreInterruptedRebase(task) {
+export async function restoreInterruptedRebase(task) {
   const run = task.conflictRun;
-  if (!run?.restore || running.has(keyOf(task))) return;
-  const { head, pushing, marks } = run.restore;
+  if (!run?.restore) return;
+  const key = keyOf(task);
+  if (running.has(key)) {
+    // Another run works in the worktree the restart left half-way: it is its now.
+    if (run.status === 'interrupted' && ACTIVE_STATES.includes(task.state)) run.restore.touched = true;
+    return;
+  }
+  const { head, backup, pushing, expected, marks, clean } = run.restore;
   const machine = machineOf(task);
   const cwd = task.worktreePath;
-  await gitMutex.runExclusive(cwd, async () => {
-    if (!task.conflictRun?.restore) return;
-    const midway = await rebaseInProgress(machine, cwd);
-    const now = await headCommit(machine, cwd);
-    if (pushing) {
-      const remote = await machine.exec('git', ['ls-remote', 'origin', `refs/heads/${task.branch}`], { cwd, timeoutMs: 60_000, env: { GIT_TERMINAL_PROMPT: '0' } });
-      if (!remote.ok) return;   // origin does not answer: asked again at the next check
-      if (remote.stdout.split(/\s/)[0] === pushing) {
-        carryMarks(task, head, pushing, { same: await sameTree(machine, cwd, head, pushing) });
-        task.conflictRun = { ...run, restore: null, rewrite: null, status: 'resolved' };
-        store.addLog(task, 'merge', 'the rewritten branch had reached origin before the board restarted: it stays');
-        store.touch(task);
-        return;
-      }
-    }
-    // Files edited since then and no rebase under way: somebody took over, and a reset would lose it.
-    const edited = !midway && (await trackedChanges(machine, cwd)).length > 0;
-    const ok = (now === head && !midway) || (!edited && await rollbackRebaseAttempt(machine, cwd, { branch: task.branch, headBefore: head }));
-    if (ok) Object.assign(task, marks);
-    task.conflictRun = { ...run, restore: null, rewrite: null };
-    store.addLog(task, 'merge', ok
-      ? `the rebase the restart cut was undone: ${task.branch} is back at ${head.slice(0, 8)}`
-      : `⚠️ the restart cut a rebase and the worktree has other changes now: the branch as it was is ${run.restore.backup}`);
+  const busy = () => gitBusyReason(task, { mine: true });
+  const done = (line, status = run.status) => {
+    task.conflictRun = { ...run, restore: null, rewrite: null, status };
+    store.addLog(task, 'merge', line);
     store.touch(task);
-  });
+  };
+  running.add(key);   // no run starts between the checks and the reset
+  try {
+    await gitMutex.runExclusive(cwd, async () => {
+      const midway = await rebaseInProgress(machine, cwd);
+      const now = await headCommit(machine, cwd);
+      const on = (await machine.exec('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd })).stdout.trim() === `refs/heads/${task.branch}`;
+      if (pushing) {
+        const remote = await machine.exec('git', ['ls-remote', 'origin', `refs/heads/${task.branch}`], { cwd, timeoutMs: 60_000, env: { GIT_TERMINAL_PROMPT: '0' } });
+        if (!remote.ok) return;   // origin does not answer: asked again at the next check
+        const theirs = remote.stdout.split(/\s/)[0];
+        const pushed = async (line) => {
+          carryMarks(task, head, pushing, { same: await sameTree(machine, cwd, head, pushing) });
+          done(line, clean ? run.status : 'resolved');
+        };
+        if (theirs === pushing) return await pushed('the rewritten branch had reached origin before the board restarted: it stays');
+        if (on && !midway && now === pushing) {
+          if (busy()) return;   // whole as it is: it can wait
+          if (expected && theirs === expected && mayPush(task)) {
+            try {
+              await conflictHooks.forcePush(task, machine, cwd, { head: pushing, expected });
+              return await pushed(`the push the restart cut is done: ${task.branch} is ${pushing.slice(0, 8)} on origin too`);
+            } catch (e) {
+              if (!run.restore.told) store.addLog(task, 'merge', `⚠️ origin did not take the rewritten branch: ${reasonOf(e)}`);
+            }
+            if (busy()) return;
+          }
+          try {
+            await moveBranchTo(machine, cwd, head);   // keeps uncommitted files, or refuses
+          } catch (e) {
+            if (!run.restore.told) store.addLog(task, 'merge', `⚠️ could not put ${task.branch} back (${reasonOf(e)}): as it was, it is ${backup}; the next check tries again`);
+            run.restore.told = true;
+            return;
+          }
+          Object.assign(task, marks);
+          done(`the rewrite was not on origin and was undone: ${task.branch} is back at ${head.slice(0, 8)}`);
+          return;
+        }
+      }
+      let ok = on && !midway && now === head;
+      // Once there was something to push the run was done with the worktree: anything else there is somebody's.
+      if (!ok && !pushing && (on || midway) && !run.restore.touched && await leftByRun(task, { midway, now })) {
+        // Files edited since then and no rebase under way: somebody took over, and a reset would lose it.
+        const edited = !midway && (await trackedChanges(machine, cwd)).length > 0;
+        ok = !edited && !busy() && await rollbackRebaseAttempt(machine, cwd, { branch: task.branch, headBefore: head });
+      }
+      if (ok) Object.assign(task, marks);
+      done(ok
+        ? `the rebase the restart cut was undone: ${task.branch} is back at ${head.slice(0, 8)}`
+        : `⚠️ the restart cut a rebase, and the worktree is in use or has other changes now: it is left alone; the branch as it was is ${backup}`);
+    });
+  } finally {
+    running.delete(key);
+  }
+}
+
+/** Whether HEAD is where the interrupted run left it, and not somebody's later commit. */
+async function leftByRun(task, { midway, now }) {
+  const { head, at, cutAt } = task.conflictRun.restore;
+  if (now === head || now === at) return true;
+  const git = (args) => machineOf(task).exec('git', args, { cwd: task.worktreePath });
+  if (midway) {
+    const own = await git(['rev-list', '--count', 'HEAD', `^origin/${baseOf(task)}`]);
+    if (own.ok && own.stdout.trim() === '0') return true;   // stopped at its first commit
+  }
+  // `cutAt` is the run's last sign of life: HEAD has not moved since.
+  const moved = await git(['log', '-g', '-1', '--date=unix', '--format=%gd', 'HEAD']);
+  const s = Number(/@\{(\d+)\}/.exec(moved.stdout)?.[1] ?? NaN);
+  return Boolean(cutAt) && (s + 1) * 1000 <= Date.parse(cutAt);
 }
 
 /**
@@ -2669,7 +2732,8 @@ async function runConflictResolution(task) {
       ? conflictHooks.rollbackRebase(machine, cwd, { branch: task.branch, headBefore })
       : conflictHooks.rollback(machine, cwd, headBefore)).catch(() => false);
     if (restored) run.restore = null;
-    else store.addLog(task, 'merge', `⚠️ could not put the branch back at ${String(headBefore).slice(0, 8)}: check the worktree${run.restore ? ` (the branch as it was: ${run.restore.backup})` : ''}`);
+    else if (run.restore) run.restore.at = await conflictHooks.headCommit(machine, cwd).catch(() => null);
+    if (!restored) store.addLog(task, 'merge', `⚠️ could not put the branch back at ${String(headBefore).slice(0, 8)}: check the worktree${run.restore ? ` (the branch as it was: ${run.restore.backup})` : ''}`);
     return restored;
   };
 
@@ -2760,8 +2824,9 @@ async function runConflictResolution(task) {
     task.e2ePassedAt = head;
 
     if (rewrite?.expected) {
-      run.restore = { ...run.restore, pushing: head };
+      run.restore = { ...run.restore, pushing: head, expected: rewrite.expected };
       store.touch(task);
+      store.flush();
       await gitMutex.runExclusive(cwd, () => conflictHooks.forcePush(task, machine, cwd, { head, expected: rewrite.expected }));
     } else if (pushes) await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
   } catch (e) {
@@ -2778,7 +2843,7 @@ async function runConflictResolution(task) {
   const how = notes.length ? notes.join('\n') : verdict.conflicts.map((f) => `- \`${f}\``).join('\n');
   say(pushes
     ? `✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`
-    : `✅ **Resolved the conflict with origin/${base}, ${rebase ? 'with a rebase' : 'with a merge'}.**\n\n${how}\n\nThe tests that cover what changed passed. Nothing was pushed: ${isUnpublished(task) ? 'the task waits for «Publish PR»' : published ? 'the task is not to be published yet' : 'the branch is not published'}.`);
+    : `✅ **Resolved the conflict with origin/${base}, ${rebase ? 'with a rebase' : 'with a merge'}.**\n\n${how}\n\nThe tests that cover what changed passed. Nothing was pushed: ${isPublishing(task) ? 'the publication you asked for waits for the account quota and goes out by itself' : isUnpublished(task) ? 'the task waits for «Publish PR»' : published ? 'the task is not to be published yet' : 'the branch is not published'}.`);
   store.touch(task);
 }
 
@@ -2791,6 +2856,7 @@ export async function pushNow(issue) {
   if (!task.branch || !(await isProjectWorktree(machineOf(task), task.worktreePath))) {
     throw new Error('This task has no valid worktree');
   }
+  if (task.conflictRun?.restore) await restoreInterruptedRebase(task);
   const busy = gitBusyReason(task);
   if (busy) throw new Error(`Cannot push now: ${busy}`);
   const pushed = await gitMutex.runExclusive(task.worktreePath, async () => {
@@ -2896,6 +2962,8 @@ export function applyChecksForTask(task, byProject) {
 
 /** Measures the branch once a chat turn has ended (no fetch); never throws. */
 export function refreshAfterChat(task) {
+  // The turn worked in the worktree: a rebase a restart left half-way there is not the board's to undo.
+  if (task.conflictRun?.restore && !running.has(keyOf(task))) task.conflictRun.restore.touched = true;
   Promise.resolve()
     .then(() => refreshGitDeps.refreshBranchStatus(task, { includeBusy: true }))
     .catch((e) => store.addLog(task, 'git', `⚠️ could not measure the branch after the chat turn (${reasonOf(e)})`));
@@ -7594,7 +7662,7 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
   // leave a branch on GitHub without its PR.
   const early = isUnpublished(task) ? await pickTitle() : null;
   // A push that fails is infrastructure, not text: it must never park a title.
-  await withInfraRetries(task, 'pr', 'the push', () => steps.pushBranch(machineOf(task), task.worktreePath, task.branch, { onLine: (l) => store.addLog(task, 'pr', l) }));
+  await withInfraRetries(task, 'pr', 'the push', () => steps.pushBranch(machineOf(task), task.worktreePath, task.branch, { onLine: (l) => store.addLog(task, 'pr', l), replaceOwn: isPublishing(task) }));
 
   await assertPushedToRepo(task, steps);
 
