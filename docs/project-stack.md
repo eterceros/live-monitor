@@ -123,6 +123,31 @@ answers. Such a recipe runs only on the board's own machine, not on a runner:
   "env": { "WEB_PORT": "{port}", "DB_PASSWORD": "{value:DB_PASSWORD}" } } } }
 ```
 
+## What of this machine's environment an app gets
+
+The commands of a recipe (install, build, start and stop) do not get the board's
+environment, where its owner's API keys are. They get, by name, what a system and
+developer tools need (`PATH`, folders, language, proxies and certificates, `JAVA_HOME`,
+`NODE_OPTIONS`, `npm_config_*`, `NVM_HOME`, `PNPM_HOME`, `CARGO_HOME`...; the list is in
+`server/src/appenv.js`), what the board sets for the task and the recipe's `env`. A login
+in an npm setting, or in the address of a package index, does not pass.
+
+```json
+{ "passEnv": ["OPENAI_API_KEY"], "services": { "web": { "command": "npm run dev -- --port {port}" } } }
+```
+
+`passEnv` lets named variables of the machine through, for every command: names, never
+values. Whose keys a project may have is the owner's to say, so it counts in the board's
+own recipe and in the machine's file, is ignored in `.board/stack.json`, is not written
+there by «Guardar para el equipo», and an AI's recipe may not have it.
+
+An app whose files mention a variable the machine has and it does not get says so, by
+name, in its log and on its card. Tests, plan checks and the agents keep the board's
+environment. On a runner the same holds for the runner's environment, once it is updated;
+an older one still gives everything, and the log says so.
+
+This is not a sandbox: an app runs as you and can read your files.
+
 ## Which file to write
 
 **A repository that is not only yours gets no board files.** Teammates do not use

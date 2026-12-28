@@ -180,7 +180,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
     process.env.PIDS = p.pidFile;   // the install gets no environment of its own
     try {
       const recipe = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 5 });
-      for (const [state, more] of [['installing', { installCommand: 'node hang.cjs' }], ['starting', {}]]) {
+      for (const [state, more] of [['installing', { installCommand: 'node hang.cjs', passEnv: ['PIDS'] }], ['starting', {}]]) {
         const had = p.pids().length;
         await startTrial('cancel', { ...recipe, ...more });
         await until(() => p.pids().length > had, state);
@@ -264,7 +264,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
 
   test('a board that dies during a trial: the next one stops and deletes what is left', async () => {
     thorough();
-    for (const [id, more] of [['crash-start', {}], ['crash-install', { installCommand: 'node hang.cjs' }]]) {
+    for (const [id, more] of [['crash-start', {}], ['crash-install', { installCommand: 'node hang.cjs', passEnv: ['PIDS'] }]]) {
       const p = project(id);
       const recipe = p.recipe({ web: p.svc('web'), worker: p.svc('mute') }, { healthTimeoutMinutes: 5, ...more });
       const board = spawn(process.execPath, [fileURLToPath(import.meta.url), '--child', id, JSON.stringify(recipe)], { stdio: 'inherit', env: { ...process.env, PIDS: p.pidFile, NODE_TEST_CONTEXT: '' } });

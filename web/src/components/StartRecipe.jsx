@@ -12,7 +12,7 @@ import { formatDateTime } from '../i18n/format.js';
 import { elapsedClock } from '../pollProgress.js';
 import {
   aiWorking, anyMissing, commandsOf, compareRecipes, dockerProblem, envAsRead, envToText, fixedPortsOf, initialRecipe, nextStep, notesOf, offered, openQuestion,
-  recipeFile, rulingRecipe, sameRecipe, sayCode, sayError, serviceTitle, TEAM_FILE, textToEnv, trialError, trialFailed, usesDocker, withField, withService,
+  recipeFile, rulingRecipe, sameRecipe, sayCode, sayError, serviceTitle, TEAM_FILE, textToEnv, textToNames, trialError, trialFailed, usesDocker, withField, withService,
 } from '../startRecipe.js';
 
 const POLL_MS = 1500;
@@ -38,6 +38,12 @@ function EnvField({ label, env, onChange }) {
   return <Field label={label} value={text} lines={Math.max(2, text.split('\n').length)} onChange={(v) => { setText(v); onChange(textToEnv(v)); }} />;
 }
 
+/** Names as text while they are typed, as {@link EnvField}. */
+function NamesField({ label, names, onChange }) {
+  const [text, setText] = React.useState(() => (names ?? []).join(', '));
+  return <Field label={label} value={text} onChange={(v) => { setText(v); onChange(textToNames(v)); }} />;
+}
+
 /** The recipe as a form. */
 function RecipeForm({ s, stack, onEdit }) {
   return (
@@ -57,6 +63,7 @@ function RecipeForm({ s, stack, onEdit }) {
           </fieldset>
         );
       })}
+      <NamesField label={s.passEnv} names={stack.passEnv} onChange={(v) => onEdit(withField(stack, 'passEnv', v))} />
     </div>
   );
 }
@@ -152,6 +159,7 @@ function Commands({ s, stack, changed = null }) {
           ))}
         </li>
       ))}
+      {stack.passEnv?.length > 0 && <li><span>{s.usesEnv}</span><code className="start-recipe-env">{stack.passEnv.join(', ')}</code></li>}
     </ol>
   );
 }
@@ -195,6 +203,7 @@ function Trial({ s, trial, builds, docker }) {
       {!done && <Phases phases={phases} at={phases.indexOf(trial.state)} names={x.phases} />}
       {!done && docker && <p className="import-hint">{x.docker}</p>}
       {done && trialError(s, trial) && <p className="import-error">{trialError(s, trial)}</p>}
+      {done && trial.withheld?.length > 0 && <p className="import-hint">{fill(s.withheld, { names: trial.withheld.join(', ') })}</p>}
       {asked.length > 0 && (
         <ul className="start-recipe-answers">
           {asked.map((v) => {
