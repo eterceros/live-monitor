@@ -156,6 +156,30 @@ test('unpublished, base not moved: one commit with the same files, both dates no
   assert.equal(w.git(['rev-parse', '--abbrev-ref', 'HEAD']), w.branch);
 });
 
+const rewriteLine = (w) => w.task.log.findLast((l) => /rebase \+ squash/.test(l.line)).line;
+test('base not moved: the log claims the tests only when they passed on the last commit', async () => {
+  const w = world();
+  w.task.e2ePassedAt = w.head();
+  await w.run();
+  assert.match(rewriteLine(w), /the files are the same; the branch/, 'a project with no tests claims none');
+
+  projects.at(-1).overrides = { ...projects.at(-1).overrides, e2e: { testCommand: 'npm test' } };
+  saveProjects(projects);
+  await w.run();
+  assert.match(rewriteLine(w), /what was tested still holds/);
+
+  const passed = w.task.e2ePassedAt;
+  w.write('later.txt', 'never tested\n');
+  w.git(['add', 'later.txt']);
+  w.git(['commit', '-m', 'feat: later']);
+  await w.run();
+  const line = rewriteLine(w);
+  assert.doesNotMatch(line, /still holds/);
+  assert.match(line, /the tests had not passed on the last commit, so they are still needed/);
+  assert.equal(w.task.e2ePassedAt, passed, 'the old pass is not moved to the new commit');
+  assert.notEqual(w.task.e2ePassedAt, w.head());
+});
+
 test('a single commit is renewed too, and the edited message is the one committed, with the reference put back', async () => {
   const w = world({ commits: [`feat: only\n\nCloses #${n + 1}`] });
   const old = w.head();

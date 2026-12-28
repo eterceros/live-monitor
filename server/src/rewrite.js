@@ -13,7 +13,7 @@ import {
   remoteOnlyCommits, branchesContaining, squashOnMain, moveBranchTo, saveBackup, forcePushBranch, sameTree, trackedChanges, RO,
 } from './worktree.js';
 import {
-  gitBusyReason, gitMutex, movingReason, isPublished, carryMarks, startRewriteResolution, refreshBranchStatus, restoreInterruptedRebase,
+  gitBusyReason, gitMutex, movingReason, isPublished, carryMarks, hasNoVerification, startRewriteResolution, refreshBranchStatus, restoreInterruptedRebase,
   tunedSession, withInfraRetries, markRunning, mayPush, assertMayPush, mergeHooks, ghGateHooks, noGitHubWriteHooks,
 } from './pipeline.js';
 import { combineMessages, completeMessage, parseMessage, MESSAGE_MAX } from './squashmessage.js';
@@ -256,10 +256,16 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
       }
     }
     task.conflictRun = before;
+    // The same files only keep a pass there was: commits made after it were never tested.
+    const tested = task.e2ePassedAt === at.head;
     carryMarks(task, at.head, next, { same });
+    const testsNote = !same ? 'the base brought changes, so the tests are needed again'
+      : hasNoVerification(task) ? 'the files are the same'
+        : tested ? 'the files are the same, so what was tested still holds'
+          : 'the files are the same, but the tests had not passed on the last commit, so they are still needed';
     store.addLog(task, 'merge', `rebase + squash: ${at.commits.length} commit(s) are now ${next.slice(0, 8)} on origin/${base}`
       + `${at.remoteSha ? ', pushed with a lease' : '; nothing was pushed'}; `
-      + `${same ? 'the files are the same, so what was tested still holds' : 'the base brought changes, so the tests are needed again'}; the branch as it was: ${backup}`);
+      + `${testsNote}; the branch as it was: ${backup}`);
     tellSiblings(task, null, `El tablero ha reescrito la rama \`${branch}\`: sus commits son ahora uno solo (\`${next.slice(0, 8)}\`) encima de \`origin/${base}\`. Los SHA anteriores ya no están en la rama; no los recuperes ni los mezcles.`);
     store.touch(task);
     return { head: next, backup };
