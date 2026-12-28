@@ -35,7 +35,10 @@ const { api } = await import('../../web/src/api.js');
 const { qaRunErrorOf, qaClearedForRun } = await import('../../web/src/components/qaNote.js');
 const pipeline = await import('../src/pipeline.js');
 
-const { PIPELINE_STEPS, qaHooks, runBrowserQa } = pipeline;
+const { settings } = await import('../src/settings.js');
+const { replayHooks } = await import('../src/qareplay.js');
+
+const { PIPELINE_STEPS, qaHooks, runBrowserQa, gitBusyReason } = pipeline;
 
 const savedStacksDir = process.env.HFSMON_STACKS_DIR;
 const savedHooks = { ...qaHooks };
@@ -197,6 +200,38 @@ test('the evidence URL carries the pass\'s runId (and differs between two runs);
 
 // ---------------------------------------------------------------------------
 // The button
+
+test('the result is saved before the device replays, and the worktree is busy until they end', async () => {
+  quietGit();
+  qaHooks.ensureStackRunning = async () => RUNNING;
+  qaHooks.issueFor = async (task) => issueOf(task);
+  const task = failedAttempt();
+  fakeSdk((asked) => {
+    if (isPlanPrompt(asked)) return PLAN_CARRYING;
+    writeFileSync(path.join(qaDirOf(task), 'qa.spec.ts'), '// the spec');
+    return RESULTS_FAIL(['q1', 'q2']);
+  });
+  const { resolve } = replayHooks;
+  let during = null;
+  settings.qaDevicesFor = () => ['phone'];
+  replayHooks.resolve = async () => {
+    during = { qa: structuredClone(task.qa), busy: gitBusyReason(task) };
+    return null;                                          // no Playwright: the replays end here
+  };
+  try {
+    await runBrowserQa(keyOf(task));
+  } finally {
+    delete settings.qaDevicesFor;
+    replayHooks.resolve = resolve;
+  }
+  assert.equal(during.qa.results.verdict, 'fail');
+  assert.equal(during.qa.ranAtHead, HEAD);
+  assert.equal(during.qa.replay, null);
+  assert.equal(during.busy, 'Browser QA is running');
+  assert.equal(task.qa.replay.problem.code, 'no_playwright');
+  assert.equal(task.qa.results.verdict, 'fail');
+  assert.equal(gitBusyReason(task), null);
+});
 
 test('manual run over a failed attempt with passed steps: nothing is carried, the whole plan runs', async () => {
   quietGit();

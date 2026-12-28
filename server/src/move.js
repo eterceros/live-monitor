@@ -564,7 +564,6 @@ function blockersFrom(task, to, source, target, { discardTargetLocal = false, re
   const busy = gitBusyReason(task);
   if (busy) add('busy', `Cannot move: ${busy}`);
   if (task.pending) add('task_pending', 'A board session is waiting for your answer');
-  if (task.qaBusy) add('qa', 'Browser QA is running');
   if (task.creatingWorktree) add('creating_worktree', 'The worktree is being created');
   if (task.moving && !task.moving.error) add('moving', 'The task is already being moved');
 

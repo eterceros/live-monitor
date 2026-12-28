@@ -87,7 +87,7 @@ import {
   QA_PLAN_TAG, QA_RESULTS_TAG, readQaPlan, readQaResults, qaComplaint, qaPlanContract,
   playwrightConfig, qaHelpers, mcpServers as qaMcpServers, listEvidence, describeCut, qaMarks,
   splitPlan, carryFor, manualQaRecord, qaRunMark, mergeQaResults, nextCarry, previousAttemptSection, scenariosOf, SUGGESTED_SCENARIOS,
-  evidenceTakenAt, withTakenAt, isEvidenceFile, carriedReplays, replayPlace,
+  evidenceTakenAt, withTakenAt, isEvidenceFile, carriedReplays,
 } from './qa.js';
 import { replayQa, replayVariants } from './qareplay.js';
 import { withRun, newRunId } from './runs.js';
@@ -2229,6 +2229,8 @@ export function gitBusyReason(task, { mine = false } = {}) {
   if (ACTIVE_STATES.includes(task.state) || (!mine && running.has(keyOf(task)))) return 'the task is working';
   if (isChatBusy(task)) return 'a chat turn is in progress';
   if (task.demoBusy) return 'the demo steps are being generated';
+  // Its marks name the commit it runs on, and its evidence is written in this worktree.
+  if (task.qaBusy) return 'Browser QA is running';
   if ((task.changeRequests ?? []).some((c) => crDrafting.has(c.reviewId) || c.draftReplies?.some((r) => r.rewriting))) {
     return 'review replies are being drafted';
   }
@@ -7004,25 +7006,6 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
     store.addLog(task, 'qa', `QA session: ${calls} tools, ${browser} in the browser, ${subagentsUsed(run.toolCounts)} subagents`);
   }
 
-  // 2b. The same spec on the devices the project chose, and on its base: no
-  // model, and the verdict above does not depend on it. With nothing chosen,
-  // which is the default, this phase is exactly what it was.
-  const compare = settings.qaCompareFor(task.project);
-  const variants = run.quota ? [] : replayVariants({ devices: settings.qaDevicesFor(task.project), themes: settings.qaThemesFor(task.project), compare });
-  let replay = null;
-  if (variants.length && !stopRequested(task)) {
-    // The session is over and paid for: «Stop» leaves its results and skips the rest.
-    const ctl = controlOf(task);
-    if (ctl) ctl.condensing = true;
-    store.addLog(task, 'qa', `replaying the recorded steps without a model on: ${variants.map((v) => v.id).join(', ')}${compare ? ' (before and after)' : ''}`);
-    replay = await replayQa(task, {
-      machine, qaDir, runId, variants, compare, services: stack.services, head: headAtStart, baseBranch: baseOf(task),
-      e2eDir: machine.path.join(task.worktreePath, cfg.e2e?.relativeCwd ?? '.'),
-      maxWaitMinutes, longWaitsPerTest, signal: runSignal(task), log: (l) => store.addLog(task, 'qa', l),
-    });
-    if (replay.problem) store.addLog(task, 'qa', `⚠️ device captures: ${replay.problem.code}${replay.problem.detail ? `: ${replay.problem.detail}` : ''}`);
-  }
-
   // 3. The evidence: every screenshot and video, with the stillness cut out.
   // Only the ones this attempt actually recorded are condensed — the carried
   // ones were condensed the attempt that made them, and `condenseVideo` both
@@ -7033,17 +7016,19 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
   // When each new screenshot and video was captured: its mtime, read before
   // the condensing below rewrites the videos. Best effort — a runner without
   // `/fs/realpath` leaves the time out, never the file.
-  for (const rel of files.filter((f) => isEvidenceFile(f) && !spared.has(f))) {
-    const st = await machine.fs.realpath(machine.path.join(qaDir, ...rel.split('/'))).catch(() => null);
-    if (Number.isFinite(st?.mtimeMs)) takenAt[rel] = new Date(st.mtimeMs).toISOString();
-  }
+  const noteTimes = async (list) => {
+    for (const rel of list.filter((f) => isEvidenceFile(f) && !spared.has(f) && !takenAt[f])) {
+      const st = await machine.fs.realpath(machine.path.join(qaDir, ...rel.split('/'))).catch(() => null);
+      if (Number.isFinite(st?.mtimeMs)) takenAt[rel] = new Date(st.mtimeMs).toISOString();
+    }
+  };
+  await noteTimes(files);
   const videos = { ...(task.qa.videos ?? {}) };
   progress.current.to('condense');
   // The session is over: from here «Stop» cuts nothing, it only skips condensing.
   const control = controlOf(task);
   if (control) control.condensing = true;
-  // A replay has no exploring to cut and lasts seconds: condensed, nothing would be left to watch.
-  for (const rel of files.filter((f) => /\.webm$/i.test(f) && !spared.has(f) && !replayPlace(f).device)) {
+  for (const rel of files.filter((f) => /\.webm$/i.test(f) && !spared.has(f))) {
     // The session is paid for by now: «Stop» only skips the condensing left.
     if (stopRequested(task)) {
       videos[rel] = { condensed: false, reason: 'stopped by the user', cuts: [] };
@@ -7062,7 +7047,7 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
     videos[rel] = { condensed: r.condensed, reason: r.reason ?? null, cuts: r.cuts };
     if (r.cuts.length) store.addLog(task, 'qa', `${rel}: ${r.cuts.map(describeCut).join('; ')}`);
   }
-  const evidence = withTakenAt(listEvidence(files, { steps: plan.steps }), takenAt);
+  let evidence = withTakenAt(listEvidence(files, { steps: plan.steps }), takenAt);
   record.counts = merged?.counts ?? null;
 
   task.qa = {
@@ -7070,7 +7055,7 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
     results: merged,
     evidence,
     videos,
-    replay,
+    replay: null,
     ranAt: new Date().toISOString(),
     // `passedAt` still means green; `ranAtHead` means paid for. See `qaMarks`.
     // Both against the commit the session actually verified, not against HEAD
@@ -7084,6 +7069,29 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
   if (run.quota) {
     store.addLog(task, 'qa', '⏳ quota exhausted during Browser QA: the recorded evidence is kept, but the phase is NOT marked as run and repeats in full on resume');
     throw new QuotaExhausted('browser_qa');
+  }
+
+  // 4. The same spec on the devices the project chose, and on its base: no
+  // model, and the verdict above does not depend on it. With nothing chosen,
+  // which is the default, this phase is exactly what it was. After the result
+  // is saved: replays may take long, and a board that dies meanwhile must not
+  // lose, and pay again for, a session that had ended.
+  const compare = settings.qaCompareFor(task.project);
+  const variants = run.quota ? [] : replayVariants({ devices: settings.qaDevicesFor(task.project), themes: settings.qaThemesFor(task.project), compare });
+  if (variants.length && !stopRequested(task)) {
+    // The session is over and paid for: «Stop» leaves its results and skips the rest.
+    store.addLog(task, 'qa', `replaying the recorded steps without a model on: ${variants.map((v) => v.id).join(', ')}${compare ? ' (before and after)' : ''}`);
+    const replay = await replayQa(task, {
+      machine, qaDir, runId, variants, compare, services: stack.services, head: headAtStart, baseBranch: baseOf(task),
+      e2eDir: machine.path.join(task.worktreePath, cfg.e2e?.relativeCwd ?? '.'),
+      maxWaitMinutes, longWaitsPerTest, signal: runSignal(task), log: (l) => store.addLog(task, 'qa', l),
+    });
+    if (replay.problem) store.addLog(task, 'qa', `⚠️ device captures: ${replay.problem.code}${replay.problem.detail ? `: ${replay.problem.detail}` : ''}`);
+    const all = await machine.fs.readdirDeep(qaDir).catch(() => files);
+    await noteTimes(all);
+    evidence = withTakenAt(listEvidence(all, { steps: plan.steps }), takenAt);
+    task.qa = { ...task.qa, evidence, replay };
+    store.touch(task);
   }
 
   if (!merged) {
