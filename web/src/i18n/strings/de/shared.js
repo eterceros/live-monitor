@@ -11,13 +11,16 @@ export default {
     testing: { label: 'Tests laufen', hint: 'Playwright-E2E' },
     browser_qa: { label: 'Browser-QA', hint: 'wie ein Tester, mit Video' },
     fix_gaps: { label: 'Lücken schließen', hint: 'behebt vor dem PR, was fehlt' },
-    resolving_conflicts: { label: 'Konflikte lösen', hint: 'führt den Basis-Branch in den PR-Branch zusammen und pusht' },
+    resolving_conflicts: { label: 'Konflikte lösen', hint: 'integriert den Basis-Branch und testet erneut' },
+    local_ready: { label: 'Lokal fertig', hint: 'fertig; wartet auf dein «PR veröffentlichen»' },
     pr_draft: { label: 'PR-Entwurf', hint: 'bereit zur Prüfung' },
     ready: { label: 'Wartet auf Freigabe', hint: 'Reviewer zugewiesen' },
     waiting_approval: { label: 'Wartet auf Freigabe', hint: 'PR offen' },
     done: { label: 'Abgeschlossen', hint: 'PR gemergt, ohne PR geschlossen oder Issue auf GitHub geschlossen' },
     error: { label: 'Fehler' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'PR wird veröffentlicht…', hint: 'Der Branch wird gepusht und der PR-Entwurf geöffnet' },
   mode: {
     unconfirmed: { label: 'Zu bestätigen', hint: 'entscheide vor dem Start' },
     manual: { label: 'Manuell', hint: 'startet nicht von selbst' },

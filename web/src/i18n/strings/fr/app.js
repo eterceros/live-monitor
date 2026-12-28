@@ -119,6 +119,14 @@ export default {
     retryFailed: 'Branche de base changée en {base}, mais la nouvelle tentative a échoué : {error}',
     remoteHeads: '{message} Branches du dépôt distant : {heads}.',
   },
+  staleTests: {
+    title: '#{issue} : les tests datent d’avant',
+    text: 'La branche principale a avancé ou cette branche a changé après ses tests : ils ne prouvent pas ce qui serait publié.',
+    first: 'Lancer les tests d’abord',
+    firstNote: 's’ils passent, elle est publiée',
+    now: 'Publier maintenant',
+    nowNote: 'sans les refaire',
+  },
   acceptFix: {
     title: '#{issue} : reprendre depuis les tests',
     text: 'Le dernier commit de la branche est pris comme le correctif et on reprend à partir des tests e2e.',
@@ -139,6 +147,7 @@ export default {
   deleteWorktree: {
     title: 'Supprimer le worktree de #{issue} ?',
     text: 'Arrête ses serveurs et libère du disque. La branche et la PR sont conservées ; on peut le recréer.',
+    textHeld: 'Arrête ses serveurs et libère du disque. Il n’y a pas encore de PR : la branche et ses commits sont conservés sur {machine}, mais les modifications non commitées sont perdues. On peut le recréer.',
     confirm: 'Supprimer',
   },
   discardMove: {

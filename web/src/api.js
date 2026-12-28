@@ -284,8 +284,10 @@ export const api = {
   // the dialog loaded one, publish it and the run goes on from there. A 400
   // comes back with `problems`, the reasons the control refused it. With no
   // `body` the server keeps the one it would have used.
-  publishPr: (project, issue, title, body) =>
-    send(`${T(project, issue)}/pr`, body == null ? { title } : { title, body }),
+  publishPr: (project, issue, title, body, tests) =>
+    send(`${T(project, issue)}/pr`, { title, ...(body == null ? {} : { body }), ...(tests ? { tests } : {}) }),
+  // «Publicar PR» of a task in «Lista en local». A 409 `TESTS_STALE` asks for `tests`: 'now' or 'first'.
+  publishLocal: (project, issue, tests) => send(`${T(project, issue)}/publish`, tests ? { tests } : {}),
   // The parked PR as the server would publish it, `{ title, body }`, signature
   // left out. The body travels only here, never with the task.
   prDraft: (project, issue) => get(`${T(project, issue)}/pr/draft`),
@@ -303,6 +305,11 @@ export const api = {
   acceptFix: (project, issue) => send(`${T(project, issue)}/accept-fix`),
   mergeMain: (project, issue) => send(`${T(project, issue)}/merge-main`),
   push: (project, issue) => send(`${T(project, issue)}/push`),
+  // «Rebase + squash». `rewriteCheck` answers what would happen, or refuses with
+  // a `code`; `rewriteMessage` waits for the agent that writes the commit message.
+  rewriteCheck: (project, issue) => send(`${T(project, issue)}/rewrite/check`),
+  rewriteMessage: (project, issue) => send(`${T(project, issue)}/rewrite/message`),
+  rewrite: (project, issue, body) => send(`${T(project, issue)}/rewrite`, body),
   mergeHelp: (project, issue) => send(`${T(project, issue)}/merge-help`),
   // «🚀 Arrancar tarea»: the board works this task now, whatever autostart
   // says; a manual task stays manual and gets one run.

@@ -119,6 +119,14 @@ export default {
     retryFailed: 'Basis-Branch auf {base} geändert, aber der erneute Versuch ist fehlgeschlagen: {error}',
     remoteHeads: '{message} Branches auf dem Remote: {heads}.',
   },
+  staleTests: {
+    title: '#{issue}: Die Tests sind von vorher',
+    text: 'Der Hauptbranch ist weiter oder dieser Branch hat sich nach den Tests geändert: Sie belegen nicht, was veröffentlicht würde.',
+    first: 'Zuerst die Tests',
+    firstNote: 'bei Erfolg wird veröffentlicht',
+    now: 'Jetzt veröffentlichen',
+    nowNote: 'ohne sie zu wiederholen',
+  },
   acceptFix: {
     title: '#{issue}: ab den Tests weitermachen',
     text: 'Der letzte Commit des Branches gilt als der Fix, und es geht ab den E2E-Tests weiter.',
@@ -139,6 +147,7 @@ export default {
   deleteWorktree: {
     title: 'Worktree von #{issue} löschen?',
     text: 'Stoppt seine Server und gibt Speicherplatz frei. Branch und PR bleiben erhalten; er lässt sich neu anlegen.',
+    textHeld: 'Stoppt seine Server und gibt Speicherplatz frei. Es gibt noch keinen PR: Der Branch und seine Commits bleiben auf {machine} erhalten, nicht committete Änderungen gehen verloren. Er lässt sich neu anlegen.',
     confirm: 'Löschen',
   },
   discardMove: {

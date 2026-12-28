@@ -91,8 +91,8 @@ export function ReadyButton({ task, m, h }) {
 
 export default function CodeGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, busy } = m;
-  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onCreateWorktree } = h;
+  const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, working, publishing } = m;
+  const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onRewrite, onCreateWorktree } = h;
   const [creating, setCreating] = useState(false);
   const showGit = Boolean(git) && !compact;
   const showReady = task.state === 'pr_draft' && Boolean(task.prNumber);
@@ -110,14 +110,14 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
   // Pull/Push are disabled while the task or a chat turn is working (gitBusy);
   // the note says why once, instead of a dead pair of buttons saying nothing.
   const waitNote = task.chatBusy ? t.card.code.waitChat
-    : busy ? t.card.code.waitTask : null;
+    : publishing ? t.card.code.waitPublish : working ? t.card.code.waitTask : null;
   const files = (n) => plural(n, t.card.code.files);
   const behindNote = git && (behind > 0 || git.conflicts > 0)
     ? [plural(behind, t.card.code.behindMain),
       git.conflicts > 0 && fill(t.card.code.conflictIn, { files: files(git.conflicts) })].filter(Boolean).join(' · ')
     : null;
   const note = showGit ? (waitNote ?? behindNote) : null;
-  const workTitle = task.chatBusy ? t.card.code.workChat : t.card.code.workTask;
+  const workTitle = task.chatBusy ? t.card.code.workChat : publishing ? t.card.code.workPublish : t.card.code.workTask;
 
   return (
     <CardSection title={t.card.code.title} note={note}>
@@ -179,13 +179,20 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
               <Icon name="arrow-down" /> Pull{behind > 0 ? ` · ${behind}` : ''}{/* i18n-ok: git verb */}
             </button>
           )}
-          {showGit && (
+          {/* Unpublished work leaves only by «Publicar PR». */}
+          {showGit && task.state !== 'local_ready' && (
             <button type="button" className={`btn btn-sm ${canPush ? 'btn-warn' : 'btn-secondary'}`} disabled={!canPush || gitBusy || inFlight('push')}
               onClick={() => onPush(task.issue)}
               title={[gitBusy ? fill(task.chatBusy ? t.card.code.pushWaitsChat : t.card.code.pushWaitsTask, { work: workTitle })
                 : canPush ? t.card.code.pushTitle : dirtyN > 0 ? plural(dirtyN, t.card.code.commitFirst) : t.card.code.nothingToPush,
                 checkedAt && fill(t.card.code.gitChecked, { ago: checkedAt })].filter(Boolean).join(' · ')}>
               <Icon name="arrow-up" /> Push{unpushed > 0 ? ` · ${unpushed}` : ''}{/* i18n-ok: git verb */}
+            </button>
+          )}
+          {showGit && onRewrite && task.state !== 'done' && (
+            <button type="button" className="btn btn-secondary btn-sm tcc-rewrite" disabled={gitBusy} onClick={() => onRewrite(task.issue)}
+              title={gitBusy ? fill(t.card.code.rewriteWaits, { work: workTitle }) : t.card.code.rewriteTitle}>
+              <Icon name="branch" /> Rebase + squash{/* i18n-ok: git verbs */}
             </button>
           )}
           {git?.conflicts > 0 && !compact && (

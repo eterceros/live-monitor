@@ -158,6 +158,67 @@ export function ensureClosesLine(body, issueNumber) {
   return `${trimmed}${trimmed ? '\n\n' : ''}Closes #${number}\n`;
 }
 
+/**
+ * How a session labels text it writes to the person instead of to the PR:
+ * «Notes for you», «Note (not part of the PR body)», «Outside the PR body», and
+ * the same in Spanish. Only a label counts, at the start of its paragraph and
+ * closed by punctuation or the end of the line: «Notes for reviewers», «Not
+ * part of this PR: …» and a sentence that mentions the PR body are PR content.
+ */
+const NOTE_WORD = '(?:(?:some|a few|additional|unas|algunas)\\s+)?(?:notes?|comments?|remarks?|notas?|comentarios?|observaciones)';
+const FOR_YOU = '(?:for you|to you|para ti|para usted)';
+const NOT_BODY = '(?:(?:outside(?: of)?|not (?:a )?part of|not in|not for|separate from)\\s+(?:the |this )?(?:PR|pull request)(?:\'s)? (?:body|description|text)'
+  + '|(?:fuera|aparte) del cuerpo(?: del (?:PR|pull request))?|no (?:es|son|forma|forman) parte del cuerpo(?: del (?:PR|pull request))?)';
+const GAP = '[\\s,:;(\\u2013\\u2014-]*';
+const READER_NOTE = new RegExp(
+  `^(?:${NOTE_WORD}${GAP}(?:${FOR_YOU}(?:${GAP}${NOT_BODY})?|${NOT_BODY})|${NOT_BODY})\\s*(?:$|[,:;.()\\u2013\\u2014-])`,
+  'i',
+);
+const RULE = /^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+const headingLevel = (line) => /^\s{0,3}(#{1,6})\s/.exec(line)?.[1].length ?? 0;
+
+/** The lines before `at`, without the blank lines and the `---` that led to it. */
+function linesBefore(lines, at) {
+  let end = at;
+  while (end > 0 && (!lines[end - 1].trim() || RULE.test(lines[end - 1].trimEnd()))) end -= 1;
+  return lines.slice(0, end).join('\n');
+}
+
+/** A line that only closes an issue: what ends a body in the board's default format. */
+const CLOSING_LINE = new RegExp(`^\\s{0,3}(?:[-*+]\\s+)?${CLOSES}\\s+#\\d+\\s*\\.?\\s*$`, 'i');
+
+/**
+ * Splits off the notes a session left for the person after the PR body. `notes`
+ * is null when there are none. Only labelled notes count: text without a label,
+ * after the closing line or anywhere, may be the project's own footer. A quoted
+ * label (`> Notes for you:`) is content too.
+ *
+ * When sections of the PR may follow the notes, where they end is a guess:
+ * nothing is cut and `inside` is true, for the caller to ask again. A heading
+ * below the notes' own is part of them, and so is one below the body's sections
+ * when the notes come right after the closing line.
+ */
+export function splitReaderNotes(body) {
+  const original = String(body ?? '');
+  const prose = scanMarkdown(original).prose.split('\n');
+  const at = prose.findIndex((line, i) => (i === 0 || !prose[i - 1].trim() || RULE.test(prose[i - 1]))
+    && READER_NOTE.test(line.replace(/^ {0,3}(?:#{1,6}\s+)?/, '').replace(/[*_]/g, '').trimEnd()));
+  if (at < 0) return { body: original, notes: null, inside: false };
+  const level = headingLevel(prose[at]);
+  const before = prose.slice(0, at);
+  const sections = before.map(headingLevel).filter(Boolean);
+  const closed = before.findLastIndex((line) => CLOSING_LINE.test(line));
+  const afterClosing = closed >= 0 && !before.slice(closed).some(headingLevel);
+  const top = afterClosing && sections.length ? Math.min(...sections) : Infinity;
+  const more = prose.slice(at + 1).some((line) => {
+    const l = headingLevel(line);
+    return l > 0 && !(level && l > level) && !(l > top);
+  });
+  const lines = original.split(/\r?\n/);
+  const notes = lines.slice(at).join('\n').trim();
+  return more ? { body: original, notes, inside: true } : { body: linesBefore(lines, at), notes, inside: false };
+}
+
 const normalizeTitle = (t) => String(t ?? '')
   .toLowerCase().replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().replace(/[\s.:;,!?-]+$/, '');
 

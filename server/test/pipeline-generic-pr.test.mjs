@@ -214,6 +214,7 @@ test('composePrBody: añade `Closes #N` si la sesión lo olvidó y el aviso de �
     assert.ok(body.includes('No automated verification is configured for this project.'));
     assert.equal(task.prBody, body);
     assert.equal(sdk.state.prompts.length, 1, 'ningún reintento por la falta de la línea');
+    assert.ok(JSON.stringify(sdk.state.prompts[0]).includes('git diff origin/main...HEAD'), 'la sesión sabe contra qué rama comparar');
   } finally { sdk.restore(); }
 });
 
@@ -274,6 +275,44 @@ test('composePrBody: a body off the default structure is asked for again, then a
     assert.ok(body && body.startsWith('## Summary'), String(body));
     assert.equal(task.prBody, body, 'not the fallback body');
     assert.ok(task.log.some((l) => /does not follow the expected structure/.test(l.line)));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: notes for the person at the end are logged and not published', async () => {
+  const task = taskOf('suite');
+  const good = `${GOOD_BODY}\nCloses #${task.issue}`;
+  const sdk = fakeSdk([`${good}\n\n---\n\nNotes for you, outside the PR body:\n\n- **Scope:** check the base first.\n`]);
+  try {
+    const body = await composePrBody(task, issueOf(task));
+    assert.equal(sdk.state.prompts.length, 1);
+    assert.equal(body.trim(), good);
+    assert.equal(task.prBody, body);
+    assert.ok(task.log.some((l) => /not published.*[\s\S]*check the base first/.test(l.line)));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: what a project puts after the closing line is published, with no second call', async () => {
+  for (const tail of [
+    'Reviewed under the team policy.', '[docs]: https://example.com/docs', '[^1]: Measured on staging.',
+    '<!-- checklist: done -->', 'Depends on PR #5',
+  ]) {
+    const task = taskOf('suite');
+    const whole = `${GOOD_BODY}\nCloses #${task.issue}\n\n${tail}`;
+    const sdk = fakeSdk([whole]);
+    try {
+      const body = await composePrBody(task, issueOf(task));
+      assert.equal(sdk.state.prompts.length, 1, tail);
+      assert.equal(body.trim(), whole);
+    } finally { sdk.restore(); }
+  }
+});
+
+test('composePrBody: notes in the middle of the body, twice, give the usual body', async () => {
+  const task = taskOf('suite');
+  const mixed = `<!-- pr -->\n\nNotes for you:\n\nprivate\n\n${GOOD_BODY}`;
+  const sdk = fakeSdk([mixed, mixed]);
+  try {
+    assert.equal(await composePrBody(task, issueOf(task)), null);
   } finally { sdk.restore(); }
 });
 
