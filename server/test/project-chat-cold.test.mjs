@@ -854,6 +854,45 @@ test('events (review 7): the session event path warms a cold item before applyin
   assert.equal(m.items[0].children[1].output, 'late report', 'and the event landed on it');
 });
 
+test('the session event path closes every open row of a task, across turns, and publishes each one', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m: old } = pushTurn(h, chat);
+  old.items[0].taskId = 'bg-shared';
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(old.items[0].cold, true);
+  const coldBefore = JSON.stringify(old.items[0]);
+
+  const open = (id, startedAt, over = {}) => ({ id, kind: 'tool', name: 'SendMessage', summary: id, status: 'running', background: true, taskId: 'bg-shared', startedAt: iso(startedAt), ...over });
+  const first = store.pushChat(h, chat, { role: 'activity', id: uid('m'), ts: iso(NOW), dropped: 0, items: [
+    { id: 'boss', kind: 'agent', name: 'Agent', summary: 'boss', status: 'done', startedAt: iso(NOW), endedAt: iso(NOW), text: '', children: [open('sm-nested', NOW)] },
+  ] });
+  const second = store.pushChat(h, chat, { role: 'activity', id: uid('m'), ts: iso(NOW), dropped: 0, items: [
+    open('sm-top', NOW + 1000),
+    open('bash-shared', NOW, { kind: 'bash', name: 'Bash', command: 'x', outputFile: '/tmp/none' }),
+  ] });
+
+  const stopped = [];
+  const live = { activity: null, tails: new Map([['bash-shared', () => stopped.push('bash-shared')], ['unrelated', () => stopped.push('unrelated')]]) };
+  const updates = [];
+  const on = (_issue, _chatId, change) => updates.push([change.messageId, change.item.id, change.parentId, change.item.status]);
+  store.on('chat-update', on);
+  try {
+    pipeline._chatTestSeams.onChatEvent(h, chat, live, { kind: 'task_done', taskId: 'bg-shared', toolUseId: null, status: 'completed', summary: 'the report' });
+  } finally {
+    store.off('chat-update', on);
+  }
+  assert.deepEqual(updates.sort((a, b) => a[1].localeCompare(b[1])), [
+    [second.id, 'bash-shared', null, 'done'],
+    [first.id, 'sm-nested', 'boss', 'done'],
+    [second.id, 'sm-top', null, 'done'],
+  ]);
+  assert.equal(second.items[0].output, 'the report', 'the newest open row gets it');
+  assert.deepEqual(stopped, ['bash-shared']);
+  assert.deepEqual([...live.tails.keys()], ['unrelated']);
+  assert.equal(JSON.stringify(old.items[0]), coldBefore, 'the cold finished row is not touched');
+});
+
 /* --------------------------------------------------- the real board */
 
 let dir;

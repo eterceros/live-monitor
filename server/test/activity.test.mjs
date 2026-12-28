@@ -2,7 +2,7 @@ import './isolate.mjs';   // primero: `claude.js` llega al directorio de datos
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { summarizeToolInput } from '../src/claude.js';
+import { summarizeToolInput, dispatch } from '../src/claude.js';
 import {
   newActivity, applyEvent, summarize, activityLabel, findItem, tail, setOutput, closeAll,
   listeningPort, isServerLike, markStopping, groupProgress,
@@ -191,6 +191,86 @@ test('al morir la sesión, lo que corría se marca, no se queda girando', () => 
   const changed = closeAll(a, 'stopped');
   assert.deepEqual(changed.map((i) => i.id), ['ag1', 'r1']);
   assert.equal(findItem(a.items, (i) => i.id === 'r2').status, 'done');
+});
+
+// An agent resumed with a message: the call that sent it gets `task_started`
+// with the agent's own task id, so two rows share it.
+const started = (taskId, toolUseId, over = {}) => ({ kind: 'task_started', taskId, toolUseId, description: 'x', background: true, taskType: 'local_agent', ...over });
+const finished = (taskId, toolUseId, summary, over = {}) => ({ kind: 'task_done', taskId, toolUseId, status: 'completed', summary, outputFile: null, ...over });
+function launch(a, id, taskId, parentId = null, over = {}) {
+  applyEvent(a, tool(id, 'Agent', { subagent_type: 'Explore', description: id }, parentId));
+  applyEvent(a, started(taskId, id, over));
+  applyEvent(a, end(id, { structured: { isAsync: true, agentId: taskId } }));
+}
+function resume(a, id, taskId, parentId = null, over = {}) {
+  applyEvent(a, tool(id, 'SendMessage', {}, parentId));
+  applyEvent(a, started(taskId, id, over));
+  applyEvent(a, end(id, { output: `{"success":true,"message":"Resuming agent ${taskId}"}` }));
+}
+const row = (a, id) => findItem(a.items, (i) => i.id === id);
+
+test('a resumed subagent that finishes again leaves no row running, whichever call its end names', () => {
+  for (const named of ['sm1', 'ag1', null]) {
+    const a = newActivity('t');
+    launch(a, 'ag1', 'A');
+    applyEvent(a, finished('A', 'ag1', 'first report'), 1000);
+    resume(a, 'sm1', 'A');
+    assert.equal(row(a, 'sm1').status, 'running');
+
+    applyEvent(a, { kind: 'task_progress', taskId: 'A', toolUseId: named, description: 'reading' });
+    assert.equal(row(a, 'sm1').progress, 'reading', 'progress goes to the open row');
+    assert.equal(row(a, 'ag1').progress, null);
+
+    const changed = applyEvent(a, finished('A', named, 'second report'));
+    assert.equal(changed.item.id, 'sm1');
+    assert.equal(summarize(a).running, 0, `named: ${named}`);
+    assert.equal(row(a, 'sm1').status, 'done');
+    assert.equal(row(a, 'sm1').progress, null);
+    assert.equal(row(a, 'sm1').output, 'second report', 'the report replaces «Resuming agent»');
+    assert.equal(row(a, 'ag1').output, 'first report', 'the finished row keeps its own');
+    assert.equal(row(a, 'ag1').endedAt, new Date(1000).toISOString());
+  }
+});
+
+test('the end of a task closes every open row of it, nested or stopping, and no other task', () => {
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A');
+  applyEvent(a, finished('A', 'ag1', 'first report'));
+  launch(a, 'boss', 'B');
+  resume(a, 'sm1', 'A', 'boss');
+  resume(a, 'sm2', 'A', 'boss');
+  resume(a, 'other', 'C', 'boss');
+  markStopping(a, 'sm2');
+
+  const changed = applyEvent(a, finished('A', 'sm1', 'second report', { status: 'stopped' }));
+  assert.deepEqual([changed.item.id, changed.parentId], ['sm1', 'boss']);
+  assert.equal(row(a, 'sm1').output, 'second report');
+  assert.equal(row(a, 'sm1').status, 'stopped');
+  assert.equal(row(a, 'sm2').status, 'stopped');
+  assert.match(row(a, 'sm2').output, /Resuming agent/, 'the report goes to one row only');
+  assert.equal(row(a, 'boss').status, 'running');
+  assert.equal(row(a, 'other').status, 'running');
+});
+
+test('a late end of an earlier run does not close a newer one, and claude.js passes the run id', () => {
+  const a = newActivity('t');
+  const feed = (message) => dispatch({ type: 'system', session_id: 's', ...message }, { onEvent: (ev) => applyEvent(a, ev), toolCounts: {} });
+  launch(a, 'ag1', 'A', null, { runId: 'r1' });
+  applyEvent(a, tool('sm1', 'SendMessage'));
+  feed({ subtype: 'task_started', task_id: 'A', run_id: 'r2', tool_use_id: 'sm1', description: 'x', is_backgrounded: true });
+  assert.equal(row(a, 'sm1').runId, 'r2');
+
+  feed({ subtype: 'task_notification', task_id: 'A', run_id: 'r1', status: 'completed', summary: 'first report', output_file: '' });
+  assert.equal(row(a, 'ag1').status, 'done');
+  assert.equal(row(a, 'ag1').output, 'first report');
+  assert.equal(row(a, 'sm1').status, 'running');
+
+  feed({ subtype: 'task_progress', task_id: 'A', run_id: 'r1', description: 'late' });
+  assert.equal(row(a, 'sm1').progress, undefined, 'nor does a late progress land on it');
+
+  feed({ subtype: 'task_notification', task_id: 'A', run_id: 'r2', status: 'completed', summary: 'second report', output_file: '' });
+  assert.equal(row(a, 'sm1').status, 'done');
+  assert.equal(row(a, 'sm1').output, 'second report');
 });
 
 test('una tarea de fondo sin herramienta conocida se muestra igualmente', () => {

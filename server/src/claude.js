@@ -699,14 +699,14 @@ function dispatchSystem(message, ctx) {
     case 'task_started':
       if (message.ambient) break;
       onEvent?.({
-        kind: 'task_started', taskId: message.task_id, toolUseId: message.tool_use_id ?? null,
+        kind: 'task_started', taskId: message.task_id, runId: message.run_id ?? null, toolUseId: message.tool_use_id ?? null,
         description: message.description, background: message.is_backgrounded === true,
         taskType: message.task_type ?? null,
       });
       break;
     case 'task_progress':
       onEvent?.({
-        kind: 'task_progress', taskId: message.task_id, toolUseId: message.tool_use_id ?? null,
+        kind: 'task_progress', taskId: message.task_id, runId: message.run_id ?? null, toolUseId: message.tool_use_id ?? null,
         description: message.description, lastTool: message.last_tool_name ?? null,
         summary: message.summary ?? null,
       });
@@ -714,7 +714,7 @@ function dispatchSystem(message, ctx) {
     case 'task_notification':
       if (message.ambient) break;
       onEvent?.({
-        kind: 'task_done', taskId: message.task_id, toolUseId: message.tool_use_id ?? null,
+        kind: 'task_done', taskId: message.task_id, runId: message.run_id ?? null, toolUseId: message.tool_use_id ?? null,
         status: message.status, summary: message.summary ?? '', outputFile: message.output_file ?? null,
       });
       break;

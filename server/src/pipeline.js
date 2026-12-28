@@ -79,7 +79,7 @@ import { ChatSession } from './session.js';
 import { parseCommand, boardCommand, isDenied, resolveCommand, mergeCommandList, helpText } from './chatcommands.js';
 import { chatStopHooks } from './pushguard.js';
 import { isHeldLocal, isUnpublished, isPublishing, withdrawPublish, assertNotHeldLocal, publishesWork } from './localready.js';
-import { newActivity, applyEvent, setOutput, closeAll, activityLabel, findItem, treeFor, mergeAgentCalls, markStopping, MAX_OUTPUT } from './activity.js';
+import { newActivity, applyToTrees, hasOpenRow, setOutput, closeAll, activityLabel, findItem, mergeAgentCalls, markStopping, MAX_OUTPUT } from './activity.js';
 import { transcriptCandidates, parseAgentTranscript } from './subagents.js';
 import { homedir as osHomedir } from 'node:os';
 import { findFreePortBase, releasePorts, ensureStackRunning, stopStack, stackAvailability } from './stack.js';
@@ -8808,8 +8808,7 @@ function chatPlanHost(task, chat, live) {
   const emit = (ev) => {
     const activity = activityOf();
     if (!activity) return;
-    const changed = applyEvent(activity, ev);
-    if (changed) store.updateChat(task, chat, activity, changed);
+    for (const changed of applyToTrees(activity, [], ev)) store.updateChat(task, chat, activity, changed);
   };
   const itemId = (t, attempt) => `plan:${t.id}${attempt > 1 ? `#${attempt}` : ''}`;
   const planMessage = () => chat.messages.find((m) => m.role === 'plan' && m.record?.id === chat.plan?.id) ?? null;
@@ -9762,15 +9761,6 @@ function dropIfEmpty(task, chat, activity) {
   store.updateChat(task, chat, activity, { patch: { removed: true } });
 }
 
-/**
- * The activity tree a late event belongs to. A subagent or a background
- * command outlives the turn that launched it, and its report has to land on
- * the tree that shows it, not on whatever turn is running now.
- */
-function activityFor(chat, live, ev) {
-  return treeFor(live.activity, chat.messages.filter((m) => m.role === 'activity'), ev);
-}
-
 // ---------------------------------------------------------------------------
 // A subagent's calls, recovered from its own transcript.
 
@@ -10093,24 +10083,24 @@ function onChatEvent(task, chat, live, ev) {
     ev = { ...ev, ok: true, denied: false, structured: null, output: typed };
   }
 
+  const trees = chat.messages.filter((m) => m.role === 'activity');
   // A late event aimed at an old project-chat turn whose detail went cold:
   // that item comes back first, so the event never writes into a stripped one.
-  if (isHolder(task)) {
+  if (isHolder(task) && !hasOpenRow(trees, ev)) {
     try { warmForEvent(task, chat, live.activity, ev); } catch (e) { console.error(`[chat] ${chat.id}: ${e.message}`); }
   }
-  const activity = activityFor(chat, live, ev);
-  if (!activity) return;
-  const changed = applyEvent(activity, ev);
-  if (!changed) return;
-  store.updateChat(task, chat, activity, changed);
-
-  const { item } = changed;
-  if (item.background && item.kind !== 'agent' && item.outputFile) {
-    if (item.status === 'running') followOutput(task, chat, live, activity, item);
-    else stopFollowing(live, item.id);
+  // A subagent or a background command outlives the turn that launched it: its
+  // report lands on the trees that show it, not on whatever turn runs now.
+  const changes = applyToTrees(live.activity, trees, ev);
+  for (const { activity, item, parentId } of changes) {
+    store.updateChat(task, chat, activity, { item, parentId });
+    if (item.background && item.kind !== 'agent' && item.outputFile) {
+      if (item.status === 'running') followOutput(task, chat, live, activity, item);
+      else stopFollowing(live, item.id);
+    }
   }
-  if (activity === live.activity) {
-    chat.activity = activityLabel(activity) || 'pensando…';
+  if (live.activity && changes.some((c) => c.activity === live.activity)) {
+    chat.activity = activityLabel(live.activity) || 'pensando…';
     store.touch(task);
   }
 }
