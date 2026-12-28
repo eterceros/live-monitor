@@ -416,6 +416,7 @@ async function claimFixedPorts(task, machine, stack) {
     }
     claims.set(at, { key, task });
   }
+  const usesDocker = Object.values(stack.services).some((s) => /\bdocker\b/.test(s.command));
   for (const port of Object.values(stack.services).flatMap(fixedOf)) {
     const at = `${machine.name}:${port}`;
     const claim = claims.get(at);
@@ -426,6 +427,8 @@ async function claimFixedPorts(task, machine, stack) {
       reservedOn(machine).add(port);
       // A server just stopped may take a moment to let its port go.
       for (let i = 0; !(free = await machine.portFree(port)) && i < 3; i++) await sleep(stackHooks.portRetryMs);
+      // Docker Desktop opens the port of a container a moment after starting it.
+      if (free && usesDocker) free = !(await containerOnPort(machine, port));
       if (!free) { claims.delete(at); releasePorts(machine, [port]); }
     }
     if (free) continue;
