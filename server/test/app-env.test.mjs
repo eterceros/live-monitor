@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tempDir } from './teardown.mjs';
 
 const DIR = tempDir('hfsmon-appenv-');
+process.env.HFSMON_NO_AUTOSTART = '1';
 process.env.HFSMON_STACKS_DIR = path.join(DIR, 'stacks');
 const { appEnv, withheldEnv } = await import('../src/appenv.js');
 const { store } = await import('../src/store.js');
@@ -17,6 +18,8 @@ const { ensureStackRunning, publicStack, stackConfig, stackHooks, stackProblem, 
 const { appState } = await import('../../web/src/appBand.js');
 const { machineStackFile } = await import('../src/repo-stack.js');
 const { keyOf } = await import('../src/keys.js');
+const { prepareDependencies } = await import('../src/pipeline.js');
+const { machineFor } = await import('../src/machine.js');
 const { run } = await import('../src/exec.js');
 const { listProjects, saveProjects } = await import('../src/projects.js');
 const { createRunner } = await import('../src/runner/app.js');
@@ -127,6 +130,34 @@ test('system and tool variables pass; logins inside them, and names nobody liste
   assert.deepEqual(withheldEnv(['GH_TOKEN'], { ...pass, ...kept }), Object.keys(kept).filter((k) => k !== 'GH_TOKEN').sort());
   // What the recipe says wins, whatever its case on Windows; `undefined` takes it out.
   assert.deepEqual(appEnv([], { Path: 'mine', JAVA_HOME: undefined }, { PATH: 'p', JAVA_HOME: 'j' }), win ? { Path: 'mine' } : { PATH: 'p', Path: 'mine' });
+});
+
+test('an install of a task gets none of the board keys, only what the owner names, and says what it missed when it fails', async () => {
+  const pkg = (postinstall) => ({ 'package.json': { name: 'dep-app', version: '1.0.0', private: true, scripts: { postinstall } } });
+  const repo = path.join(DIR, 'installs');
+  mkdirSync(repo);
+  const register = (overrides) => saveProjects([...listProjects().filter((p) => p.id !== 'installs'), { id: 'installs', name: 'installs', repoPath: repo, worktreeRoot: `${repo}-wt`, github: { owner: 'o', repo: 'installs' }, assignee: 'someone', overrides }]);
+  const install = async (label, overrides, files = pkg('node see.cjs install')) => {
+    register(overrides);
+    const t = app(label, files, 'installs');
+    return { t, r: await prepareDependencies(t, machineFor('local', 'installs')) };
+  };
+  // Detected by the board, declared in the project, and let through in its settings or in its recipe.
+  for (const [label, overrides, allowed] of [
+    ['auto', { e2e: null }, undefined],
+    ['declared', { e2e: { installCommand: 'npm install --offline' } }, undefined],
+    ['settings', { e2e: null, passEnv: ['ACME_ALLOWED'] }, 'fake-two'],
+    ['by-recipe', { e2e: null, stack: recipe({ passEnv: ['ACME_ALLOWED'] }) }, 'fake-two'],
+  ]) {
+    const { t, r } = await install(`install-${label}`, overrides);
+    assert.equal(r.ok, true, r.tail);
+    const [got] = seen(t);
+    assert.deepEqual([got.key, got.allowed, got.odd], [undefined, allowed, undefined], label);
+  }
+  const { t, r } = await install('install-fails', { e2e: null }, { ...pkg('node need.cjs'), 'need.cjs': 'if (!process.env.ACME_BILLING_KEY) process.exit(4)' });
+  assert.equal(r.ok, false);
+  assert.match(logOf(t), /did not get these variables of this computer: .*ACME_BILLING_KEY/);
+  assert.ok(!logOf(t).includes('fake-'));
 });
 
 test('withoutOwn lets a name through whatever its case on Windows', () => {

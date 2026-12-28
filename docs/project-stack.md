@@ -146,8 +146,12 @@ so), is not written
 there by «Guardar para el equipo», and an AI's recipe may not have it.
 
 An app whose files mention a variable the machine has and it does not get says so, by
-name, in its log, and on its card while it fails to start. Tests, plan checks and the agents keep the board's
-environment. On a runner the same holds for the runner's environment, once it is updated;
+name, in its log, and on its card while it fails to start. The installs the board makes for a task or with «Prepare» hold back the same, and take
+`passEnv` from the recipe or, for a project with no recipe, from `overrides.passEnv` in its
+settings (`server/data/projects.json`); one that fails says what it did not get. A token
+in your own `~/.npmrc` still works; one written there as `${NPM_TOKEN}` has to be let
+through. Test commands, plan checks and the agents keep the board's environment: a suite
+that lacks a variable looks like a broken fix, and the board would pay for repairs. On a runner the same holds for the runner's environment, once it is updated;
 an older one still gives everything, and the log and the card say so.
 
 This is not a sandbox: an app runs as you and can read your files.

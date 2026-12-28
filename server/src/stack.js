@@ -698,6 +698,38 @@ const NOT_THE_APP = [':(exclude,glob)**/*.md', ':(exclude,glob).github/**', ':(e
 
 const withheldLine = (names) => `⚠️ this app's files mention variables of this computer that it does not get: ${names.join(', ')}. If it needs one, put its name in «passEnv» in the board's own start recipe`;
 
+/** Which of these variables the files of a folder mention. */
+async function mentionedIn(machine, all, cwd) {
+  // A one-word name (`EDITOR`) is in any text, and what `npm start` sets is about the board itself.
+  const names = all.filter((n) => /^[A-Za-z]\w*_\w+$/.test(n) && !isToolEnv(n) && !/^(npm_(package|lifecycle)_\w+|npm_(command|execpath|node_execpath)|init_cwd)$/i.test(n));
+  if (!names.length) return [];
+  // `-o -h`: git answers the names it found and nothing else of a line.
+  const r = await machine.exec('git', ['grep', '--untracked', '-I', '-h', '-o', '-w', '-F', ...names.flatMap((n) => ['-e', n]), '--', '.', ...NOT_THE_APP], { cwd, timeoutMs: 15_000 }).catch(() => null);
+  const found = new Set(r?.ok ? r.stdout.split(/\r?\n/) : []);
+  return names.filter((n) => found.has(n));
+}
+
+/**
+ * What the owner lets an install of a project have, when no app is being started: the
+ * `passEnv` of the project's settings (for one with no recipe) and that of its recipe.
+ */
+export async function installPassEnv(projectId, machine = 'local') {
+  const own = configSectionFor(projectId, 'passEnv');
+  let recipe = null;
+  // A recipe that cannot be read or used lets nothing through; starting the app is what says why.
+  try { await loadRepoStack(projectId, machine); recipe = stackConfig(projectId, machine); } catch { /* as said */ }
+  return [...new Set([...(Array.isArray(own) ? own : []), ...(recipe?.passEnv ?? [])])].filter((n) => typeof n === 'string');
+}
+
+/** For an install that failed: the variables it did not get and may have needed, in a line, or ''. */
+export async function installMissed(machine, passEnv, cwd) {
+  try {
+    const names = await machine.withheldEnv(passEnv);
+    const missed = [...names.filter(isToolEnv), ...await mentionedIn(machine, names, cwd)];
+    return missed.length ? `⚠️ the install did not get these variables of this computer: ${missed.join(', ')}. If it needs one (a private registry's token), put its name in «passEnv», in the board's own start recipe or in the project's settings` : '';
+  } catch { return ''; }
+}
+
 /**
  * The variables the machine has, the project's commands do not get, and its files
  * mention: what to look at when an app that worked no longer does. Names only.
@@ -716,14 +748,7 @@ async function withheldFrom(task, machine, stack, log) {
   // A tool's variable is only held back for the login in it, and no file has to mention it.
   const tools = names.filter(isToolEnv);
   if (tools.length) log(`⚠️ held back because a login seems to be in it: ${tools.join(', ')}. If the app needs it, put its name in «passEnv» in the board's own start recipe`);
-  // A one-word name (`EDITOR`) is in any text, and what `npm start` sets is about the board itself.
-  names = names.filter((n) => /^[A-Za-z]\w*_\w+$/.test(n) && !isToolEnv(n) && !/^(npm_(package|lifecycle)_\w+|npm_(command|execpath|node_execpath)|init_cwd)$/i.test(n));
-  if (!names.length) return tools;
-  // `-o -h`: git answers the names it found and nothing else of a line.
-  const r = await machine.exec('git', ['grep', '--untracked', '-I', '-h', '-o', '-w', '-F', ...names.flatMap((n) => ['-e', n]), '--', '.', ...NOT_THE_APP], { cwd: task.worktreePath, timeoutMs: 15_000 }).catch(() => null);
-  if (!r?.ok) return tools;
-  const found = new Set(r.stdout.split(/\r?\n/));
-  const mentioned = names.filter((n) => found.has(n));
+  const mentioned = await mentionedIn(machine, names, task.worktreePath);
   if (mentioned.length) log(withheldLine(mentioned));
   return [...tools, ...mentioned];
 }
