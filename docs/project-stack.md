@@ -130,7 +130,10 @@ environment, where its owner's API keys are. They get, by name, what a system an
 developer tools need (`PATH`, folders, language, proxies and certificates, `JAVA_HOME`,
 `NODE_OPTIONS`, `npm_config_*`, `NVM_HOME`, `PNPM_HOME`, `CARGO_HOME`...; the list is in
 `server/src/appenv.js`), what the board sets for the task and the recipe's `env`. A login
-in an npm setting, or in the address of a package index, does not pass.
+in an npm setting, in the address of a package index or in the options of a tool
+(`GRADLE_OPTS`, `NODE_OPTIONS`...) does not pass, and the log says so by name.
+`SSH_AUTH_SOCK` (packages fetched over git+ssh with your agent) and
+`NODE_TLS_REJECT_UNAUTHORIZED` (turns certificate checks off) pass only through `passEnv`.
 
 ```json
 { "passEnv": ["OPENAI_API_KEY"], "services": { "web": { "command": "npm run dev -- --port {port}" } } }
@@ -138,13 +141,14 @@ in an npm setting, or in the address of a package index, does not pass.
 
 `passEnv` lets named variables of the machine through, for every command: names, never
 values. Whose keys a project may have is the owner's to say, so it counts in the board's
-own recipe and in the machine's file, is ignored in `.board/stack.json`, is not written
+own recipe and in the machine's file, is ignored in `.board/stack.json` (the log says
+so), is not written
 there by «Guardar para el equipo», and an AI's recipe may not have it.
 
 An app whose files mention a variable the machine has and it does not get says so, by
-name, in its log and on its card. Tests, plan checks and the agents keep the board's
+name, in its log, and on its card while it fails to start. Tests, plan checks and the agents keep the board's
 environment. On a runner the same holds for the runner's environment, once it is updated;
-an older one still gives everything, and the log says so.
+an older one still gives everything, and the log and the card say so.
 
 This is not a sandbox: an app runs as you and can read your files.
 

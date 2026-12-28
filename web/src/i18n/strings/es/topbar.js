@@ -413,6 +413,7 @@ export default {
     passEnv: 'Variables de este equipo que la app puede usar, solo los nombres (passEnv)',
     usesEnv: 'Usa de este equipo:',
     withheld: 'Los archivos de esta app mencionan variables de este equipo que el tablero no le da: {names}. Si necesita alguna, pon su nombre en «passEnv», en la receta de arranque de tu tablero.',
+    wholeEnv: '{name} tiene una versión anterior del tablero: esta app recibe todas las variables de ese equipo, también sus claves. Actualízalo para que no las reciba.',
     save: 'Guardar cambios',
     use: 'Usar esta receta',
     useUntried: { button: 'Usar sin probar', text: 'Nadie comprobó todavía que estos comandos funcionen. Léelos antes de aceptar:' },

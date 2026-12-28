@@ -9,6 +9,7 @@ import { checkStart, dockerCalls, namesEngine } from './composecheck.js';
 import { readValues, maskValues } from './recipevalues.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
+import { isToolEnv, letThrough } from './appenv.js';
 import { repoStackText, repoStackKnown, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
@@ -100,6 +101,9 @@ export function stackConfig(projectId, machine = 'local') {
   return board;
 }
 
+/** The variables a repository's recipe asks for and does not get. A symbol: no hash, copy to disk or screen has it. */
+const ASKED = Symbol('asked');
+
 /** A recipe file, parsed and checked, or `null` when there is none. */
 function fileStack(projectId, machine, source) {
   const found = repoStackText(projectId, machine, source);
@@ -116,7 +120,7 @@ function fileStack(projectId, machine, source) {
   // Ports are the board's: two boards on one machine keep to their own ranges.
   const range = config.stack?.portRange;
   // Whose keys a project may have is the person's to say, never the repository's.
-  if (source === 'repo') delete stack.passEnv;
+  if (source === 'repo' && stack.passEnv) { stack[ASKED] = stack.passEnv; delete stack.passEnv; }
   if (stack.portRange === undefined && range) stack.portRange = { ...range };
   return stack;
 }
@@ -322,7 +326,7 @@ const NEEDED_ENV = /^(path|pathext|system(root|drive)|windir|comspec|os|te?mp|tm
  * Every other command goes through `passEnv` (`appenv.js`), which also lets the
  * variables of developer tools through; `pass` is what the owner lets through here.
  */
-export const withoutOwn = (pass = []) => Object.fromEntries(Object.keys(process.env).filter((k) => !NEEDED_ENV.test(k) && !pass.includes(k)).map((k) => [k, undefined]));
+export const withoutOwn = (pass = []) => Object.fromEntries(Object.keys(process.env).filter((k) => !NEEDED_ENV.test(k) && !letThrough(pass, k)).map((k) => [k, undefined]));
 
 /** The service names in launch order: `primary` first, then the declared order. */
 function serviceOrder(stack) {
@@ -574,6 +578,7 @@ export function startStack(issue) {
       // Where install, build and services run: the worktree, or a folder in it.
       const stackCwd = stack.cwd ? underWorktree(machine, task.worktreePath, stack.cwd) : task.worktreePath;
       const owned = await ownEnv(task, machine);
+      if (stack[ASKED]?.length) log(`⚠️ the repository's recipe (.board/stack.json) asks for variables of this computer, and that is only yours to give, so it is ignored: ${stack[ASKED].join(', ')}. To allow one, put it in «passEnv» in your own recipe`);
       withheld = await withheldFrom(task, machine, stack, log);
       if (withheld.length) { task.stack.withheld = withheld; store.touch(task); }
       await installDependencies(task, machine, log, stack, stackCwd);
@@ -704,18 +709,23 @@ async function withheldFrom(task, machine, stack, log) {
     names = await machine.withheldEnv(stack.passEnv ?? []);
   } catch (e) {
     log(`⚠️ ${machine.name} did not say which of its variables it holds back (${e.message}): a runner older than this board gives an app its whole environment until it is updated`);
+    // Its route is not there: the card says it too.
+    if (/→ 404$/.test(e.message)) { task.stack.wholeEnv = machine.name; store.touch(task); }
     return [];
   }
-  // A one-word name (`EDITOR`) is in any text.
-  names = names.filter((n) => /^[A-Za-z]\w*_\w+$/.test(n));
-  if (!names.length) return [];
+  // A tool's variable is only held back for the login in it, and no file has to mention it.
+  const tools = names.filter(isToolEnv);
+  if (tools.length) log(`⚠️ held back because a login seems to be in it: ${tools.join(', ')}. If the app needs it, put its name in «passEnv» in the board's own start recipe`);
+  // A one-word name (`EDITOR`) is in any text, and what `npm start` sets is about the board itself.
+  names = names.filter((n) => /^[A-Za-z]\w*_\w+$/.test(n) && !isToolEnv(n) && !/^(npm_(package|lifecycle)_\w+|npm_(command|execpath|node_execpath)|init_cwd)$/i.test(n));
+  if (!names.length) return tools;
   // `-o -h`: git answers the names it found and nothing else of a line.
   const r = await machine.exec('git', ['grep', '--untracked', '-I', '-h', '-o', '-w', '-F', ...names.flatMap((n) => ['-e', n]), '--', '.', ...NOT_THE_APP], { cwd: task.worktreePath, timeoutMs: 15_000 }).catch(() => null);
-  if (!r?.ok) return [];
+  if (!r?.ok) return tools;
   const found = new Set(r.stdout.split(/\r?\n/));
   const mentioned = names.filter((n) => found.has(n));
   if (mentioned.length) log(withheldLine(mentioned));
-  return mentioned;
+  return [...tools, ...mentioned];
 }
 
 /**

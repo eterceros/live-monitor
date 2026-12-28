@@ -277,7 +277,7 @@ async function run(t, stack) {
 
     t.services = serviceRows(t);
     t.ok = task.stack.status === 'running';
-    t.withheld = task.stack.withheld ?? [];
+    t.withheld = t.ok ? [] : task.stack.withheld ?? [];
     if (!t.ok) Object.assign(t, { error: task.stack.error, errorCode: task.stack.errorCode ?? null, errorInfo: task.stack.errorInfo ?? null });
     else writeEntry('tried', task.project, { hash: recipeHash(stack), at: new Date().toISOString(), seconds: Object.fromEntries(t.services.map((s) => [s.name, s.seconds])) });
   } catch (e) {

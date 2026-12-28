@@ -410,6 +410,7 @@ export default {
     passEnv: 'Variablen dieses Computers, die die App nutzen darf, nur Namen (passEnv)',
     usesEnv: 'Nutzt von diesem Computer:',
     withheld: 'Die Dateien dieser App erwähnen Variablen dieses Computers, die das Board ihr nicht gibt: {names}. Braucht sie eine, trage ihren Namen in „passEnv“ im Startrezept deines Boards ein.',
+    wholeEnv: '{name} hat eine ältere Version des Boards: Diese App erhält alle Variablen dieses Computers, auch seine Schlüssel. Aktualisiere ihn, damit sie sie nicht bekommt.',
     save: 'Änderungen speichern',
     use: 'Dieses Rezept verwenden',
     useUntried: { button: 'Ohne Test verwenden', text: 'Noch niemand hat geprüft, ob diese Befehle funktionieren. Lies sie, bevor du annimmst:' },

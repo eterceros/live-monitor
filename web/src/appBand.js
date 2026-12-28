@@ -24,7 +24,7 @@ export function appState(task) {
   const stack = task?.stack ?? null;
   if (stack) {
     const services = Object.values(stack.services ?? {});
-    const base = { services, error: stack.error ?? null, code: stack.errorCode ?? null, info: stack.errorInfo ?? null, withheld: stack.withheld ?? [], canStop: stack.status !== 'starting' && stack.status !== 'stopping' };
+    const base = { services, error: stack.error ?? null, code: stack.errorCode ?? null, info: stack.errorInfo ?? null, withheld: stack.status === 'error' && !stack.lost ? stack.withheld ?? [] : [], wholeEnv: stack.wholeEnv ?? null, canStop: stack.status !== 'starting' && stack.status !== 'stopping' };
     if (stack.status === 'running') {
       const up = services.filter((s) => s.healthy).length;
       return { ...base, kind: 'running', up, partial: services.length > 0 && up < services.length };

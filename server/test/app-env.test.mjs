@@ -3,7 +3,7 @@
 import './isolate.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tempDir } from './teardown.mjs';
@@ -13,8 +13,10 @@ process.env.HFSMON_STACKS_DIR = path.join(DIR, 'stacks');
 const { appEnv, withheldEnv } = await import('../src/appenv.js');
 const { store } = await import('../src/store.js');
 const { config } = await import('../src/config.js');
-const { ensureStackRunning, publicStack, stackConfig, stackHooks, stackProblem, stopStack } = await import('../src/stack.js');
+const { ensureStackRunning, publicStack, stackConfig, stackHooks, stackProblem, stopStack, withoutOwn } = await import('../src/stack.js');
+const { appState } = await import('../../web/src/appBand.js');
 const { machineStackFile } = await import('../src/repo-stack.js');
+const { keyOf } = await import('../src/keys.js');
 const { run } = await import('../src/exec.js');
 const { listProjects, saveProjects } = await import('../src/projects.js');
 const { createRunner } = await import('../src/runner/app.js');
@@ -22,7 +24,7 @@ const { RunnerMachine } = await import('../src/runner-client.js');
 
 stackHooks.pollMs = 200;
 const win = process.platform === 'win32';
-const FROM = 29200 + (process.pid % 8) * 10;
+const FROM = 29500 + (process.pid % 8) * 10;
 const portRange = { from: FROM, to: FROM + 9 };
 
 // Set for the whole file: every command below runs under a board that has them.
@@ -34,7 +36,7 @@ if (process.argv[3]) require('http').createServer((q, r) => r.end('ok')).listen(
 
 let n = 9100;
 const tasks = [];
-function app(label, files) {
+function app(label, files, project = 'hfs') {
   const wt = path.join(DIR, label);
   mkdirSync(wt);
   execFileSync('git', ['init', '-q'], { cwd: wt });
@@ -43,7 +45,7 @@ function app(label, files) {
     writeFileSync(path.join(wt, name), typeof text === 'string' ? text : JSON.stringify(text));
   }
   n += 1;
-  const task = store.addTask({ number: n, title: label, labels: [], url: 'x', closed: false }, 'hfs');
+  const task = store.addTask({ number: n, title: label, labels: [], url: 'x', closed: false }, project);
   Object.assign(task, { worktreePath: wt, state: 'pr_draft' });
   tasks.push(task);
   return task;
@@ -58,13 +60,13 @@ const before = config.stack;
 async function startAndStop(task, stack, midway = () => {}) {
   config.stack = stack;
   try {
-    await ensureStackRunning(task.issue, { timeoutMs: 120_000 });
+    await ensureStackRunning(keyOf(task), { timeoutMs: 120_000 });
     await midway();
-    await stopStack(task.issue);
+    await stopStack(keyOf(task));
   } finally { config.stack = before; }
 }
 after(async () => {
-  for (const t of tasks) if (t.stack) await stopStack(t.issue).catch(() => {});
+  for (const t of tasks) if (t.stack) await stopStack(keyOf(t)).catch(() => {});
   for (const k of Object.keys(FAKE)) delete process.env[k];
 });
 
@@ -119,12 +121,41 @@ test('the repository cannot let a variable through for itself; the owner own rec
 });
 
 test('system and tool variables pass; logins inside them, and names nobody listed, do not', () => {
-  const pass = { PATH: 'p', SystemRoot: 's', 'ProgramFiles(x86)': 'x', JAVA_HOME: 'j', NVM_HOME: 'n', PNPM_HOME: 'n', npm_config_registry: 'https://r.example.com/', HTTPS_PROXY: 'http://me:pw@proxy:1', NODE_EXTRA_CA_CERTS: 'c', NODE_OPTIONS: 'o', CARGO_HOME: 'c', LC_ALL: 'C' };
-  const kept = { OPENAI_API_KEY: '1', GH_TOKEN: '1', npm_config__authToken: '1', 'npm_config_//r.example.com/:_authToken': '1', NVM_AUTH_HEADER: '1', CARGO_REGISTRY_TOKEN: '1', PIP_INDEX_URL: 'https://me:pw@pip.example.com/', HFSMON_DATA_DIR: 'd', CLAUDE_PID: '1', DATABASE_URL: 'x', SSH_AUTH_SOCK: 's' };
+  const pass = { PATH: 'p', SystemRoot: 's', 'ProgramFiles(x86)': 'x', JAVA_HOME: 'j', NVM_HOME: 'n', PNPM_HOME: 'n', npm_config_registry: 'https://r.example.com/', HTTPS_PROXY: 'http://me:pw@proxy:1', NODE_EXTRA_CA_CERTS: 'c', NODE_OPTIONS: 'o', CARGO_HOME: 'c', LC_ALL: 'C', XAUTHORITY: 'x', PYTHON: 'p', ASPNETCORE_ENVIRONMENT: 'Development', MISE_DATA_DIR: 'm', SDKMAN_DIR: 's', MAVEN_OPTS: '-Xmx2g -Duser.home=C:/Users/author' };
+  const kept = { OPENAI_API_KEY: '1', GH_TOKEN: '1', npm_config__authToken: '1', 'npm_config_//r.example.com/:_authToken': '1', NVM_AUTH_HEADER: '1', CARGO_REGISTRY_TOKEN: '1', PIP_INDEX_URL: 'https://me:pw@pip.example.com/', HFSMON_DATA_DIR: 'd', CLAUDE_PID: '1', DATABASE_URL: 'x', SSH_AUTH_SOCK: 's', NODE_TLS_REJECT_UNAUTHORIZED: '0', MISE_GITHUB_TOKEN: '1', GRADLE_OPTS: '-Xmx2g -DrepoPassword=x', GOFLAGS: '-ldflags=-X=main.apiKey=x' };
   assert.deepEqual(appEnv([], {}, { ...pass, ...kept }), pass);
   assert.deepEqual(withheldEnv(['GH_TOKEN'], { ...pass, ...kept }), Object.keys(kept).filter((k) => k !== 'GH_TOKEN').sort());
   // What the recipe says wins, whatever its case on Windows; `undefined` takes it out.
   assert.deepEqual(appEnv([], { Path: 'mine', JAVA_HOME: undefined }, { PATH: 'p', JAVA_HOME: 'j' }), win ? { Path: 'mine' } : { PATH: 'p', Path: 'mine' });
+});
+
+test('withoutOwn lets a name through whatever its case on Windows', () => {
+  assert.equal(Object.hasOwn(withoutOwn(['acme_allowed']), 'ACME_ALLOWED'), !win);
+  assert.equal(Object.hasOwn(withoutOwn(['ACME_ALLOWED']), 'ACME_ALLOWED'), false);
+});
+
+test('what npm says of the board is no news, a login in a tool option is, and what the repository asks for is told', async () => {
+  const more = { npm_package_name: 'board', INIT_CWD: 'x', GRADLE_OPTS: '-DrepoPassword=fake-five' };
+  const had = Object.fromEntries(Object.keys(more).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, more);
+  const file = path.join(DIR, 'theirs', '.board', 'stack.json');
+  const t = app('news', { 'a.js': 'npm_package_name INIT_CWD' }, 'theirs');
+  rmSync(machineStackFile('theirs'), { force: true });
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(recipe({ passEnv: ['ACME_BILLING_KEY'] })));
+  try {
+    await startAndStop(t, before);
+    assert.match(logOf(t), /repository's recipe .* is ignored: ACME_BILLING_KEY/);
+    assert.match(logOf(t), /login seems to be in it: GRADLE_OPTS/);
+    assert.doesNotMatch(logOf(t), /npm_package_name|INIT_CWD|fake-/);
+    assert.equal(seen(t)[2].key, undefined);
+  } finally { for (const [k, v] of Object.entries(had)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+});
+
+test('the card says it while the app fails to start, and that an old runner gives everything', () => {
+  const band = (stack) => appState({ hasWorktree: true, stack: { withheld: ['A_KEY'], services: {}, ...stack } });
+  assert.deepEqual([band({ status: 'error' }).withheld, band({ status: 'running' }).withheld, band({ status: 'error', lost: true }).withheld], [['A_KEY'], [], []]);
+  assert.equal(band({ status: 'running', wholeEnv: 'box' }).wholeEnv, 'box');
 });
 
 test('the board own programs keep their environment', async () => {

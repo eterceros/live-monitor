@@ -113,7 +113,8 @@ export default function AppBand({ task, machine, hideStopped = false, onStartSta
       </div>
       {why && <p className="tc-app-detail tc-app-why" id={whyId}>{why}</p>}
       {detail && <p className="tc-app-detail">{detail}</p>}
-      {app.withheld?.length > 0 && !striped && <p className="tc-app-detail">{fill(strings.topbar.startRecipe.withheld, { names: app.withheld.join(', ') })}</p>}
+      {app.withheld?.length > 0 && <p className="tc-app-detail">{fill(strings.topbar.startRecipe.withheld, { names: app.withheld.join(', ') })}</p>}
+      {app.wholeEnv && <p className="tc-app-detail">{fill(strings.topbar.startRecipe.wholeEnv, { name: app.wholeEnv })}</p>}
       {services.length > 0 && (
         <div className="tc-app-ports">
           {services.map((s) => <ServiceLink key={s.label} service={s} machine={machine} />)}
