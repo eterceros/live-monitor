@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { promises as fsp, existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { run, runShell, runPosixShell, stripAnsi } from './exec.js';
+import { appEnv, withheldEnv } from './appenv.js';
 import { config } from './config.js';
 import { DEFAULT_PROJECT_ID } from './keys.js';
 import { projectOf } from './projects.js';
@@ -76,6 +77,8 @@ export class LocalMachine {
 
   exec(file, args, opts) { return run(file, args, opts); }
   shell(command, opts) { return runShell(command, opts); }
+  /** Names of this machine's variables that a project's commands do not get (`appenv.js`). */
+  async withheldEnv(passEnv) { return withheldEnv(passEnv); }
   /** A model-written command line (a plan `check`): bash, never cmd. See runPosixShell. */
   posixShell(command, opts) { return runPosixShell(command, opts); }
 
@@ -208,16 +211,16 @@ class LocalDaemons {
   /**
    * Starts one and hands back a handle: `pid`, `on('line')`, `on('exit')`,
    * `kill()`. On POSIX it gets its own process group so `kill` reaches the
-   * whole tree, which is what `taskkill /T` does on Windows.
+   * whole tree, which is what `taskkill /T` does on Windows. `passEnv`: see `runShell`.
    */
-  spawn(bin, { cwd, env, args = [] }) {
+  spawn(bin, { cwd, env, args = [], passEnv }) {
     const posix = this.machine.platform !== 'win32';
     // A command service is `cmd.exe /d /s /c "<command>"`: the wrapping quotes are
     // the command's own, so Node must not re-quote the argument. Decided here, on
     // the machine that spawns, so the runner protocol needs no new field.
     const verbatim = !posix && /(^|[\\/])cmd(\.exe)?$/i.test(String(bin));
     const child = spawn(bin, args, {
-      cwd, env: env ? { ...process.env, ...env } : process.env, windowsHide: true, detached: posix,
+      cwd, env: passEnv ? appEnv(passEnv, env) : env ? { ...process.env, ...env } : process.env, windowsHide: true, detached: posix,
       ...(verbatim ? { windowsVerbatimArguments: true } : {}),
     });
     const handle = new EventEmitter();

@@ -24,6 +24,9 @@ export const withService = (stack, name, key, value) => ({
   ...stack, services: { ...stack.services, [name]: withField(stack.services[name], key, value) },
 });
 
+/** `passEnv` as it is typed; none is no field. */
+export const textToNames = (text) => { const names = text.split(/[\s,;]+/).filter(Boolean); return names.length ? names : undefined; };
+
 /** The recipe in force: the board's own as it is, any other with its hidden values. */
 export const rulingRecipe = (recipe) => (recipe?.source ? recipe.stack ?? recipe.current ?? null : null);
 

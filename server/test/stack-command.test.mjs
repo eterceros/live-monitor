@@ -929,7 +929,7 @@ const composed = ({ code = 0, ms = 300, ...more } = {}) => only('docker compose 
 /** A worktree with a compose file. */
 const composeTree = (label) => { const wt = worktree(label); writeFileSync(path.join(wt, 'compose.yaml'), 'services: {}\n'); return wt; };
 
-test('a docker compose command gets none of the board own environment, nor does its stop', async () => {
+test('a command gets none of the board own keys, with docker compose or without, nor does its stop', async () => {
   process.env.SEEN_PORT = 'the-owner-key';
   try {
     await withFakeDocker(() => withDocker(() => ({}), async () => {
@@ -947,9 +947,9 @@ test('a docker compose command gets none of the board own environment, nor does 
     const t = taskIn(worktree('wt-not-bare'));
     await withStack(only('node srv.cjs app {port}', { stopCommand: 'node stop.cjs bare ok' }), async () => {
       await ensureStackRunning(t.issue, { timeoutMs: START_MS });
-      assert.equal((await rec(t.worktreePath, 'app')).seen, 'the-owner-key');
+      assert.equal((await rec(t.worktreePath, 'app')).seen, undefined);
       await stopStack(t.issue);
-      assert.equal(stopLog(t.worktreePath, 'bare').at(-1).seen, 'the-owner-key');
+      assert.equal(stopLog(t.worktreePath, 'bare').at(-1).seen, undefined);
     });
   } finally { delete process.env.SEEN_PORT; }
 });

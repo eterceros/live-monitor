@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { appEnv } from './appenv.js';
 
 /**
  * Run an executable (git.exe / gh.exe resolve without a shell, so argv is safe
@@ -93,9 +94,13 @@ function throttled(file, args, cwd, spawnIt) {
   return per.run(() => (caps.gh === Infinity ? spawnIt() : global.run(spawnIt)));
 }
 
-/** Run a fixed command string through the shell (needed for npm.cmd on Windows). */
-export function runShell(command, { cwd, onLine, timeoutMs = 10 * 60 * 1000, env, signal, killTree } = {}) {
-  return execute(command, [], true, { cwd, onLine, timeoutMs, env, signal, killTree });
+/**
+ * Run a fixed command string through the shell (needed for npm.cmd on Windows).
+ * `passEnv` (a list of names) marks a command of a project's app: it gets that and
+ * the system's variables, not this process's whole environment (`appenv.js`).
+ */
+export function runShell(command, { cwd, onLine, timeoutMs = 10 * 60 * 1000, env, signal, killTree, passEnv } = {}) {
+  return execute(command, [], true, { cwd, onLine, timeoutMs, env, signal, killTree, passEnv });
 }
 
 /**
@@ -212,7 +217,7 @@ function gitBashMissing() {
     + 'Instala Git for Windows o define CLAUDE_CODE_GIT_BASH_PATH con la ruta completa de bash.exe.';
 }
 
-function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal, killTree = false }) {
+function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal, killTree = false, passEnv }) {
   return new Promise((resolve) => {
     const posix = process.platform !== 'win32';
     // `env` is what the caller adds, over the environment of the machine the
@@ -221,7 +226,7 @@ function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal, 
     const child = spawn(fileOrCmd, args, {
       cwd,
       shell,
-      env: env ? { ...process.env, ...env } : process.env,
+      env: passEnv ? appEnv(passEnv, env) : env ? { ...process.env, ...env } : process.env,
       windowsHide: true,
       // Nothing that runs through here ever writes to a child's stdin — an
       // inherited pipe left open is nobody's input. Most commands never

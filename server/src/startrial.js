@@ -277,6 +277,7 @@ async function run(t, stack) {
 
     t.services = serviceRows(t);
     t.ok = task.stack.status === 'running';
+    t.withheld = t.ok ? [] : task.stack.withheld ?? [];
     if (!t.ok) Object.assign(t, { error: task.stack.error, errorCode: task.stack.errorCode ?? null, errorInfo: task.stack.errorInfo ?? null });
     else writeEntry('tried', task.project, { hash: recipeHash(stack), at: new Date().toISOString(), seconds: Object.fromEntries(t.services.map((s) => [s.name, s.seconds])) });
   } catch (e) {
@@ -292,7 +293,7 @@ const view = (t) => {
   const lines = (keep, n) => t.task.log.filter(keep).slice(-n).map((l) => clean(l.line));
   return {
     state: t.state, ok: t.ok, cancelled: t.cancelled, error: clean(t.error), errorCode: t.errorCode, errorInfo: t.errorInfo, cleanupError: clean(t.cleanupError),
-    startedAt: t.startedAt, endedAt: t.endedAt, dirty: t.dirty, commit: t.commit,
+    startedAt: t.startedAt, endedAt: t.endedAt, dirty: t.dirty, commit: t.commit, withheld: t.withheld ?? [],
     services: (t.services ?? serviceRows(t)).map((s) => ({ ...s, log: lines((l) => l.phase === `service:${s.name}`, SERVICE_LINES) })),
     log: lines((l) => !l.phase.startsWith('service:'), LOG_LINES),
   };

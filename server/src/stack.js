@@ -9,6 +9,7 @@ import { checkStart, dockerCalls, namesEngine } from './composecheck.js';
 import { readValues, maskValues } from './recipevalues.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
+import { isToolEnv, letThrough } from './appenv.js';
 import { repoStackText, repoStackKnown, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
@@ -100,6 +101,9 @@ export function stackConfig(projectId, machine = 'local') {
   return board;
 }
 
+/** The variables a repository's recipe asks for and does not get. A symbol: no hash, copy to disk or screen has it. */
+const ASKED = Symbol('asked');
+
 /** A recipe file, parsed and checked, or `null` when there is none. */
 function fileStack(projectId, machine, source) {
   const found = repoStackText(projectId, machine, source);
@@ -115,6 +119,8 @@ function fileStack(projectId, machine, source) {
   if (problem) throw Object.assign(new Error(`invalid ${found.file}: ${problem}`), { status: 409, code: 'repo_stack' });
   // Ports are the board's: two boards on one machine keep to their own ranges.
   const range = config.stack?.portRange;
+  // Whose keys a project may have is the person's to say, never the repository's.
+  if (source === 'repo' && stack.passEnv) { stack[ASKED] = stack.passEnv; delete stack.passEnv; }
   if (stack.portRange === undefined && range) stack.portRange = { ...range };
   return stack;
 }
@@ -211,6 +217,9 @@ export function stackProblem(stack) {
   }
   if (stack.requireHealthy !== undefined && typeof stack.requireHealthy !== 'boolean') return 'requireHealthy debe ser true o false';
   if (stack.oneAtATime !== undefined && typeof stack.oneAtATime !== 'boolean') return 'oneAtATime debe ser true o false';
+  if (stack.passEnv !== undefined && !(Array.isArray(stack.passEnv) && stack.passEnv.every((n) => typeof n === 'string' && /^[A-Za-z_]\w*$/.test(n)))) {
+    return 'passEnv has to be a list of variable names, without values';
+  }
   if (stack.installFolders !== undefined) {
     if (!Array.isArray(stack.installFolders)) return 'installFolders debe ser una lista de carpetas';
     for (const dir of stack.installFolders) if (badRelativeDir(dir)) return `installFolders ${badRelativeDir(dir)}`;
@@ -314,8 +323,10 @@ const NEEDED_ENV = /^(path|pathext|system(root|drive)|windir|comspec|os|te?mp|tm
  * The rest of the board's own environment, taken out: a `${OPENAI_API_KEY:-}` in a
  * project's compose would put the person's real key in a container. (`undefined`
  * leaves a variable out of what a process gets. A runner's own is not the board's.)
+ * Every other command goes through `passEnv` (`appenv.js`), which also lets the
+ * variables of developer tools through; `pass` is what the owner lets through here.
  */
-export const withoutOwn = () => Object.fromEntries(Object.keys(process.env).filter((k) => !NEEDED_ENV.test(k)).map((k) => [k, undefined]));
+export const withoutOwn = (pass = []) => Object.fromEntries(Object.keys(process.env).filter((k) => !NEEDED_ENV.test(k) && !letThrough(pass, k)).map((k) => [k, undefined]));
 
 /** The service names in launch order: `primary` first, then the declared order. */
 function serviceOrder(stack) {
@@ -534,6 +545,7 @@ export function startStack(issue) {
     const mask = maskValues(task.project);
     const log = (l) => store.addLog(task, 'stack', mask(l));
     let cleanupFailed = false;
+    let withheld = [];
     // The port of each service, by name. One is taken when its service starts,
     // or earlier when another service has to be told it.
     const ports = {};
@@ -566,6 +578,9 @@ export function startStack(issue) {
       // Where install, build and services run: the worktree, or a folder in it.
       const stackCwd = stack.cwd ? underWorktree(machine, task.worktreePath, stack.cwd) : task.worktreePath;
       const owned = await ownEnv(task, machine);
+      if (stack[ASKED]?.length) log(`⚠️ the repository's recipe (.board/stack.json) asks for variables of this computer, and that is only yours to give, so it is ignored: ${stack[ASKED].join(', ')}. To allow one, put it in «passEnv» in your own recipe`);
+      withheld = await withheldFrom(task, machine, stack, log);
+      if (withheld.length) { task.stack.withheld = withheld; store.touch(task); }
       await installDependencies(task, machine, log, stack, stackCwd);
       if (buildCommand) {
         task.onStep?.('building');
@@ -573,6 +588,7 @@ export function startStack(issue) {
         const build = await machine.shell(buildCommand, {
           cwd: stackCwd,
           env: owned,
+          passEnv: stack.passEnv ?? [],
           timeoutMs: (stack.buildTimeoutMinutes ?? 90) * 60 * 1000,
           signal: task.signal,
           onLine: (l) => log(l),
@@ -633,6 +649,7 @@ export function startStack(issue) {
       const error = mask(e.message);
       task.stack = { ...(task.stack ?? {}), status: 'error', error, ...(typeof e.info === 'object' ? { errorCode: e.code, errorInfo: e.info } : {}) };
       store.addLog(task, 'stack', `⚠️ ${error}`);
+      if (withheld.length) store.addLog(task, 'stack', withheldLine(withheld));
       store.touch(task);
     } finally {
       starting.delete(key);
@@ -674,6 +691,66 @@ async function ownEnv(task, machine) {
   const env = taskEnv(machine, task.worktreePath);
   await machine.fs.mkdir(env.TMPDIR);
   return { ...env, ...task.env };
+}
+
+/** Where a variable's name says nothing about what the app needs. */
+const NOT_THE_APP = [':(exclude,glob)**/*.md', ':(exclude,glob).github/**', ':(exclude,glob)**/*lock*'];
+
+const withheldLine = (names) => `⚠️ this app's files mention variables of this computer that it does not get: ${names.join(', ')}. If it needs one, put its name in «passEnv» in the board's own start recipe`;
+
+/** Which of these variables the files of a folder mention. */
+async function mentionedIn(machine, all, cwd) {
+  // A one-word name (`EDITOR`) is in any text, and what `npm start` sets is about the board itself.
+  const names = all.filter((n) => /^[A-Za-z]\w*_\w+$/.test(n) && !isToolEnv(n) && !/^(npm_(package|lifecycle)_\w+|npm_(command|execpath|node_execpath)|init_cwd)$/i.test(n));
+  if (!names.length) return [];
+  // `-o -h`: git answers the names it found and nothing else of a line.
+  const r = await machine.exec('git', ['grep', '--untracked', '-I', '-h', '-o', '-w', '-F', ...names.flatMap((n) => ['-e', n]), '--', '.', ...NOT_THE_APP], { cwd, timeoutMs: 15_000 }).catch(() => null);
+  const found = new Set(r?.ok ? r.stdout.split(/\r?\n/) : []);
+  return names.filter((n) => found.has(n));
+}
+
+/**
+ * What the owner lets an install of a project have, when no app is being started: the
+ * `passEnv` of the project's settings (for one with no recipe) and that of its recipe.
+ */
+export async function installPassEnv(projectId, machine = 'local') {
+  const own = configSectionFor(projectId, 'passEnv');
+  let recipe = null;
+  // A recipe that cannot be read or used lets nothing through; starting the app is what says why.
+  try { await loadRepoStack(projectId, machine); recipe = stackConfig(projectId, machine); } catch { /* as said */ }
+  return [...new Set([...(Array.isArray(own) ? own : []), ...(recipe?.passEnv ?? [])])].filter((n) => typeof n === 'string');
+}
+
+/** For an install that failed: the variables it did not get and may have needed, in a line, or ''. */
+export async function installMissed(machine, passEnv, cwd) {
+  try {
+    const names = await machine.withheldEnv(passEnv);
+    const missed = [...names.filter(isToolEnv), ...await mentionedIn(machine, names, cwd)];
+    return missed.length ? `⚠️ the install did not get these variables of this computer: ${missed.join(', ')}. If it needs one (a private registry's token), put its name in «passEnv», in the board's own start recipe or in the project's settings` : '';
+  } catch { return ''; }
+}
+
+/**
+ * The variables the machine has, the project's commands do not get, and its files
+ * mention: what to look at when an app that worked no longer does. Names only.
+ * Never fails a start.
+ */
+async function withheldFrom(task, machine, stack, log) {
+  let names;
+  try {
+    names = await machine.withheldEnv(stack.passEnv ?? []);
+  } catch (e) {
+    log(`⚠️ ${machine.name} did not say which of its variables it holds back (${e.message}): a runner older than this board gives an app its whole environment until it is updated`);
+    // Its route is not there: the card says it too.
+    if (/→ 404$/.test(e.message)) { task.stack.wholeEnv = machine.name; store.touch(task); }
+    return [];
+  }
+  // A tool's variable is only held back for the login in it, and no file has to mention it.
+  const tools = names.filter(isToolEnv);
+  if (tools.length) log(`⚠️ held back because a login seems to be in it: ${tools.join(', ')}. If the app needs it, put its name in «passEnv» in the board's own start recipe`);
+  const mentioned = await mentionedIn(machine, names, task.worktreePath);
+  if (mentioned.length) log(withheldLine(mentioned));
+  return [...tools, ...mentioned];
 }
 
 /**
@@ -718,6 +795,7 @@ async function installDependencies(task, machine, log, stack, stackCwd) {
   const install = await machine.shell(stack.installCommand, {
     cwd: stackCwd,
     env: await ownEnv(task, machine),
+    passEnv: stack.passEnv ?? [],
     timeoutMs: (stack.installTimeoutMinutes ?? 10) * 60 * 1000,
     signal: task.signal,
     onLine: (l) => log(l),
@@ -732,7 +810,8 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   const fill = (text) => fillPorts(String(text), port, ports).replaceAll('{task}', projectName(task, machine));
   const tag = (spec.label ?? name).toLowerCase();
   const cwd = spec.cwd ? underWorktree(machine, stackCwd, spec.cwd) : stackCwd;
-  const full = { ...(composes(spec) ? withoutOwn() : {}), ...withValues(env, usesValues({ env }) ? readValues(task.project) : {}) };
+  const passEnv = stack?.passEnv ?? [];
+  const full = { ...(composes(spec) ? withoutOwn(passEnv) : {}), ...withValues(env, usesValues({ env }) ? readValues(task.project) : {}) };
   // Before anything is written down: what is refused has nothing to stop.
   if (`${spec.command}${spec.stopCommand}`.includes('{task}')) await checkStart(machine, { command: spec.command, stopCommand: spec.stopCommand, fill, cwd, env: full, root: task.worktreePath, signal: task.signal });
   let bin;
@@ -762,6 +841,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
       command: fill(spec.stopCommand),
       cwd,
       env,
+      passEnv,
       ...(composes(spec) ? { bare: true } : {}),
       timeoutMs: (spec.stopTimeoutSeconds ?? DEFAULT_STOP_SECONDS) * 1000,
       machine: machine.name,
@@ -770,7 +850,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   // This launch's own record. An exit can arrive after a newer start replaced
   // it (a runner's `kill` returns before the process is gone).
   const own = task.stack.services[name];
-  const handle = await machine.daemon.spawn(bin, { cwd, env: full, args });
+  const handle = await machine.daemon.spawn(bin, { cwd, env: full, args, passEnv });
   const mask = maskValues(task.project);
   // A trial keeps each service's output apart: it shows it service by service.
   const say = task.kind === 'trial'
@@ -1076,7 +1156,7 @@ async function stopProcesses(key) {
 
 /**
  * The stop commands a stack still owes, as `{ name, command, cwd, env,
- * timeoutMs, machine }`: the ones saved on its services plus the `leftover`
+ * passEnv, timeoutMs, machine }`: the ones saved on its services plus the `leftover`
  * of stacks it replaced. Safe on `null`.
  */
 export function pendingStops(stack) {
@@ -1117,8 +1197,9 @@ async function runStopRecords(task, records, log) {
         timer = setTimeout(() => { ctl.abort(); resolve({ ok: false, code: -2 }); }, rec.timeoutMs + stackHooks.stopGraceMs);
         timer.unref?.();
       });
+      // A record of a board from before `passEnv` has none: it stops with what it was started with.
       const res = await Promise.race([
-        machine.shell(rec.command, { cwd, env: { ...(rec.bare ? withoutOwn() : {}), ...withValues(rec.env, valuesToStop(task.project)) }, timeoutMs: rec.timeoutMs, signal: ctl.signal, onLine: (l) => log(`[stop ${rec.name}] ${l}`) }),
+        machine.shell(rec.command, { cwd, env: { ...(rec.bare ? withoutOwn(rec.passEnv) : {}), ...withValues(rec.env, valuesToStop(task.project)) }, passEnv: rec.passEnv, timeoutMs: rec.timeoutMs, signal: ctl.signal, onLine: (l) => log(`[stop ${rec.name}] ${l}`) }),
         deadline,
       ]);
       if (res.ok) { reasons.push(null); continue; }

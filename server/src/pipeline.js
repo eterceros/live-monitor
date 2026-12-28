@@ -83,7 +83,7 @@ import { isHeldLocal, isUnpublished, isPublishing, withdrawPublish, assertNotHel
 import { newActivity, applyToTrees, hasOpenRow, setOutput, closeAll, activityLabel, findItem, mergeAgentCalls, markStopping, MAX_OUTPUT } from './activity.js';
 import { transcriptCandidates, parseAgentTranscript } from './subagents.js';
 import { homedir as osHomedir } from 'node:os';
-import { findFreePortBase, releasePorts, ensureStackRunning, stopStack, stackAvailability } from './stack.js';
+import { findFreePortBase, releasePorts, ensureStackRunning, stopStack, stackAvailability, installPassEnv, installMissed } from './stack.js';
 import {
   QA_PLAN_TAG, QA_RESULTS_TAG, readQaPlan, readQaResults, qaComplaint, qaPlanContract,
   playwrightConfig, qaHelpers, mcpServers as qaMcpServers, listEvidence, describeCut, qaMarks,
@@ -5957,11 +5957,15 @@ async function installDependencies(task, machine) {
     }
     const command = auto ? installCommand(pm, machine.platform) : declared;
     store.addLog(task, 'deps', `installing dependencies: ${command}`);
+    // Packages run code of their own: they do not get the board's keys (`appenv.js`).
+    const passEnv = await installPassEnv(task.project, task.machine);
     const install = await keepingLockfiles(machine, task.worktreePath, cwd, (l) => store.addLog(task, 'deps', l),
       () => machine.shell(command, {
-        cwd, timeoutMs, env: { ...(cfg.e2e.env ?? {}) }, onLine: (l) => store.addLog(task, 'deps', l),
+        cwd, timeoutMs, env: { ...(cfg.e2e.env ?? {}) }, passEnv, onLine: (l) => store.addLog(task, 'deps', l),
       }));
     if (!install.ok) {
+      const missed = await installMissed(machine, passEnv, cwd);
+      if (missed) store.addLog(task, 'deps', missed);
       return { ok: false, stage: 'install', tail: [install.stdout, install.stderr].filter(Boolean).join('\n').slice(-4000) };
     }
     // Hashed again: the command may have rewritten the lockfile it started from.
@@ -6048,6 +6052,7 @@ async function autodetectDependencies(task, machine) {
       return { ok: true };
     }
 
+    const passEnv = await installPassEnv(task.project, task.machine);
     for (const step of steps) {
       const record = step.js ? await installRecord(machine, task.worktreePath, step.cwd, step.js) : null;
       const current = record?.matches !== false && (step.sure !== false || record?.matches);
@@ -6059,7 +6064,7 @@ async function autodetectDependencies(task, machine) {
       for (const command of step.commands) {
         store.addLog(task, 'deps', `installing dependencies (${step.label}): ${command}`);
         const run = () => machine.shell(command, {
-          cwd: step.cwd, timeoutMs: AUTODETECT_TIMEOUT_MS, env: {}, onLine: (l) => store.addLog(task, 'deps', l),
+          cwd: step.cwd, timeoutMs: AUTODETECT_TIMEOUT_MS, env: {}, passEnv, onLine: (l) => store.addLog(task, 'deps', l),
         });
         const install = step.js
           ? await keepingLockfiles(machine, task.worktreePath, step.cwd, (l) => store.addLog(task, 'deps', l), run)
@@ -6067,6 +6072,8 @@ async function autodetectDependencies(task, machine) {
         if (!install.ok) {
           const tail = [install.stdout, install.stderr].filter(Boolean).join('\n').slice(-4000);
           store.addLog(task, 'deps', `❌ ${command} failed (${step.label}); last lines:\n${lastLines(tail, 20)}`);
+          const missed = await installMissed(machine, passEnv, step.cwd);
+          if (missed) store.addLog(task, 'deps', missed);
           return { ok: false, stage: 'install', tail };
         }
       }

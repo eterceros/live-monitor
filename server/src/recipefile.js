@@ -81,11 +81,12 @@ export async function teamFile(projectId) {
 /**
  * Writes a recipe to the team's file, for a person to review and commit.
  * Refuses secrets, a file that is there unless `replace`, and a link: it could
- * lead out of the project. The ports are each board's own (`portRange` stays out).
+ * lead out of the project. The ports are each board's own (`portRange` stays out),
+ * and so is the leave to use a variable of this machine (`passEnv`).
  * `unseen`: the recipe was not sent by the person, who saw it masked. What the
  * mask hides is then refused too: nobody shares a value they were not shown.
  */
-export async function saveTeamRecipe(projectId, { portRange: _ports, ...stack }, { replace = false, unseen = false } = {}) {
+export async function saveTeamRecipe(projectId, { portRange: _ports, passEnv: _mine, ...stack }, { replace = false, unseen = false } = {}) {
   const names = secretsIn(stack);
   if (names.length) throw refuse(400, 'team_secrets', `these values look like secrets and would be shared: ${names.join(', ')}`, { names });
   const hidden = unseen ? placesOf(stack, isHidden) : [];
