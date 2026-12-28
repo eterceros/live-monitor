@@ -11447,7 +11447,7 @@ export const autoApplyHooks = {
     const machine = machineOf(task);
     const git = (...args) => machine.exec('git', args, { cwd: task.worktreePath });
     // Whatever is already local would be pushed along with the change.
-    const fetched = await withStaleLockRecovery(machine, task.worktreePath, () => git('fetch', 'origin', task.branch));
+    const fetched = await withStaleLockRecovery(machine, task.worktreePath, (env) => machine.exec('git', ['fetch', 'origin', task.branch], { cwd: task.worktreePath, env }));
     if (!fetched.ok) return 'the branch could not be fetched';
     const [local, remote, dirty] = [await git('rev-parse', 'HEAD'), await git('rev-parse', 'FETCH_HEAD'), await git('status', '--porcelain', '--untracked-files=no')];
     if (!local.ok || !remote.ok || local.stdout.trim() !== remote.stdout.trim()) return 'the worktree and the PR branch differ';

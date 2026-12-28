@@ -176,7 +176,7 @@ export async function checkoutReadiness(machine, {
   const wrong = await shapeProblem(machine, { repo, baseBranch, repoPath });
   if (wrong) return wrong;
 
-  const fetched = await withStaleLockRecovery(machine, repoPath, () => git(['fetch', '--prune', 'origin'], fetchTimeoutMs, { onLine }), { onLine });
+  const fetched = await withStaleLockRecovery(machine, repoPath, (env) => git(['fetch', '--prune', 'origin'], fetchTimeoutMs, { onLine, env }), { onLine });
   if (!fetched.ok) {
     if (NO_ACCESS_RE.test(tail(fetched))) {
       const error = noAccess(repo, machine.name, tail(fetched));

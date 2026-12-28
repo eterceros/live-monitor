@@ -74,8 +74,8 @@ async function inspect(task, { mine = false } = {}) {
   const on = (await git(['symbolic-ref', '--quiet', 'HEAD'])).stdout.trim();
   if (on !== `refs/heads/${branch}`) throw refuse('other_branch', `the worktree is not on ${branch}`);
 
-  const fetched = await withStaleLockRecovery(machine, cwd, () => machine.exec('git', ['fetch', 'origin', '--prune'], {
-    cwd, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
+  const fetched = await withStaleLockRecovery(machine, cwd, (env) => machine.exec('git', ['fetch', 'origin', '--prune'], {
+    cwd, timeoutMs: 3 * 60 * 1000, env: { ...env, GIT_TERMINAL_PROMPT: '0' },
   }));
   if (!fetched.ok) throw refuse('fetch_failed', `could not read origin: ${fetched.stderr.trim().split('\n').pop()}`);
 

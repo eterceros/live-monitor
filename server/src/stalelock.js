@@ -15,8 +15,18 @@
  *  - it is older than `minAgeMs`, and
  *  - no git process that was already running when it was made is still running
  *    on that machine: whoever made it is gone. If that cannot be found out, it stays.
+ *
+ * A holder outside that machine's process list (WSL, a container, a network
+ * share) is not seen: against those there is only the age.
  */
 export const staleLockHooks = { minAgeMs: 5 * 60 * 1000 };
+
+/**
+ * git's messages untranslated, for the patterns below (and the callers' own).
+ * Only the messages: `LC_ALL=C` would also change the encoding of the hooks a
+ * push or a `worktree add` runs.
+ */
+export const UNTRANSLATED = Object.freeze({ LC_MESSAGES: 'C', LANGUAGE: 'C' });
 
 const LOCK_RE = /Unable to create '(.+?\.lock)': File exists/g;
 const CONFIG_RE = /could not lock config file (.+?): File exists/g;   // names the file, not its lock
@@ -37,14 +47,15 @@ export function lockPathsIn(stderr) {
 /**
  * Runs `command` (a git command; resolves to an exec result) and, if an
  * abandoned lock made it fail, removes the lock and runs it once more.
- * Otherwise the first result. `cwd` is where it runs on `machine`.
+ * Otherwise the first result. `cwd` is where it runs on `machine`. `command` is
+ * given the environment ({@link UNTRANSLATED}) it must run git with.
  *
  * `evenIfOk`: also when it exited 0, for a push: one that reached origin but
  * could not note it down here (tracking ref, upstream) says so only in stderr.
  * What the second run answers cannot turn that success into a failure.
  */
 export async function withStaleLockRecovery(machine, cwd, command, { onLine, evenIfOk = false } = {}) {
-  const first = await command();
+  const first = await command(UNTRANSLATED);
   if (first.ok && !evenIfOk) return first;
   const locks = lockPathsIn(first.stderr);
   if (!locks.length) return first;
@@ -56,7 +67,7 @@ export async function withStaleLockRecovery(machine, cwd, command, { onLine, eve
     else if (!r.gone) say(`git lock ${r.lock} left in place: ${r.reason}`);
   }
   if (!results.some((r) => r.removed || r.gone)) return first;
-  const second = await command();
+  const second = await command(UNTRANSLATED);
   return first.ok && !second.ok ? first : second;
 }
 
@@ -67,7 +78,7 @@ async function clearLocks(machine, cwd, locks) {
     // and no network between the last look at the file and its removal.
     const node = machine.kind === 'local' ? process.execPath : 'node';
     const input = JSON.stringify({ locks, minAgeMs: staleLockHooks.minAgeMs });
-    const r = await machine.exec(node, ['-e', `(${clearLocksHere})(JSON.parse(process.argv[1]))`, input], { cwd, timeoutMs: 60_000 });
+    const r = await machine.exec(node, ['-e', `${mayHoldLock}\n(${clearLocksHere})(JSON.parse(process.argv[1]))`, input], { cwd, timeoutMs: 60_000 });
     if (!r.ok) return kept(`it could not be checked (${String(r.stderr).trim().split('\n').pop()})`);
     return JSON.parse(r.stdout);
   } catch (e) {
@@ -76,8 +87,22 @@ async function clearLocks(machine, cwd, locks) {
 }
 
 /**
- * Sent as source text to `node -e` (a runner needs no upgrade for it), so it
- * must not use anything from outside its own body.
+ * Whether a process can be the one that holds a lock: `git` itself or a `git-*`
+ * program, not whatever starts with those letters (GitHubDesktop, gitlab-runner).
+ * Nor what lives for days or waits for a person and never writes to the
+ * repository: the file watcher and the credential helpers (the git that asked
+ * for a password is in the list on its own).
+ */
+export function mayHoldLock(name, commandLine) {
+  const program = name.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
+  if (program !== 'git' && !program.startsWith('git-')) return false;
+  if (program.startsWith('git-credential-')) return false;
+  return !/^\s*("[^"]*[\\/])?\S*git(\.exe)?"?\s+(fsmonitor--daemon|credential-cache--daemon)(\s|$)/i.test(commandLine);
+}
+
+/**
+ * Sent as source text to `node -e`, with `mayHoldLock` (a runner needs no
+ * upgrade for it), so neither may use anything else from this file.
  */
 function clearLocksHere({ locks, minAgeMs }) {
   const fs = require('fs');
@@ -85,23 +110,22 @@ function clearLocksHere({ locks, minAgeMs }) {
   const { execFileSync } = require('child_process');
   const run = (file, args) => execFileSync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 40_000, stdio: ['ignore', 'pipe', 'pipe'] });
   const SLACK_MS = 5000;   // `ps` counts whole seconds
-  // git's own background services: they stay for days and hold no ref.
-  const SERVICE_RE = /fsmonitor--daemon|credential-cache--daemon/;
 
   /** When each running git started, in ms. Throws if the list cannot be had. */
   const gitStarts = () => {
     if (process.platform === 'win32') {
       const out = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter \"Name LIKE 'git%'\" | ForEach-Object { '{0} {1}' -f ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), (\"$($_.Name) $($_.CommandLine)\" -replace '\\s+',' ') }; 'END'"]);
+        "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter \"Name LIKE 'git%'\" | ForEach-Object { '{0}|{1}|{2}' -f ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), $_.Name, ([string]$_.CommandLine -replace '\\s+',' ') }; 'END'"]);
       const rows = out.split(/\r?\n/).filter(Boolean);
       if (rows.pop() !== 'END') throw new Error('incomplete process list');
-      return rows.filter((l) => !SERVICE_RE.test(l)).map((l) => Number(l.split(' ')[0]));
+      return rows.map((l) => /^(\d+)\|([^|]*)\|(.*)$/.exec(l))
+        .filter((m) => !m || mayHoldLock(m[2], m[3])).map((m) => Number(m?.[1]));   // unreadable: NaN, taken for a holder
     }
     const now = Date.now();
     const starts = [];
     for (const line of run('ps', ['-A', '-o', 'etime=,comm=,args=']).split('\n')) {
-      const m = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.*)$/.exec(line);
-      if (!m || !/^(?:\S*\/)?git(?:-\S*)?(?:\s|$)/.test(m[5]) || SERVICE_RE.test(m[5]) || m[5].includes('<defunct>')) continue;
+      const m = /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+      if (!m || !mayHoldLock(m[5], m[6]) || m[6].includes('<defunct>')) continue;
       const [d, h, min, s] = m.slice(1, 5).map((n) => Number(n ?? 0));
       starts.push(now - (((d * 24 + h) * 60 + min) * 60 + s) * 1000);
     }

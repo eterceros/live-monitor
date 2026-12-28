@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 
 import { createWorktree, ensureDetachedWorktree, fetchBranch, fetchOrigin, pushBranch } from '../src/worktree.js';
-import { lockPathsIn, staleLockHooks, withStaleLockRecovery } from '../src/stalelock.js';
+import { UNTRANSLATED, lockPathsIn, mayHoldLock, staleLockHooks, withStaleLockRecovery } from '../src/stalelock.js';
 import { LocalMachine } from '../src/machine.js';
 import { RunnerMachine } from '../src/runner-client.js';
 import { createRunner } from '../src/runner/app.js';
@@ -248,4 +248,43 @@ test('on a runner, over its real HTTP interface', async (t) => {
   git(['push', '--force', 'origin', 'HEAD~1:feat/1-x'], w.other);
   assert.match(await fetchOrigin(m, w.repo), /cannot lock ref/);
   assert.equal(existsSync(young), true);
+});
+
+test('only git itself counts as a possible holder, not programs that start with the same letters', () => {
+  for (const [name, line] of [
+    ['git.exe', '"C:\\Program Files\\Git\\mingw64\\bin\\git.exe" fetch origin --prune'],
+    ['git.exe', ''],   // another user's process: its command line cannot be read
+    ['git', 'git fetch origin'], ['/usr/bin/git', '/usr/bin/git gc'], ['git-remote-https.exe', 'git-remote-https origin'],
+    ['git.exe', 'git.exe -c credential.helper=manager push origin fsmonitor--daemon'],
+  ]) assert.equal(mayHoldLock(name, line), true, `${name} ${line}`);
+  for (const [name, line] of [
+    ['GitHubDesktop.exe', '"C:\\x\\GitHubDesktop.exe"'], ['GitKraken.exe', 'GitKraken.exe'], ['gitlab-runner.exe', 'gitlab-runner.exe run'],
+    ['gitlab-runner', 'gitlab-runner run'], ['git-credential-manager.exe', 'git-credential-manager get'], ['git-credential-', 'git-credential-cache--daemon /x'],
+    ['git.exe', '"C:\\Program Files\\Git\\mingw64\\bin\\git.exe" fsmonitor--daemon run --detach'], ['git', 'git fsmonitor--daemon run'],
+    ['node.exe', 'node git'],
+  ]) assert.equal(mayHoldLock(name, line), false, `${name} ${line}`);
+});
+
+test('every git call whose lock errors are read runs with untranslated messages', async (t) => {
+  const w = world(t);
+  const exec = w.machine.exec.bind(w.machine);
+  const seen = new Set();
+  w.machine.exec = (file, args, opts) => {
+    const what = args.find((a) => ['fetch', 'push', 'worktree'].includes(a));
+    if (file === 'git' && what && !args.includes('prune') && !args.includes('--detach') && !args.includes('list')) {
+      seen.add(what);
+      for (const [k, v] of Object.entries(UNTRANSLATED)) assert.equal(opts?.env?.[k], v, `${args.join(' ')}: ${k}`);
+      // What the caller already asked for is still there.
+      if (what === 'push') assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
+      assert.equal(opts.env.LC_ALL, undefined, 'hooks keep their encoding');
+    }
+    return exec(file, args, opts);
+  };
+  const wt = await createWorktree(w.machine, 'feat/5-v');
+  await createWorktree(w.machine, 'feat/1-x', { adopt: true });
+  await pushBranch(w.machine, wt, 'feat/5-v');
+  await fetchBranch(w.machine, wt, 'feat/1-x');
+  await fetchOrigin(w.machine, wt);
+  await ensureDetachedWorktree(w.machine, 'main', '_proyecto');
+  assert.deepEqual([...seen].sort(), ['fetch', 'push', 'worktree']);
 });
