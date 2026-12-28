@@ -166,6 +166,7 @@ export default {
         title: 'Une PR en attente de revue qui entre en conflit avec sa base est intégrée, testée là où elle a changé et poussée par le tableau. Jamais pendant une phase. Chaque carte peut le changer',
       },
       readComments: { name: 'Lire les commentaires', title: 'Au démarrage ou à la reprise d’une tâche, l’agent lit les commentaires de l’issue écrits par votre compte et par la liste ci-dessous.' },
+      localReady: { name: 'Arrêter avant la PR', title: 'Une fois le correctif, les tests et le Browser QA terminés, la tâche reste dans « Prête en local » : la branche n’est pas poussée et aucune PR n’est ouverte tant que tu n’appuies pas sur « Publier la PR ». Désactivé : la PR brouillon s’ouvre toute seule' },
       applyClearPoints: { name: 'Appliquer les points clairs', title: 'Quand un point de relecture est vérifié dans le code, causé par cette PR, petit, un changement de code ou de documentation, et que la personne est de confiance, le tableau le modifie, le vérifie et le pousse sur la branche de la PR sans demander. Il ne fusionne jamais et ne publie pas de réponses. Tout le reste est demandé' },
       artifactConfirm: {
         name: 'Confirmer Claude Design',

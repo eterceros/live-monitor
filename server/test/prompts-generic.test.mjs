@@ -18,7 +18,7 @@ const FIX = {
   extraContext: '', workPlanSection: '', e2ePortEnv: '',
 };
 const PR = {
-  issueNumber: 7, issueTitle: 't', issueBody: 'body', branch: 'b', diffSection: 'diff',
+  issueNumber: 7, issueTitle: 't', issueBody: 'body', branch: 'b', diffSection: 'diff', baseBranch: 'main',
 };
 const DEMO = { issueNumber: 7, issueTitle: 't', branch: 'b', diffSection: 'diff', serversSection: 'srv', baseBranch: 'main' };
 const QA = {
@@ -140,6 +140,12 @@ test('pr-body without a template renders the default format, with media off by d
   assert.ok(text.includes('**El proyecto**') && text.includes('**Una persona, para este PR**'), 'both ways to allow it');
   assert.ok(text.includes('Nunca inventes un enlace'));
   assert.ok(text.includes('Closes #7'));
+});
+
+test('pr-body names what the diff is against: the project’s base on origin, never the local one', () => {
+  const text = renderPrompt('pr-body', { ...PR, baseBranch: 'develop', projectId: undefined, projectContext: '' });
+  assert.ok(text.includes('`git diff origin/develop...HEAD`'));
+  assert.ok(text.includes('No compares con la rama local `develop`'));
 });
 
 test('pr-body with a repository template quotes it and drops the default format', () => {

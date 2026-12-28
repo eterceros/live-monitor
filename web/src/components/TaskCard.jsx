@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { taskMeta, isStoppedTask, modeMeta, BUSY_STATES, moveStepLabel, phaseLabel, latestPhaseModel } from '../status.js';
+import { taskMeta, isStoppedTask, isPublishingTask, modeMeta, BUSY_STATES, moveStepLabel, phaseLabel, latestPhaseModel } from '../status.js';
 import Icon from './Icon.jsx';
 import { cardId, taskKey } from '../taskKey.js';
 import { actionKey } from '../inflight.js';
@@ -161,8 +161,8 @@ const HOVER_LEAVE_MS = 150;
 export default function TaskCard({
   task, compact, parsed, inflightKeys, onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onBootstrapRepo, onChangeBase, onDeleteWorktree,
   onCreateWorktree, onStartStack, onStopStack, onStart, onToggleManual,
-  onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp,
-  machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
+  onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp, onRewrite = null,
+  machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
   onSetPlanChangeApproval = null, onStopTask = null,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
@@ -176,6 +176,10 @@ export default function TaskCard({
   const info = taskMeta(task);
   const stoppedTask = isStoppedTask(task);
   const busy = BUSY_STATES.includes(task.state);
+  const publishing = isPublishingTask(task);
+  // A run can be in flight in a state that is not a busy one (a publication, a
+  // resumed PR): the server refuses the same things then.
+  const working = busy || publishing || task.pipelineRunning === true;
   const phaseModel = latestPhaseModel(task);
   // Something waiting on you: a question from a session, a plan to approve.
   const pending = task.pending ?? null;
@@ -193,10 +197,10 @@ export default function TaskCard({
   // Where it runs. Chosen before anything exists there; once a worktree does,
   // the task lives on that machine and the card just says so.
   const machine = task.machine ?? 'local';
-  const canPickMachine = machines.length > 1 && !task.hasWorktree && !busy && !task.chatBusy;
+  const canPickMachine = machines.length > 1 && !task.hasWorktree && !working && !task.chatBusy;
   // Para las acciones de git cuenta también el chat: el servidor las rechaza
   // mientras haya un turno en marcha, y un botón que falla no es un botón.
-  const gitBusy = BUSY_STATES.includes(task.state) || Boolean(task.chatBusy);
+  const gitBusy = working || Boolean(task.chatBusy);
   // A request of this card's own is in flight: its button must not send another.
   const inFlight = (action) => Boolean(inflightKeys?.has(actionKey(action, task.project, task.issue)));
   // Finished work has no «automatic or manual?» left to answer (`modeQuestionOpen`).
@@ -342,7 +346,7 @@ export default function TaskCard({
   const movingLive = Boolean(moving && !moving.error);
   // A failed move that already arrived is finished only by «Reintentar mudanza»:
   // a new move from here would overwrite its half-done record.
-  const canMove = machines.length > 1 && task.hasWorktree && !busy && !task.chatBusy
+  const canMove = machines.length > 1 && task.hasWorktree && !working && !task.chatBusy
     && (!moving || Boolean(moving.error && !moving.arrived));
   const placesLocked = gitBusy || Boolean(moving?.error && moving.step === 'chats');
   const goBack = canMove && task.previousMachine && task.previousMachine !== machine ? task.previousMachine : null;
@@ -367,7 +371,9 @@ export default function TaskCard({
   // The PR that could not be published for what its title says: the proposal
   // waits on the card until it is edited and sent from «📝 Publicar PR». A
   // task that already has a PR has nothing to publish, whatever the park says.
-  const prPark = task.state === 'error' && !rerunning && !task.prNumber ? task.prPark ?? null : null;
+  // A finished task held before its PR (setting `localReady`): it waits for «Publicar PR».
+  const localReady = task.state === 'local_ready' && !task.prNumber && !working && !park && !movingLive;
+  const prPark = (localReady || (task.state === 'error' && !rerunning)) && !task.prNumber ? task.prPark ?? null : null;
   // A Browser QA that stopped before checking everything: the PR still opens,
   // so the card is the only place that says how much of it was really seen.
   const qaCounts = task.qaVerdict === 'unverified' ? task.qaCounts ?? null : null;
@@ -396,7 +402,7 @@ export default function TaskCard({
   // The drafting session runs inside the worktree — that is what lets it cite
   // real paths — and publishing is already in flight once it started.
   const closePublishing = task.closing?.status === 'publishing';
-  const closeBlocked = !task.hasWorktree || closePublishing;
+  const closeBlocked = !task.hasWorktree || closePublishing || working;
   const closeWhy = task.closable?.why ?? null;
   // The cycle's PR if it is still live. Derived, never stored: the day it
   // merges the hints below stop saying anything, with no field to clear and
@@ -412,17 +418,17 @@ export default function TaskCard({
   // What the control groups in `card/` read. The derivations stay here, once,
   // so a group never recomputes what the card already knows.
   const m = {
-    info, busy, phaseModel, pending, chatPending, waiting, waitingSince, park, quotaLeft, parkedAt, machine,
+    info, busy, working, publishing, phaseModel, pending, chatPending, waiting, waitingSince, park, quotaLeft, parkedAt, machine,
     canPickMachine, gitBusy, inFlight, mode, chats, chatsBusy, modeInfo, stack, services, prList, selectedPr,
     selectedPrNumber, setSelectedPrNumber, showPrChecks, changeRequests, activeCr, git, behind, unpushed, canPush,
     checks, light, branch, moving, movingLive, canMove, placesLocked, goBack, otherPlaces, parked, prewarm, planning,
-    readyPlan, failedAt, rerunning, prPark, qaCounts, qaChecked, qaTotal, priorWork, canStart, canCloseIssue,
+    readyPlan, failedAt, rerunning, localReady, prPark, qaCounts, qaChecked, qaTotal, priorWork, canStart, canCloseIssue,
     closePublishing, closeBlocked, closeWhy, openPr, demoOn,
   };
   const h = {
     onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onDeleteWorktree, onCreateWorktree,
     onStartStack, onStopStack, onStart, onToggleManual, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onSetMode,
-    onMergeMain, onPush, onMergeHelp, machines, onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr,
+    onMergeMain, onPush, onMergeHelp, onRewrite, machines, onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal,
     onCloseIssue, onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onMove, onRetryMove,
     onDiscardMove, onDeletePlace, onRenewLogin, onOpenSettings, onSetPlanChangeApproval, onStopTask,
   };
@@ -445,7 +451,7 @@ export default function TaskCard({
       onClick={(e) => { e.stopPropagation(); onAwaiting(task.issue); }}><Icon name="help-circle" /></button>
   );
   const cls = ['tc', `tc-${info.tone}`, compact && 'tc-compact', expanded && 'is-expanded', waiting && 'tc-waiting',
-    task.state === 'error' && !stoppedTask && 'tc-error', busy && 'tc-live', dangerRequest(task) && 'tc-has-danger', 'tc-machine'].filter(Boolean).join(' ');
+    task.state === 'error' && !stoppedTask && 'tc-error', publishing && !busy && 'tc-live', busy && 'tc-live', dangerRequest(task) && 'tc-has-danger', 'tc-machine'].filter(Boolean).join(' ');
 
   return (
     <article id={cid} className={cls} style={{ '--mc': machineColour(machine, machines) }} onPointerEnter={armHover} onPointerMove={(e) => { armHover(e); onTapMove(e); }} onPointerLeave={onCardLeave} onPointerCancel={(e) => { onCardLeave(e); onTapCancel(e); }} onPointerDown={onTapDown} onPointerUp={onTapUp}>
@@ -470,7 +476,7 @@ export default function TaskCard({
             {waitingSince ? fill(t.awaitingAnswerMin, { min: waitingSince }) : t.awaitingAnswer}
           </Pill>
         ) : (
-          <Pill tone={pillTone} live={busy} icon={info.icon}>{info.label}{askDot}</Pill>
+          <Pill tone={pillTone} live={busy || publishing} icon={info.icon} title={publishing ? info.hint : undefined}>{info.label}{askDot}</Pill>
         )}
         <span className="tc-spacer" />
         <ExpandButton expanded={expanded} onToggle={toggleExpanded} controls={`${cid}-controls`} />
@@ -626,7 +632,7 @@ export default function TaskCard({
       )}
       {rich && movingLive && <p className="tc-line tc-line-live"><Icon name="truck" /> {fill(t.movingLine, { to: moving.to, step: moveStepLabel(moving) })}</p>}
       {rich && task.running && <RunningBlock running={task.running} />}
-      {rich && busy && task.lastLine && <p className="tc-last" title={task.lastLine}>{task.lastLine}</p>}
+      {rich && (busy || publishing) && task.lastLine && <p className="tc-last" title={task.lastLine}>{task.lastLine}</p>}
       {rich && prewarm && !prewarm.endedAt && <p className="tc-line tc-line-muted"><Icon name="flame" /> {fill(t.prewarming, { machine: prewarm.machine })}</p>}
       {rich && prewarm?.endedAt && prewarm.ok === false && (
         <p className="tc-line tc-line-warn">{splitAround(t.prewarmFailed, { log: 'Log' }).map((p) => (p.hole ? <React.Fragment key={p.key}><Icon name="scroll" /> {p.text}</React.Fragment> : p.text))}</p> /* i18n-ok: Log is the button's name */
@@ -689,6 +695,11 @@ export default function TaskCard({
         /* Not a failure: neutral, in the card's language, with where it stopped. */
         <p className="tc-line tc-line-muted tc-stopped">
           <Icon name="stop" /> {failedAt ? fill(strs.card.decision.stoppedAt, { phase: failedAt }) : strs.card.decision.stopped}
+        </p>
+      )}
+      {localReady && task.localReady?.error && !expanded && (
+        <p className="tc-error-block tc-clamp">
+          <Icon name="alert-triangle" /><span><b>{strs.card.decision.localNotPublished}</b> {task.localReady.error}</span>
         </p>
       )}
       {task.error && !stoppedTask && !expanded && (

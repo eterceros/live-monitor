@@ -64,7 +64,10 @@ before(async () => {
   mkdirSync(two, { recursive: true });
 
   writeFileSync(path.join(dataDir, 'tasks.json'), JSON.stringify({ 5: task(5, 'en hfs') }));
-  writeFileSync(path.join(dataDir, 'tasks.docs.json'), JSON.stringify({ 5: task(5, 'en docs') }));
+  writeFileSync(path.join(dataDir, 'tasks.docs.json'), JSON.stringify({
+    5: task(5, 'en docs'),
+    6: { ...task(6, 'waits'), state: 'local_ready', branch: 'fix/6-waits', worktreePath: path.join(dir, 'none'), localReady: { at: '2026-12-01T00:00:00.000Z', publish: false } },
+  }));
   writeFileSync(path.join(dataDir, 'projects.json'), JSON.stringify([project('hfs', one), project('docs', two)]));
 
   port = await freePort();
@@ -209,4 +212,44 @@ test('a project settings change re-broadcasts the tasks with the new browserQaPr
     await call('POST', '/api/projects/docs/settings', { browserQa: null });
     await call('POST', '/api/settings', { maxActiveTasks: 1 });
   }
+});
+
+test('localReady: off by default; turning it off with a task waiting needs the choice, at both levels', async () => {
+  const get = async () => (await call('GET', '/api/settings')).body;
+  assert.equal((await get()).localReady, false);
+  await call('POST', '/api/projects/docs/settings', { localReady: true });
+
+  for (const patch of [{ localReady: false }, { localReady: null }]) {
+    const res = await call('POST', '/api/projects/docs/settings', patch);
+    assert.equal(res.status, 409);
+    assert.equal(res.body.code, 'LOCAL_READY_WAITING');
+    assert.deepEqual(res.body.tasks, [{ project: 'docs', issue: 6, title: 'waits', stale: false }]);
+  }
+  assert.equal((await get()).projects.docs.localReady, true, 'still on');
+  const stray = await call('POST', '/api/projects/docs/settings', { localReady: false, publishLocalReady: [{ project: 'docs', issue: 5 }] });
+  assert.equal(stray.body.code, 'LOCAL_READY_CHANGED');
+
+  const none = await call('POST', '/api/projects/docs/settings', { localReady: false, publishLocalReady: [] });
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.body.localReadyFailed, []);
+  assert.equal(none.body.projects.docs.localReady, false);
+  assert.equal('publishLocalReady' in none.body.projects.docs, false);
+
+  // The board's value reaches the projects without one of their own.
+  await call('POST', '/api/projects/docs/settings', { localReady: null });
+  assert.equal((await call('POST', '/api/settings', { localReady: true })).status, 200);
+  assert.equal((await call('POST', '/api/settings', { localReady: false })).body.code, 'LOCAL_READY_WAITING');
+  assert.equal((await call('POST', '/api/settings', { localReady: false, publishLocalReady: [] })).status, 200);
+});
+
+test('the publish and push routes refuse, with a code, what cannot go', async () => {
+  const other = await call('POST', '/api/projects/docs/tasks/5/publish', {});
+  assert.equal(other.status, 409);
+  const push = await call('POST', '/api/projects/docs/tasks/6/push', {});
+  assert.ok(push.status >= 400);
+  assert.match(push.body.error, /not published/);
+  const { body } = await call('GET', '/api/tasks');
+  const waiting = body.tasks.find((t) => t.project === 'docs' && t.issue === 6);
+  assert.equal(waiting.state, 'local_ready');
+  assert.equal(waiting.localReady.publish, false);
 });

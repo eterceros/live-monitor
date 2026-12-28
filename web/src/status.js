@@ -25,6 +25,7 @@ export const STATUS = {
   browser_qa: state('compass', 'busy', 'browser_qa'),
   fix_gaps: state('bandage', 'busy', 'fix_gaps'),
   resolving_conflicts: state('branch', 'busy', 'resolving_conflicts'),
+  local_ready: state('check', 'ok', 'local_ready'),
   pr_draft: state('note', 'ok', 'pr_draft'),
   ready: state('eye', 'ok', 'ready'),
   waiting_approval: state('eye', 'ok', 'waiting_approval'),
@@ -56,6 +57,7 @@ export const COLUMNS = [
   { key: 'browser_qa', states: ['browser_qa'] },
   { key: 'fix_gaps', states: ['fix_gaps'] },
   { key: 'resolving_conflicts', states: ['resolving_conflicts'] },
+  { key: 'local_ready', states: ['local_ready'] },
   { key: 'pr_draft', states: ['pr_draft'] },
   { key: 'waiting_approval', states: ['waiting_approval', 'ready'] },
   { key: 'error', states: ['error'] },
@@ -64,9 +66,10 @@ export const COLUMNS = [
 /**
  * Columns drawn only while they hold a card. `fix_gaps` stays in COLUMNS (for
  * mapping and labels) but the feature is off by default, so an always-empty
- * «Cerrando huecos» column would just be noise.
+ * «Cerrando huecos» column would just be noise. `local_ready` exists only for
+ * projects that hold their PRs (setting `localReady`, off by default).
  */
-export const HIDE_WHEN_EMPTY = ['error', 'started', 'fix_gaps', 'resolving_conflicts'];
+export const HIDE_WHEN_EMPTY = ['error', 'started', 'fix_gaps', 'resolving_conflicts', 'local_ready'];
 
 /**
  * Who drives a task. Not a state: a manual task keeps its real place in the
@@ -114,8 +117,26 @@ const STOPPED = {
 /** Whether a task in `error` is there because the person stopped its run. */
 export const isStoppedTask = (task) => task?.state === 'error' && task.errorCode === 'stopped';
 
-/** `meta` for a whole task: the state's, except a stopped task's own. */
-export const taskMeta = (task) => (isStoppedTask(task) ? STOPPED : meta(task?.state));
+/** «Publicar PR» at work: the server keeps the state until the PR exists, so the card says it instead. */
+const PUBLISHING = {
+  icon: 'pull-request',
+  tone: 'busy',
+  get label() { return strings().shared.publishing.label; },
+  get hint() { return strings().shared.publishing.hint; },
+};
+
+/**
+ * Whether a task held before its PR is being published. Tests asked for first
+ * show as tests. Having a PR number does not end it: the state changes later.
+ */
+export const isPublishingTask = (task) => task?.publishing === true
+  && (task.state === 'local_ready' || (task.phase === 'pr' && task.state !== 'error'));
+
+/** Whether a finished task is held before its PR: it has only its local branch. */
+export const isHeldTask = (task) => !task?.prNumber && (task?.state === 'local_ready' || Boolean(task?.localReady));
+
+/** `meta` for a whole task: the state's, except a stopped task's own and one being published. */
+export const taskMeta = (task) => (isStoppedTask(task) ? STOPPED : isPublishingTask(task) ? PUBLISHING : meta(task?.state));
 
 /** The step a machine move is on, or failed at, as the card and the move dialog say it. */
 export function moveStepLabel(moving) {

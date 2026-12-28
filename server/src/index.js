@@ -17,12 +17,12 @@ import {
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, draftAnswer, publishAnswer, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
-  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr, prDraft,
+  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr, publishLocal, turnLocalReadyOff, prDraft,
   setDemo, demoWanted,
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
   fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts, setDesign,
-  backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isStoppable, isStopping, stopTask,
+  backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isPublishingNow, isStoppable, isStopping, stopTask,
   setPlanChangeApproval, planChangeApprovalOf,
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
   resumeBlockedChat, discardBlockedChat,
@@ -55,6 +55,7 @@ import { movePreflight, moveTask, retryMove, discardMove, removePlace } from './
 import { resolvedModels } from './models.js';
 import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from './github.js';
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
+import { checkRewrite, draftRewriteMessage, runRewrite } from './rewrite.js';
 import { startStackFresh, stopStack, publicStack, stackConfig } from './stack.js';
 import { repoStackEvents } from './repo-stack.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
@@ -358,6 +359,8 @@ const publicTask = (t, known = machines()) => {
     // resumed at the PR changes no state until the PR exists, so the card would
     // keep offering «Reintentar» and «Publicar PR» on a task that is working.
     pipelineRunning: isRunning(refOf(t)),
+    // «Publicar PR» at work: the state stays `local_ready` until the PR exists.
+    publishing: isPublishingNow(t),
     // «Detener»: a pipeline run the person can stop, and one already stopping
     // (waiting on an install or a git lock before it ends).
     stoppable: isStoppable(refOf(t)),
@@ -951,24 +954,46 @@ app.post('/api/projects/:project/base-branch', async (req, res) => {
   }
 });
 
+// Turning «Lista en local» off while tasks wait unpublished needs the person's
+// choice: `publishLocalReady`, the tasks to publish (`[{ project, issue }]`, an
+// empty list for none). Without it, 409 `LOCAL_READY_WAITING` with the tasks and
+// nothing changes. `localReadyTests` (`now` | `first`) is for those with stale
+// tests. `localReadyFailed` in the answer: the chosen ones that could not start.
+async function withLocalReady({ publishLocalReady, localReadyTests, ...patch }, turnsOff, apply) {
+  const projects = turnsOff(patch);
+  if (!projects.length) {
+    if (publishLocalReady?.length) throw Object.assign(new Error('publishLocalReady only goes with turning localReady off'), { status: 400 });
+    return apply(patch);
+  }
+  const { result, failed } = await turnLocalReadyOff(projects, publishLocalReady, () => apply(patch), { tests: localReadyTests });
+  return { ...result, localReadyFailed: failed };
+}
+const localReadyDetail = (e) => (e.code ? { code: e.code, ...(e.tasks ? { tasks: e.tasks } : {}) } : {});
+
 // One project's own switches (`null` removes an override: back to the board's
 // value). 404 for an unregistered project, so no orphan overlay is persisted;
 // 400 when `updateProject` refuses the patch (unknown key such as
 // `maxActiveTasks`, invalid value). The `change` it emits reaches open boards.
-app.post('/api/projects/:project/settings', (req, res) => {
+app.post('/api/projects/:project/settings', async (req, res) => {
   if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
   try {
-    return res.json(settings.updateProject(req.params.project, req.body ?? {}));
+    const id = req.params.project;
+    // Off for this project, said here or inherited once its own value goes.
+    const off = (patch) => (patch.localReady === null ? settings.values.localReady !== true : patch.localReady !== undefined && !patch.localReady);
+    return res.json(await withLocalReady(req.body ?? {}, (patch) => (off(patch) && settings.localReadyFor(id) ? [id] : []), (patch) => settings.updateProject(id, patch)));
   } catch (e) {
-    return res.status(400).json({ error: e.message });
+    return res.status(e.status ?? 400).json({ error: e.message, ...localReadyDetail(e) });
   }
 });
 
-app.post('/api/settings', (req, res) => {
+app.post('/api/settings', async (req, res) => {
   try {
-    res.json(settings.update(req.body ?? {}));
+    // The board's value reaches every project that has none of its own.
+    const followers = () => [...new Set(store.all().map((t) => t.project))]
+      .filter((id) => settings.localReadyFor(id) && settings.projectValues(id).localReady === undefined);
+    res.json(await withLocalReady(req.body ?? {}, (patch) => (patch.localReady !== undefined && !patch.localReady ? followers() : []), (patch) => settings.update(patch)));
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(e.status ?? 400).json({ error: e.message, ...localReadyDetail(e) });
   }
 });
 
@@ -1636,6 +1661,17 @@ app.post('/api/projects/:project/tasks/:issue/ready', reviewAction((req) =>
   })));
 app.post('/api/projects/:project/tasks/:issue/merge-main', reviewAction((req) => bringMainNow(taskKey(req))));
 app.post('/api/projects/:project/tasks/:issue/push', reviewAction((req) => pushNow(taskKey(req))));
+// «Rebase + squash»: what it would do, the commit message an agent drafts, and doing it.
+const rewriteAction = (fn) => withTask(async (task, req, res) => {
+  try {
+    res.json(await fn(task, req.body ?? {}));
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message, code: e.code ?? null, detail: e.detail ?? null });
+  }
+});
+app.post('/api/projects/:project/tasks/:issue/rewrite/check', rewriteAction((task) => checkRewrite(task)));
+app.post('/api/projects/:project/tasks/:issue/rewrite/message', rewriteAction((task) => draftRewriteMessage(task)));
+app.post('/api/projects/:project/tasks/:issue/rewrite', rewriteAction((task, body) => runRewrite(task, body)));
 app.post('/api/projects/:project/tasks/:issue/merge-help', action((issue) => askMergeHelp(issue)));
 app.post('/api/projects/:project/tasks/:issue/retry', (req, res) => res.json({ ok: retry(taskKey(req)) }));
 // «Detener»: 409 when there is no pipeline run to stop (or the task is moving).
@@ -1659,9 +1695,19 @@ app.post('/api/projects/:project/tasks/:issue/accept-fix', withTask(async (task,
 // dialog to list them.
 app.post('/api/projects/:project/tasks/:issue/pr', withTask(async (task, req, res) => {
   try {
-    res.json({ ok: true, ...(await publishPr(keyOf(task), req.body?.title, req.body?.body)) });
+    res.json({ ok: true, ...(await publishPr(keyOf(task), req.body?.title, req.body?.body, { tests: req.body?.tests })) });
   } catch (e) {
-    res.status(e.status ?? 400).json({ error: e.message, problems: e.problems ?? [] });
+    res.status(e.status ?? 400).json({ error: e.message, problems: e.problems ?? [], ...(e.code ? { code: e.code } : {}) });
+  }
+}));
+
+// «Publicar PR» on a task in «Lista en local»: pushes and opens the draft PR.
+// 409 `TESTS_STALE` asks for `tests`: `now` or `first`.
+app.post('/api/projects/:project/tasks/:issue/publish', withTask(async (task, req, res) => {
+  try {
+    res.json({ ok: true, ...(await publishLocal(keyOf(task), { tests: req.body?.tests })) });
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message, code: e.code ?? null, ...(e.conflicts ? { conflicts: e.conflicts } : {}) });
   }
 }));
 
@@ -2205,7 +2251,7 @@ store.on('project-chat', (holder) => broadcast({ type: 'project-chat', holder: h
 // (chat tabs also emit `change`), and straight to the sockets, never through
 // `store.touch`, so nothing is written to disk.
 let taskSettingsSig = '';
-const taskSettingsSigOf = (v) => JSON.stringify([v.browserQa, v.approvePlan, v.fixGaps, v.fullTests, v.resolveConflicts, v.demo, v.projects ?? {}]);
+const taskSettingsSigOf = (v) => JSON.stringify([v.browserQa, v.approvePlan, v.fixGaps, v.fullTests, v.resolveConflicts, v.demo, v.localReady, v.projects ?? {}]);
 settings.on('change', (values) => {
   broadcast({ type: 'settings', settings: values });
   const sig = taskSettingsSigOf(values);

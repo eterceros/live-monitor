@@ -10,13 +10,16 @@ export default {
     testing: { label: 'Running tests', hint: 'Playwright end to end' },
     browser_qa: { label: 'QA in the browser', hint: 'like a tester, with video' },
     fix_gaps: { label: 'Closing gaps', hint: 'fixes what is missing before the PR' },
-    resolving_conflicts: { label: 'Resolving conflicts', hint: 'merges the base branch into the PR branch and pushes' },
+    resolving_conflicts: { label: 'Resolving conflicts', hint: 'brings the base branch in and tests it again' },
+    local_ready: { label: 'Ready locally', hint: 'finished; waits for your «Publish PR»' },
     pr_draft: { label: 'Draft PR', hint: 'ready for review' },
     ready: { label: 'Awaiting approval', hint: 'reviewer assigned' },
     waiting_approval: { label: 'Awaiting approval', hint: 'PR open' },
     done: { label: 'Completed', hint: 'PR merged, closed without a PR, or issue closed on GitHub' },
     error: { label: 'Failed' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'Publishing the PR…', hint: 'The branch is being pushed and the draft PR opened' },
   mode: {
     unconfirmed: { label: 'To confirm', hint: 'decide before it starts' },
     manual: { label: 'By hand', hint: 'does not start by itself' },

@@ -31,7 +31,7 @@ export function PlacesList({ task, m, h }) {
 
 export default function EnvGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { busy, machine, canPickMachine, branch, canMove, goBack, parked } = m;
+  const { working: busy, machine, canPickMachine, branch, canMove, goBack, parked } = m;
   const { onCreateWorktree, machines, onSetMachine, onMove } = h;
 
   // The app (its stack, start and stop) lives in the band at the foot of the

@@ -166,6 +166,7 @@ export default {
         title: 'Ein PR, der auf Review wartet und mit seiner Basis in Konflikt gerät, wird vom Board zusammengeführt, dort getestet, wo er sich geändert hat, und gepusht. Nie während einer Phase. Jede Karte kann es ändern',
       },
       readComments: { name: 'Kommentare lesen', title: 'Beim Start oder Nachbessern einer Aufgabe liest der Agent die Issue-Kommentare deines Kontos und der Liste unten.' },
+      localReady: { name: 'Vor dem PR anhalten', title: 'Wenn Fix, Tests und Browser QA fertig sind, bleibt die Aufgabe in «Lokal fertig»: Der Branch wird nicht gepusht und kein PR geöffnet, bis du «PR veröffentlichen» drückst. Aus: Der PR-Entwurf öffnet sich von selbst' },
       applyClearPoints: { name: 'Klare Punkte anwenden', title: 'Wenn ein Review-Punkt am Code geprüft ist, von diesem PR verursacht wurde, klein ist, eine Code- oder Doku-Änderung ist und die prüfende Person vertrauenswürdig ist, ändert das Board ihn, verifiziert und pusht ihn ohne Nachfrage in den PR-Branch. Es merged nie und veröffentlicht keine Antworten. Alles andere wird gefragt' },
       artifactConfirm: {
         name: 'Claude Design bestätigen',

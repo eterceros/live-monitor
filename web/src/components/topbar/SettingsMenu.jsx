@@ -40,6 +40,7 @@ const PROJECT_ROWS = [
   projectRow('fixGaps', 'bandage'),
   projectRow('fullTests', 'flask'),
   projectRow('resolveConflicts', 'branch'),
+  projectRow('localReady', 'check'),
   projectRow('demo', 'film', 'Demo'), // i18n-ok: a phase name, the same in every language
   projectRow('artifactConfirm', 'palette'),
   projectRow('readComments', 'note'),

@@ -609,6 +609,16 @@ export async function findPrForBranch(branch, projectId) {
   return list.find((pr) => pr.state === 'OPEN' || pr.state === 'DRAFT') ?? null;
 }
 
+/** The numbers of the open PRs that would merge into this branch: stacked on it. */
+export async function openPrsInto(branch, projectId) {
+  requireProject(projectId, 'openPrsInto');
+  const r = await ghFor(projectId, ghRun, [
+    'pr', 'list', '-R', repo(projectId), '--base', branch, '--state', 'open', '--limit', '30', '--json', 'number',
+  ], { timeoutMs: GH_TIMEOUT_MS });
+  if (!r.ok) throw new GhUnavailableError(`gh pr list --base ${branch} failed: ${r.stderr}`);
+  return JSON.parse(r.stdout).map((p) => p.number);
+}
+
 /**
  * The commit a branch points at in the project's repository on GitHub, or null
  * when the branch is not there. Asked of `repo()`, not of `origin`: the two may

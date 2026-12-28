@@ -16,9 +16,10 @@ const plural = (n) => `${n} commit${n === 1 ? '' : 's'}`;
 /**
  * @param {{ worktreePath?: string }} task  read when the hook fires, not when it is built
  * @param {{ planMode?: boolean }} chat     idem: plan mode can be toggled mid-session
- * @param {{ exec: Function, log?: (line: string) => void, baseBranch?: string }} deps
+ * @param {{ exec: Function, log?: (line: string) => void, baseBranch?: string, keepLocal?: () => boolean }} deps
+ *   `keepLocal` true: the branch waits for the person to publish it, so nobody is told to push
  */
-export function chatStopHooks(task, chat, { exec, log, baseBranch } = {}) {
+export function chatStopHooks(task, chat, { exec, log, baseBranch, keepLocal } = {}) {
   const say = (line) => {
     try { log?.(`push guard: ${line}`); } catch { /* the log is not worth the turn */ }
   };
@@ -30,6 +31,7 @@ export function chatStopHooks(task, chat, { exec, log, baseBranch } = {}) {
     // The loop guard: ask at most once per turn.
     if (input?.stop_hook_active) { say('skipped, already asked this turn'); return {}; }
     if (chat?.planMode) { say('skipped, plan mode'); return {}; }
+    if (keepLocal?.()) { say('skipped, the branch is not published yet'); return {}; }
     const cwd = task?.worktreePath;
     if (!cwd) { say('skipped, no working directory'); return {}; }
 

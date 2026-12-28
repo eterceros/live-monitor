@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import es from '../../web/src/i18n/strings/es.js';
+import en from '../../web/src/i18n/strings/en.js';
+import de from '../../web/src/i18n/strings/de.js';
+import fr from '../../web/src/i18n/strings/fr.js';
+import { isHeldTask } from '../../web/src/status.js';
 
 // There is no web test runner: the card's danger group (the red Worktree
 // button, Cerrar issue) is pinned by reading the sources as text.
@@ -28,7 +32,24 @@ test('el Worktree es rojo y solo aparece si hay worktree y la tarea no trabaja',
   assert.match(danger, /className="btn btn-danger btn-sm"/);
   assert.match(danger, /onDeleteWorktree\(task\.issue\)/);
   pin('card.danger.worktreeHelp', 'Para el stack y borra la carpeta en {machine}. La rama y el PR se conservan.');
-  assert.match(danger, /fill\(t\.card\.danger\.worktreeHelp, \{ machine \}\)/);
+  assert.match(danger, /fill\(held \? t\.card\.danger\.worktreeHelpHeld : t\.card\.danger\.worktreeHelp, \{ machine \}\)/);
+});
+
+test('deleting the worktree of a task held before its PR does not promise to keep a PR', () => {
+  assert.equal(isHeldTask({ state: 'local_ready' }), true);
+  assert.equal(isHeldTask({ state: 'error', localReady: { publish: true } }), true);
+  assert.equal(isHeldTask({ state: 'pr_draft', prNumber: 9, localReady: { publish: true } }), false);
+  assert.equal(isHeldTask({ state: 'started' }), false);
+  const noPr = { es: /Aún no hay PR/, en: /There is no PR yet/, de: /noch keinen PR/, fr: /pas encore de PR/ };
+  const lost = { es: /sin commit se pierden/, en: /uncommitted changes are lost/, de: /nicht committete Änderungen gehen verloren/, fr: /non commitées sont perdues/ };
+  for (const [lang, s] of Object.entries({ es, en, de, fr })) {
+    for (const text of [s.app.deleteWorktree.textHeld, s.card.danger.worktreeHelpHeld]) {
+      assert.match(text, noPr[lang]);
+      assert.match(text, lost[lang]);
+      assert.ok(text.includes('{machine}'), lang);
+    }
+  }
+  assert.match(read('App.jsx'), /isHeldTask\(task\) \? fill\(t\.app\.deleteWorktree\.textHeld/);
 });
 
 test('mientras la tarea trabaja no hay botón, solo la nota', () => {
