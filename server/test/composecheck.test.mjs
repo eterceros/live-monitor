@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { removeTreeReported, tempDir } from './teardown.mjs';
-import { asksOf, checkStart, joinsFiles } from '../src/composecheck.js';
+import { askOf, checkStart, dockerCalls, joinsFiles } from '../src/composecheck.js';
 import { composeRecipe, readCompose } from '../src/composestart.js';
 import { run, runShell } from '../src/exec.js';
 
@@ -30,10 +30,10 @@ function project(lines, more = '', files = {}) {
   for (const args of [['init', '-q'], ['add', '-A']]) spawnSync('git', args, { cwd: dir });
   return dir;
 }
-const UP = 'docker compose -p lmtest-check -f compose.yaml up -d --build --wait';
+const UP = 'docker compose -p {task} -f compose.yaml up -d --build --wait';
 /** The code (and what it names) a start is refused with; null when it may go on. */
-async function start(dir, { command = UP, env = {}, shell = runShell } = {}) {
-  try { await checkStart({ shell }, { command, cwd: dir, env, root: dir }); return null; } catch (e) {
+async function start(dir, { command = UP, stopCommand = '', env = {}, shell = runShell } = {}) {
+  try { await checkStart({ shell }, { command, stopCommand, fill: (text) => text.replaceAll('{task}', 'lmtest-check'), cwd: dir, env, root: dir }); return null; } catch (e) {
     if (!e.code || !e.info) throw e;
     return [e.code, e.info.what].filter(Boolean).join(' ');
   }
@@ -91,7 +91,7 @@ test('what a build or a hook reaches, and names that may be somebody else\'s', {
   const dir = project(['build: .', 'image: myapp']);
   assert.equal(await reading(dir), '');
   assert.equal(await start(dir), 'compose_unsafe image');
-  assert.equal(await start(dir, { command: `echo {services: {web: {image: lmtest-check-web}}} | ${UP.replace(' up', ' -f - up')}` }), null);
+  assert.equal(await start(dir, { command: `echo {services: {web: {image: {task}-web}}} | ${UP.replace(' up', ' -f - up')}` }), null);
 });
 
 test('an ordinary project starts', { skip }, async () => {
@@ -135,17 +135,61 @@ test('when docker cannot say what would start, nothing does', async () => {
   assert.equal(await said({ code: -1 }), 'compose_unreadable');
   assert.equal(await said({ ok: true, stdout: 'not json' }), 'compose_unreadable');
   assert.equal(await start(dir, { command: UP.replace('compose.yaml', 'gone.yaml') }), 'compose_unreadable');
-  assert.equal(await start(dir, { command: UP.replace('compose.yaml', '../p0/compose.yaml') }), 'compose_outside');
+  assert.equal(await start(dir, { command: UP.replace('compose.yaml', '../p0/compose.yaml') }), 'compose_command');
 });
 
-test('what is asked has the same words as what starts', () => {
-  const cwd = path.join(DIR, 'x');
-  const of = (command) => asksOf(command, cwd)?.map((a) => a.ask);
-  const G = 'docker compose -p a -f c.yaml --profile w';
+test('a network of the machine is refused; a graphics card is not', { skip }, async () => {
+  for (const net of ['{driver: macvlan}', '{driver: ipvlan}', '{driver_opts: {parent: eth0}}']) {
+    const dir = project(['build: .', 'networks: [n]'], `networks: {n: ${net}}\n`);
+    assert.deepEqual([await reading(dir), await start(dir)], ['compose_unsafe networks.driver', 'compose_unsafe networks.driver'], net);
+  }
+  const fine = project(['build: .', 'gpus: all', 'networks: [n]'], 'networks: {n: {driver: bridge}}\n');
+  assert.deepEqual([await reading(fine), await start(fine)], ['', null]);
+});
+
+test('a database of another machine named in an env_file is said by its name only', { skip }, async () => {
+  const files = { 'app.env': 'A=1\nDB_URL="postgres://u:hidden-pw@db.example.com/x"\n' };
+  const dir = project(['build: .', 'env_file: [app.env]'], '', files);
+  assert.equal(await reading(dir), 'compose_remote_data');
+  await assert.rejects(checkStart({ shell: runShell }, { command: UP, fill: (t) => t.replaceAll('{task}', 'x'), cwd: dir, env: {}, root: dir }), (e) => {
+    assert.doesNotMatch(JSON.stringify([e.message, e.info]), /hidden-pw/);
+    return e.code === 'compose_remote_data' && e.info.name === 'DB_URL';
+  });
+  const over = project(['build: .', 'env_file: [app.env]', 'environment: {DB_URL: "postgres://db/x"}'], '', files);
+  assert.deepEqual([await reading(over), await start(over)], ['', null]);
+});
+
+test('a variable of a container may be called include', () => {
+  assert.equal(joinsFiles('services:\n  a:\n    environment:\n      B: 1\n      include: x\n    image: y\n'), false);
+  for (const text of ['x: &e\n  include: [a.yaml]\n<<: *e\n', 'x:\n  environment: &e\n    include: [a.yaml]\n<<: *e\n', '  x: "\nenvironment:\n  "\n  include: [a.yaml]\n', 'environment:\n  A: 1\ninclude: [a.yaml]\n']) assert.equal(joinsFiles(text), true, text);
+});
+
+test('a line with docker is read whole or not at all, whatever the shell', async () => {
+  const calls = (command, key = 'command') => dockerCalls(command, key)?.map((c) => c.verb) ?? null;
+  const G = 'docker compose -p {task} -f c.yaml --profile w';
+  const own = 'echo {services: {a: {image: {task}-a}}} | docker compose -p {task} -f c.yaml -f -';
+  const js = "node -e \"fs.existsSync('.env')||fs.writeFileSync('.env',['A=1;(x)&&y'].join('\\n'))\"";
+  const steps = dockerCalls(`${js} && ${G} up -d --wait --wait-timeout 90 db && ${G} exec -T db sh -c "ls && id" && ${G} run --rm seed ls -l`, 'command');
+  assert.deepEqual(steps.map((c) => [c.verb, c.last]), [['up', false], ['exec', false], ['run', true]]);
   const tail = 'config --no-env-resolution --format json';
-  assert.deepEqual(of(`node w.js && ${G} up -d --wait --wait-timeout 90 db && ${G} exec -T db ls && ${G} run --rm seed ls -l`), [`${G} ${tail} db`, `${G} ${tail} seed`]);
-  assert.deepEqual(of('echo {services: {a: {image: t-a}}} | docker compose -p a -f c.yaml -f - up -d'), [`echo {services: {a: {image: t-a}}} | docker compose -p a -f c.yaml -f - ${tail}`]);
-  assert.equal(asksOf(`cd app && ${G} up -d`, cwd)[0].dir, path.join(cwd, 'app'));
-  assert.deepEqual(of('node srv.js docker'), []);
-  for (const bad of [`set X=/&& ${G} up`, `X=/ ${G} up`, `export X=/ && ${G} up`, `type c | ${G} up`, 'docker compose -p a -f $X up', 'docker compose', `sh -c "${G} up"`]) assert.equal(of(bad), undefined, bad);
+  assert.deepEqual(steps.filter((c) => c.verb !== 'exec').map(askOf), [`${G} ${tail} db`, `${G} ${tail} seed`], 'the same words');
+  assert.equal(askOf(dockerCalls(`${own} up -d`, 'command')[0]), `${own} ${tail}`);
+  for (const [command, verbs] of [[`${own} up -d && npx prisma migrate deploy && npm --prefix web run dev -- --port {port}`, ['up']], ['npm run dev -- --name docker-less', []], ['set A=1&& start', []], ['node a.js {task}', []]]) assert.deepEqual(calls(command), verbs, command);
+  assert.deepEqual(calls(`${G} down -t 20`, 'stopCommand'), ['down']);
+
+  const up = `${G} up -d`;
+  const bad = [
+    up.replace('docker compose', 'docker  compose'), up.replace('docker compose', 'docker\tcompose'), up.replace('compose -p', 'compose  -p'), up.replace(' -f', '  -f'), up.replace(' ', '\u00a0'),
+    `"docker" compose -p {task} -f c.yaml up -d`, `do^cker compose -p {task} -f c.yaml up -d`, up.replace('docker', 'docker.exe'), up.replace('docker', '@docker'), up.replace('docker', './docker'), up.replace('docker', 'DOCKER'),
+    ...['@cd sub', 'cd sub', '(cd sub)', 'call cd sub', 'cd /d sub', 'pushd sub', '@set X=c:/Users', 'set X=c:/Users', 'export X=/', 'X=/', '. ./x', 'eval x', 'cmd /c x', 'sh x', 'python x.py', '"npm" ci', 'npm', ' '].filter((x) => x !== 'npm').map((x) => `${x} && ${up}`),
+    `node a.js; ${up}`, `node a.js & ${up}`, `node a.js || ${up}`, `node a.js\n${up}`, `node a.js > x && ${up}`, `node %X% && ${up}`, `node $X && ${up}`, `node "$X" && ${up}`, `node "%X%" && ${up}`, 'node "a\\" & x" && ' + up, `node \`x\` && ${up}`, `node (x) && ${up}`, `node 'a' && ${up}`, `node a^ && ${up}`, `node "a && ${up}`,
+    `(${up})`, `type c | ${up}`, `${up} | more`, `${up} && ${up}`, `${G} exec -T db ls`, `${G} up`, own.replace('image: {task}-a', 'privileged: true') + ' up -d', `${G} -f - up -d`, 'npm start && docker ps', 'node docker {task}', 'python x.py {task}',
+  ];
+  for (const command of bad) assert.equal(calls(command), null, command);
+  for (const command of [`${G} down -v`, up, `@cd x && ${G} down`, `docker  compose -p {task} -f c.yaml down`]) assert.equal(calls(command, 'stopCommand'), null, command);
+  assert.equal(calls(up, 'buildCommand'), null);
+  // Refused before docker, or anything, is run.
+  const shell = async () => { throw new Error('nothing may run'); };
+  for (const command of bad.filter((c) => c.includes('{task}'))) assert.equal(await start(DIR, { command, shell }), 'compose_command', command);
+  assert.equal(await start(DIR, { stopCommand: `cd x && ${G} down`, shell }), 'compose_command');
 });

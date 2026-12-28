@@ -222,6 +222,14 @@ test('a recipe the person saw masked: tried or shared only as it was shown, and 
   assert.deepEqual([hidden.status, hidden.body.code, hidden.body.names], [400, 'team_hidden', ['services.web.env.REGION']]);
   assert.doesNotMatch(JSON.stringify([shown, hidden.body]), /plaza-9/);
 
+  writeFileSync(own, JSON.stringify({ services: { web: { command: 'node a.js --token=plaza-9-plaza-9' } } }));
+  const blind = (await route(board, 'filed', undefined, { path: '?last=1' })).body;
+  assert.equal(blind.current.services.web.command, '•••');
+  for (const sub of ['/try', '/ai']) {
+    const r = await post(sub, { accept: true, hash: blind.hash });
+    assert.deepEqual([r.status, r.body.code, r.body.names], [409, 'recipe_hidden', ['services.web.command']], sub);
+  }
+
   write({ CI: 'true' });
   for (const [sub, body] of [['/try', { accept: true, hash: shown.hash }], ['/try', { accept: true }], ['/team', { hash: shown.hash }]]) {
     const r = await post(sub, body);

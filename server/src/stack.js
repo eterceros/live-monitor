@@ -5,7 +5,7 @@ import { isRunnerOffline } from './runner-client.js';
 import { serviceEnv, fillPorts, portsNamed } from './stack-env.js';
 import { taskEnv, isTaskWorktree, composeName } from './taskenv.js';
 import { recordComposeProjects, containerOnPort, composeElsewhere, composeOwes } from './taskdocker.js';
-import { checkStart } from './composecheck.js';
+import { checkStart, dockerCalls, namesEngine } from './composecheck.js';
 import { readValues, maskValues } from './recipevalues.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
@@ -286,6 +286,8 @@ const valuesNamed = (text) => (typeof text === 'string' ? [...text.matchAll(VALU
 const withValues = (env, values) => (env && Object.fromEntries(Object.entries(env).map(([k, v]) => [k,
   typeof v === 'string' ? v.replace(VALUE_OF, (_, name) => (Object.hasOwn(values, name) ? values[name] : 'unset')) : v])));
 
+const usesValues = (spec) => Object.values(spec.env ?? {}).some((v) => valuesNamed(v).length > 0);
+
 /** A values file that cannot be read must not leave containers running. */
 const valuesToStop = (projectId) => { try { return readValues(projectId); } catch { return {}; } };
 
@@ -303,9 +305,9 @@ const projectName = (task, machine) => composeName(task.env?.COMPOSE_PROJECT_NAM
   ?? `${task.project}-${machine.path.basename(task.worktreePath)}-${createHash('sha256').update(task.project).digest('hex').slice(0, 6)}`);
 
 /** A command the board wrote for docker compose: it names its project `{task}`. */
-const composes = (spec) => /\bdocker\b.*\{task\}/.test(spec.command ?? '');
+const composes = (spec) => (spec.command ?? '').includes('{task}') && namesEngine(spec.command);
 /** One of those that leaves nothing in front: its end is the end of its last step. */
-const launches = (spec) => composes(spec) && /^(echo [^|]*\| *)?docker\b/.test(spec.command.split('&&').at(-1).trim());
+const launches = (spec) => composes(spec) && Boolean(dockerCalls(spec.command, 'command')?.at(-1)?.last);
 /** What a system and docker need to work, and says nothing of the person's accounts. */
 const NEEDED_ENV = /^(path|pathext|system(root|drive)|windir|comspec|os|te?mp|tmpdir|home|homedrive|homepath|userprofile|user(name)?|logname|computername|shell|lang|lc_\w+|tz|(local)?appdata|program(data|files|files\(x86\)|w6432)|commonprogram\w*(\(x86\))?|number_of_processors|processor_\w+|xdg_(runtime_dir|config_home)|docker_(host|context|config|cert_path|tls_verify|api_version))$/i;
 /**
@@ -508,7 +510,8 @@ export function startStack(issue) {
     throw new Error('The e2e suite is using this worktree right now; wait for it to finish');
   }
 
-  const values = readValues(task.project);
+  // A values file nobody can read stops only what needs one of them.
+  const values = Object.values(stack.services).some(usesValues) ? readValues(task.project) : {};
   const names = [...new Set(Object.values(stack.services).flatMap((spec) => Object.values(spec.env ?? {}).flatMap(valuesNamed)))]
     .filter((name) => !values[name]);
   if (names.length) throw Object.assign(new Error(`these variables have no value yet: ${names.join(', ')}`), { status: 409, code: 'values_missing', names, info: { names } });
@@ -729,9 +732,9 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   const fill = (text) => fillPorts(String(text), port, ports).replaceAll('{task}', projectName(task, machine));
   const tag = (spec.label ?? name).toLowerCase();
   const cwd = spec.cwd ? underWorktree(machine, stackCwd, spec.cwd) : stackCwd;
-  const full = { ...(composes(spec) ? withoutOwn() : {}), ...withValues(env, readValues(task.project)) };
+  const full = { ...(composes(spec) ? withoutOwn() : {}), ...withValues(env, usesValues({ env }) ? readValues(task.project) : {}) };
   // Before anything is written down: what is refused has nothing to stop.
-  if (composes(spec)) await checkStart(machine, { command: fill(spec.command), cwd, env: full, root: task.worktreePath, signal: task.signal });
+  if (`${spec.command}${spec.stopCommand}`.includes('{task}')) await checkStart(machine, { command: spec.command, stopCommand: spec.stopCommand, fill, cwd, env: full, root: task.worktreePath, signal: task.signal });
   let bin;
   let args = [];
   if (spec.command !== undefined) {

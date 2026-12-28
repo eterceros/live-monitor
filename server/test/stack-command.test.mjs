@@ -901,21 +901,73 @@ async function withDocker(answer, fn) {
   try { return await fn(); } finally { dockerHooks.exec = real; }
 }
 
+/**
+ * A docker of its own on the PATH: it resolves any file to an empty project, and
+ * its `up` serves the page at once, as a container does, then goes on with its
+ * migrations for FAKE_MS and ends with FAKE_CODE.
+ */
+async function withFakeDocker(fn) {
+  const bin = path.join(DIR, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'fake.cjs'), `const args = process.argv.slice(2);
+if (args.includes('config')) { console.log(JSON.stringify({ name: args[2], services: { web: { image: 'x' } } })); return; }
+if (args.includes('down')) { require('fs').appendFileSync('down.log', String(process.env.SEEN_PORT) + ' ' + args[2] + '\\n'); return; }
+require('child_process').spawn(process.execPath, ['srv.cjs', 'app', process.env.PORT], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+const wait = setInterval(() => {
+  if (!require('fs').existsSync('rec-app.json')) return;
+  clearInterval(wait);
+  setTimeout(() => { console.log('migrations over'); process.exit(Number(process.env.FAKE_CODE)); }, Number(process.env.FAKE_MS));
+}, 50);`);
+  writeFileSync(path.join(bin, 'docker.cmd'), '@node "%~dp0fake.cjs" %*\r\n');
+  writeFileSync(path.join(bin, 'docker'), '#!/bin/sh\nexec node "$(dirname "$0")/fake.cjs" "$@"\n', { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  try { return await fn(); } finally { process.env.PATH = before; }
+}
+/** A recipe with docker, over {@link withFakeDocker}. */
+const composed = ({ code = 0, ms = 300, ...more } = {}) => only('docker compose -p {task} -f compose.yaml up -d', { portEnv: 'PORT', env: { FAKE_CODE: String(code), FAKE_MS: String(ms) }, stopCommand: 'docker compose -p {task} -f compose.yaml down', ...more });
+/** A worktree with a compose file. */
+const composeTree = (label) => { const wt = worktree(label); writeFileSync(path.join(wt, 'compose.yaml'), 'services: {}\n'); return wt; };
+
 test('a docker compose command gets none of the board own environment, nor does its stop', async () => {
-  const t = taskIn(worktree('wt-bare'));
   process.env.SEEN_PORT = 'the-owner-key';
-  try { await withDocker(() => ({}), async () => {
-    for (const [docker, seen] of [['docker {task}', undefined], ['', 'the-owner-key']]) {
-      await withStack(only(`node srv.cjs app {port} ${docker}`, { stopCommand: 'node stop.cjs bare ok' }), async () => {
-        rmSync(path.join(t.worktreePath, 'rec-app.json'), { force: true });
+  try {
+    await withFakeDocker(() => withDocker(() => ({}), async () => {
+      const t = taskIn(composeTree('wt-bare'));
+      await withStack(composed(), async () => {
         await ensureStackRunning(t.issue, { timeoutMs: START_MS });
-        assert.equal((await rec(t.worktreePath, 'app')).seen, seen);
+        const { seen, pid } = await rec(t.worktreePath, 'app');
+        assert.equal(seen, undefined);
         t.stack = JSON.parse(JSON.stringify(t.stack));   // as after a restart
         await stopStack(t.issue);
-        assert.equal(stopLog(t.worktreePath, 'bare').at(-1).seen, seen);
+        assert.equal(readFileSync(path.join(t.worktreePath, 'down.log'), 'utf8'), `undefined hfs-wt-bare-${HFS}\n`);
+        try { process.kill(pid); } catch { /* ended with its folder */ }
       });
-    }
-  }); } finally { delete process.env.SEEN_PORT; }
+    }));
+    const t = taskIn(worktree('wt-not-bare'));
+    await withStack(only('node srv.cjs app {port}', { stopCommand: 'node stop.cjs bare ok' }), async () => {
+      await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+      assert.equal((await rec(t.worktreePath, 'app')).seen, 'the-owner-key');
+      await stopStack(t.issue);
+      assert.equal(stopLog(t.worktreePath, 'bare').at(-1).seen, 'the-owner-key');
+    });
+  } finally { delete process.env.SEEN_PORT; }
+});
+
+test('a line with docker that cannot be read is refused, and a values file that cannot be read stops only who uses it', async () => {
+  const { valuesFile } = await import('../src/recipevalues.js');
+  const t = taskIn(composeTree('wt-unread'));
+  await withDocker(() => ({}), () => withStack(composed({ command: '@cd app && docker compose -p {task} -f compose.yaml up -d' }), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /nothing was started/)));
+  assert.equal(t.stack.errorCode, 'compose_command');
+  t.stack = null;
+  const file = valuesFile('hfs');
+  assert.ok(file.startsWith(DIR), 'never the real folder');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, 'broken');
+  try {
+    await withStack(only('node srv.cjs app {port}', { env: { A: '{value:A}' } }), () => assert.throws(() => startStack(t.issue), /not a JSON object of values/));
+    await withStack(only('node srv.cjs app {port}'), async () => { await ensureStackRunning(t.issue, { timeoutMs: START_MS }); await rec(t.worktreePath, 'app'); await stopStack(t.issue); });
+  } finally { rmSync(file); }
 });
 
 test('containers of that compose name made from another folder: the start is refused, nothing is run', async () => {
@@ -924,7 +976,7 @@ test('containers of that compose name made from another folder: the start is ref
   const t = taskIn(worktree('wt-taken'));
   dockerHooks.exec = async (_m, args) => ({ ok: true, code: 0, stderr: '', stdout: args.includes(`label=com.docker.compose.project=hfs-wt-taken-${HFS}`) ? `${t.worktreePath}\n${path.join(DIR, 'other')}\n` : '' });
   try {
-    await withStack(only('node srv.cjs app {port} docker {task}'), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), new RegExp(`already has containers called hfs-wt-taken-${HFS}`)));
+    await withStack(composed(), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), new RegExp(`already has containers called hfs-wt-taken-${HFS}`)));
     assert.equal(t.stack.errorCode, 'compose_taken');
     assert.ok(!existsSync(path.join(t.worktreePath, 'rec-app.json')));
   } finally { dockerHooks.exec = real; }
@@ -932,7 +984,7 @@ test('containers of that compose name made from another folder: the start is ref
 
 test('docker does not answer: a compose start is refused, nothing is run', async () => {
   const t = taskIn(worktree('wt-silent'));
-  await withStack(only('node srv.cjs app {port} docker {task}'), async () => {
+  await withStack(composed(), async () => {
     for (const [code, said] of [[1, 'docker_stopped'], [-1, 'docker_missing']]) {
       await withDocker(() => ({ ok: false, code }), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /docker does not answer/));
       assert.equal(t.stack.errorCode, said);
@@ -945,22 +997,13 @@ test('a compose file that reaches out is refused right before the start, with no
   try { execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' }); } catch { ctx.skip('there is no docker compose here'); return; }
   const t = taskIn(worktree('wt-reaches'));
   writeFileSync(path.join(t.worktreePath, 'compose.yaml'), 'services: {web: {image: lmtest-no-such-image, volumes: ["${LM_WHERE:-.}:/x"]}}\n');
-  const stack = only('docker compose -p {task} -f compose.yaml up -d --pull never', { env: { LM_WHERE: '..' }, stopCommand: 'node stop.cjs app ok' });
+  const stack = only('docker compose -p {task} -f compose.yaml up -d --no-build', { env: { LM_WHERE: '..' }, stopCommand: 'node stop.cjs app ok' });
   await withDocker(() => ({}), () => withStack(stack, () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /mounts something outside/)));
   assert.deepEqual([t.stack.errorCode, t.stack.errorInfo], ['compose_outside', { file: 'compose.yaml' }]);
   assert.deepEqual(stopLog(t.worktreePath, 'app'), []);
 });
 
 test('a launcher is started when its whole command ended well and its containers are done', async () => {
-  // It serves the page at once, as a container does, and goes on with its migrations.
-  const bin = path.join(DIR, 'bin');
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(bin, 'fake.cjs'), `const [port, code] = process.argv.slice(3);
-require('child_process').spawn(process.execPath, ['srv.cjs', 'app', port], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-setTimeout(() => { console.log('migrations over'); process.exit(Number(code)); }, 2500);`);
-  writeFileSync(path.join(bin, 'docker.cmd'), '@node "%~dp0fake.cjs" %*\r\n');
-  writeFileSync(path.join(bin, 'docker'), '#!/bin/sh\nexec node "$(dirname "$0")/fake.cjs" "$@"\n', { mode: 0o755 });
-  const before = process.env.PATH;
   const askedEvery = stackHooks.containersMs;
   const box = (name, State, policy = 'no') => ({ Id: name, Config: { Labels: { 'com.docker.compose.service': name } }, HostConfig: { RestartPolicy: { Name: policy } }, State });
   const running = { Status: 'running', ExitCode: 0 };
@@ -968,18 +1011,18 @@ setTimeout(() => { console.log('migrations over'); process.exit(Number(code)); }
   const answer = (args) => ({ stdout: args[0] === 'ps' ? (args.includes('-aq') ? boxes.map((b) => b.Id).join('\n') : '') : args[0] === 'logs' ? 'relation "users" does not exist' : JSON.stringify(boxes) });
   /** Starts it and answers how it ended and the steps it said. */
   const go = async (label, code) => {
-    const t = taskIn(worktree(label));
-    const died = await withStack({ ...only(`docker {task} {port} ${code}`, { stopCommand: 'node stop.cjs app ok' }), requireHealthy: true }, () => ensureStackRunning(t.issue, { timeoutMs: START_MS }).then(() => null, (e) => e.message));
-    await rec(t.worktreePath, 'app');
+    const t = taskIn(composeTree(label));
+    const died = await withStack({ ...composed({ code, ms: 2500 }), requireHealthy: true }, () => ensureStackRunning(t.issue, { timeoutMs: START_MS }).then(() => null, (e) => e.message));
     const steps = t.log.map((l) => /^App: (.*(?:running|waiting for).*)$/.exec(l.line)?.[1]).filter(Boolean);
-    const pid = (await rec(t.worktreePath, 'app')).pid;
-    process.kill(pid);
+    assert.ok(existsSync(path.join(t.worktreePath, 'rec-app.json')), `its page never opened: ${died}`);
+    const { pid } = await rec(t.worktreePath, 'app');
+    await stopStack(t.issue);   // its port goes back: this file has ten
+    try { process.kill(pid); } catch { /* ended with its folder */ }
     return { t, died, steps };
   };
-  process.env.PATH = `${bin}${path.delimiter}${before}`;
   stackHooks.containersMs = 0;
   try {
-    await withDocker(answer, async () => {
+    await withFakeDocker(() => withDocker(answer, async () => {
       const slow = await go('wt-launch-bad', 7);
       assert.match(slow.died, /exited \(code 7\)/, 'the page answered all along');
 
@@ -997,8 +1040,8 @@ setTimeout(() => { console.log('migrations over'); process.exit(Number(code)); }
         boxes = [box('web', running, 'always'), box('seed', state)];
         assert.match((await go(label, 0)).died, why);
       }
-    });
-  } finally { process.env.PATH = before; stackHooks.containersMs = askedEvery; }
+    }));
+  } finally { stackHooks.containersMs = askedEvery; }
 });
 
 test('stackProblem: fixed ports and values', () => {

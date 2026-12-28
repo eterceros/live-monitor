@@ -50,7 +50,7 @@ import { scanProfile, scanStart } from './startscan.js';
 import { acceptAi, aiOf, aiRecipe, aiRunning, cancelAi, recoverAi, startAi } from './recipeai.js';
 import { saveValues, valueNames } from './recipevalues.js';
 import { cancelTrial, recipeHash, recoverTrials, startTrial, trialOf, triedMark } from './startrial.js';
-import { maskRecipe, saveTeamRecipe, teamFile } from './recipefile.js';
+import { maskRecipe, saveTeamRecipe, teamFile, unreadable } from './recipefile.js';
 import { tuningSnapshot, setTuning } from './tuning.js';
 import { publicWorkPlan } from './publicplan.js';
 import { reapTrash } from './trash.js';
@@ -922,13 +922,20 @@ const trialAnswer = (trial) => ({
 });
 
 // Runs the project's commands once, in a copy (`startrial.js`): only with the person's `accept`.
+const mustRead = (stack) => {
+  const names = unreadable(stack);
+  if (names.length) throw Object.assign(new Error(`these commands cannot be shown whole, so they cannot be accepted: ${names.join(', ')}`), { status: 409, code: 'recipe_hidden', names });
+  return stack;
+};
 const mustAccept = (body) => {
   if (body?.accept !== true) throw Object.assign(new Error('running the project commands has to be accepted'), { code: 'not_accepted' });
 };
 app.post(`${SR}/try`, recipeRoute(async (id, req, res) => {
   mustAccept(req.body);
   if (aiRunning(id)) throw Object.assign(new Error('the AI is trying its own recipe'), { status: 409, code: 'ai_running' });
-  return res.status(202).json(await startTrial(id, recipeAsked(id, req.body)));
+  const stack = recipeAsked(id, req.body);
+  // One the browser sent is one the person wrote or was shown.
+  return res.status(202).json(await startTrial(id, req.body?.stack ? stack : mustRead(stack)));
 }));
 app.get(`${SR}/try`, recipeRoute((id, req, res) => res.json(trialAnswer(trialOf(id)))));
 app.delete(`${SR}/try`, recipeRoute(async (id, req, res) => res.json(trialAnswer(await cancelTrial(id)))));
@@ -943,6 +950,7 @@ app.post(`${SR}/ai`, recipeRoute(async (id, req, res) => {
   const { hash } = req.body;
   const accepted = hash ? [current, proposal.stack].find((stack) => stack && recipeHash(stack) === hash) : null;
   if (hash && !accepted) throw Object.assign(new Error('the start recipe changed since it was shown'), { status: 409, code: 'recipe_changed' });
+  if (accepted) mustRead(accepted);
   return res.status(202).json(await startAi(id, { proposal, draft: accepted ?? proposal.stack ?? current, accepted }));
 }));
 app.get(`${SR}/ai`, recipeRoute((id, req, res) => res.json(aiOf(id))));

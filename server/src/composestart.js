@@ -1,6 +1,6 @@
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { DATABASE, insideOf, joinsFiles, ONE_SHOT, pointsAway, risksOf } from './composecheck.js';
+import { DATABASE, envLines, insideOf, joinsFiles, ONE_SHOT, plainPath, pointsAway, remoteIn, risksOf } from './composecheck.js';
 import { run } from './exec.js';
 import { secretsIn } from './recipefile.js';
 
@@ -30,18 +30,6 @@ const slash = (p) => p.replaceAll('\\', '/');
 /** `${NAME:-x}` says x when nobody sets it. */
 const orDefault = (text) => text.replace(/^\$\{\w+:?-([^${}]*)\}$/, '$1');
 const uniq = (list) => [...new Set(list)];
-/** A path that can stand in a command as it is, in cmd and in sh. */
-export const plainPath = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('-');
-
-/** `NAME=value` lines, quotes off. */
-function envLines(text) {
-  const out = {};
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m) out[m[1]] = m[2].replace(/^(["'])(.*)\1.*$/, '$2').replace(/(^|\s)#.*$/, '').trim();
-  }
-  return out;
-}
 
 /**
  * The variables a text of the model takes: name -> `optional` (it has a default).
@@ -227,10 +215,14 @@ async function lookAround(repoPath, one, exec) {
   const exampleOf = (rel) => [`${rel}.example`, `${rel}.sample`, `${rel}.template`, `${rel}.dist`].find((f) => has(f)) ?? null;
 
   const envFiles = [];
+  const remote = [];
   for (const s of one.active) {
     for (const e of [s.spec.env_file ?? []].flat()) {
       const rel = one.inside(e.path ?? e);
       if (!rel) { envFiles.push({ outside: true }); continue; }
+      // Its values go nowhere: only the name of the one that leads to another machine.
+      const away = has(rel) !== false && remoteIn(await read(rel), s.spec.environment);
+      if (away) remote.push({ service: s.name, name: away });
       if ((e.required ?? true) === false || has(rel) !== false || envFiles.some((x) => x.file === rel)) continue;
       const example = exampleOf(rel);
       const ignored = (await exec('git', ['check-ignore', '-q', '--no-index', rel], { cwd: repoPath, timeoutMs: 10_000 })).ok;
@@ -238,7 +230,7 @@ async function lookAround(repoPath, one, exec) {
     }
   }
   const example = exampleOf(at('.env')) ?? exampleOf('.env');
-  return { has, envFiles, dotenv: has(at('.env')) ? await read(at('.env')) : {}, example: example ? { file: example, values: await read(example) } : { file: null, values: {} } };
+  return { has, envFiles, remote, dotenv: has(at('.env')) ? await read(at('.env')) : {}, example: example ? { file: example, values: await read(example) } : { file: null, values: {} } };
 }
 
 // ---- the recipe
@@ -334,6 +326,7 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
       if (DATABASE.test(String(value)) && pointsAway(value)) reason('compose_remote_data', { service: s.name, name });
     }
   }
+  for (const found of c.remote) reason('compose_remote_data', found);
   outside.push(...c.envFiles.filter((e) => e.outside));
   const risks = risksOf(c.model, c.active.map((s) => s.name));
   // Compose reads these from `.env`, and they change what starts.

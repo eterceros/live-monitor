@@ -103,6 +103,10 @@ variables of this machine, plus the recipe's `env`: never the keys in the board'
 environment. An image name fixed in the file is replaced by one per task (`echo … | docker
 compose … -f -`), so that no image of yours is built over.
 
+A command with `{task}` is read whole or refused: `docker compose -p {task} -f <file> ...`
+as above, alone or joined with `&&` to `node`, `npm`, `npx`, `pnpm`, `yarn` or `bun`. No
+`cd`, `set`, redirections, parentheses, `%`, `$` or `^`; use the service's `cwd` and `env`.
+
 Right before each start the board asks `docker compose config`, with the same words, folder
 and variables, what would start. A file that reaches out of the task's folder (a path, a
 privilege, somebody else's volume or network, another compose file) is refused, and so is

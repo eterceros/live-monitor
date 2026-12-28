@@ -308,7 +308,7 @@ test('values: beside the machine\'s recipes, closed, generated, masked, and name
 test('a docker recipe: said before trying when docker is not there; its containers speak and only its own are removed', async () => {
   project('dock');
   const { exec } = dockerHooks;
-  const { healthTimeoutMinutes: _none, ...stack } = recipe('node -e "process.exit(3)" docker', { stopCommand: 'echo docker compose -p {task} -f a.yaml down' });
+  const { healthTimeoutMinutes: _none, ...stack } = recipe('node -e "process.exit(3)" docker', { stopCommand: 'echo docker compose -p prueba-dock -f a.yaml down' });
   try {
     for (const [code, name] of [[-1, 'docker_missing'], [1, 'docker_stopped']]) {
       dockerHooks.exec = async () => ({ ok: false, code, stdout: '', stderr: 'no' });

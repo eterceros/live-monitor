@@ -1,7 +1,7 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { insideOf, joinsFiles, reachOf } from './composecheck.js';
-import { ownImages, plainPath } from './composestart.js';
+import { dockerCalls, insideOf, joinsFiles, namesEngine, reachOf, wordsOf } from './composecheck.js';
+import { ownImages } from './composestart.js';
 import { run } from './exec.js';
 import { withoutOwn } from './stack.js';
 
@@ -18,71 +18,24 @@ import { withoutOwn } from './stack.js';
  * @module composeguard
  */
 
-const ENGINE = /^(docker|docker-compose|podman|podman-compose|nerdctl)(\.exe)?$/i;
 const PACKAGES = /^(npm|npx|pnpm|pnpx|yarn|bun|bunx|turbo|nx|lerna|concurrently|npm-run-all|run-[sp])(\.cmd)?$/i;
 const EVERY_PACKAGE = /^(-w|-ws|-r|--workspaces?(=.*)?|--filter(=.*)?|--recursive|workspaces?|turbo|nx|lerna)$/i;
 const INSTALLS = /^(ci|i|install|add)$/i;
 const HOOKS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
-const UP = ['-d', '--detach', '--build', '--no-build', '--wait', '--remove-orphans', '--force-recreate', '--quiet-pull'];
 
-const FORM = 'the only docker commands allowed are «docker compose -p {task} -f <file> up -d ...» in a service\'s command, after it «... exec -T <service> <command>» or «... run --rm <service> <command>» with the same files, and «... down» as its stopCommand';
+const FORM = 'the only docker commands allowed are «docker compose -p {task} -f <file> up -d ...» in a service\'s command, after it «... exec -T <service> <command>» or «... run --rm <service> <command>» with the same files, and «... down» as its stopCommand. In a line with docker, && is the only separator, and every other step is node, npm, npx, pnpm, yarn or bun: no cd, set, echo, copy, redirections, parentheses, ^, % or $ (to write a file, node -e "..." with no double quotes inside)';
 const partsOf = (command) => String(command).split(/&&|\|\||[;&|\r\n]/).map((s) => s.trim()).filter(Boolean);
-/** Its words as a program would see them, however they are quoted or nested. */
-const wordsOf = (part) => part.replace(/[\^"'`]/g, '').split(/[\s=(){}[\],:<>@$]+/).filter(Boolean);
-const namesEngine = (part) => wordsOf(part).some((w) => ENGINE.test(w.split(/[\\/]/).at(-1)));
 const join = (...dirs) => path.posix.normalize(dirs.map((d) => String(d ?? '.').replaceAll('\\', '/')).join('/')).replace(/\/$/, '') || '.';
 const leaves = (dir) => dir === '..' || dir.startsWith('../') || /^([a-z]:|\/|~)/i.test(dir);
-
-/** One `docker compose` command, read whole: `{ verb, files, profiles, services }`, or null when it is anything else. */
-function readCall(part, ...verbs) {
-  const words = part.split(/\s+/);
-  if (words.splice(0, 4).join(' ') !== 'docker compose -p {task}') return null;
-  const call = { verb: null, files: [], profiles: [], services: [] };
-  while (['-f', '--file', '--profile'].includes(words[0])) {
-    const [flag, value = ''] = words.splice(0, 2);
-    if (!plainPath(value)) return null;
-    if (flag === '--profile') call.profiles.push(value);
-    else if (leaves(value) || value.split('/').includes('..')) return null;
-    else call.files.push(value);
-  }
-  const verb = words.shift();
-  if (!call.files.length || !verbs.includes(verb)) return null;
-  call.verb = verb;
-  if (verb === 'exec' || verb === 'run') {
-    const flags = words.splice(0, Math.max(0, words.findIndex((w) => !w.startsWith('-'))));
-    // What follows the service runs inside its container, which was looked at.
-    const fine = flags.includes(verb === 'exec' ? '-T' : '--rm') && flags.every((f) => f === '-T' || (verb === 'run' && ['--rm', '--no-deps'].includes(f)));
-    if (!fine || !/^\w[\w.-]*$/.test(words[0] ?? '') || words.length < 2 && verb === 'exec' || namesEngine(words.slice(1).join(' '))) return null;
-    return { ...call, services: [words[0]] };
-  }
-  for (let word = words.shift(); word !== undefined; word = words.shift()) {
-    if ((verb === 'up' ? word === '--wait-timeout' : ['-t', '--timeout'].includes(word)) && /^\d+$/.test(words[0] ?? '')) words.shift();
-    else if (verb === 'up' ? UP.includes(word) : word === '--remove-orphans') { if (word === '-d' || word === '--detach' || word === '--wait') call.detached = true; }
-    else if (verb === 'up' && /^\w[\w.-]*$/.test(word)) call.services.push(word);
-    else return null;
-  }
-  return verb === 'up' && !call.detached ? null : call;
-}
 
 const commandsOf = (stack) => [
   ...['installCommand', 'buildCommand'].map((key) => ({ at: key, command: stack[key], cwd: join(stack.cwd) })),
   ...Object.entries(stack.services).flatMap(([name, spec]) => ['command', 'stopCommand'].map((key) => ({ at: `services.${name}.${key}`, name, key, command: spec[key], cwd: join(stack.cwd, spec.cwd) }))),
 ].filter((c) => c.command);
 
-/** The docker commands in one command: `[{ verb, files, profiles, services }]`; null when one is not allowed there. */
-function callsIn(command, key) {
-  const parts = partsOf(command);
-  const calls = parts.flatMap((part, i) => (namesEngine(part) ? [{ i, ...(key === 'command' ? readCall(part, 'up', 'exec', 'run') : key === 'stopCommand' ? readCall(part, 'down') : null) }] : []));
-  const same = (call) => JSON.stringify([call.files, call.profiles]) === JSON.stringify([calls[0].files, calls[0].profiles]);
-  // One `up` before the rest, all of the same project, and in the folder that is said.
-  const fine = calls.every((call, n) => call.verb && same(call) && (n === 0) === ['up', 'down'].includes(call.verb))
-    && (!calls.length || !parts.slice(0, calls.at(-1).i).some((part) => /^(cd|chdir|pushd)\b/i.test(part)));
-  return fine ? calls : null;
-}
-
 /** The docker commands of a recipe, by service. Only for one that `dockerProblem` accepts. */
 const callsOf = (stack) => commandsOf(stack).filter((c) => c.key === 'command').flatMap((c) => {
-  const [up, ...then] = callsIn(c.command, 'command');
+  const [up, ...then] = dockerCalls(c.command, 'command');
   return up ? [{ ...up, then, name: c.name, cwd: c.cwd }] : [];
 });
 
@@ -96,11 +49,11 @@ export function dockerProblem(stack) {
   const commands = commandsOf(stack);
   for (const { at, key, command } of commands) {
     if (/\b(COMPOSE|DOCKER)_\w+\s*=/i.test(command)) return `${at}: COMPOSE_* and DOCKER_* may not be set`;
-    if (!callsIn(command, key)) return `${at}: ${FORM}`;
+    if (!dockerCalls(command, key)) return `${at}: ${FORM}`;
   }
   for (const [name, spec] of Object.entries(stack.services)) {
-    const [up] = callsIn(spec.command, 'command');
-    const [down] = callsIn(spec.stopCommand ?? '', 'stopCommand');
+    const [up] = dockerCalls(spec.command, 'command');
+    const [down] = dockerCalls(spec.stopCommand ?? '', 'stopCommand');
     const what = (call) => call && JSON.stringify([call.files, call.profiles]);
     if (what(up) !== what(down)) return `service ${name}: a docker compose command needs its stopCommand, with down and the same files and profiles`;
     if (!up) continue;

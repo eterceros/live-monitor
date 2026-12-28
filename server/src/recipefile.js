@@ -55,6 +55,8 @@ export const maskRecipe = (stack, { secrets = false } = {}) => {
   const hide = secrets ? (value, name) => isSecret(name, String(value)) : isHidden;
   return stack ? mapTexts(stack, (...text) => (hide(...text) ? HIDDEN : text[0])) : null;
 };
+/** The commands of a recipe that would be shown as «•••»: nobody can accept what they cannot read. */
+export const unreadable = (stack, { secrets = false } = {}) => placesOf(stack, (value, name, at) => /^(install|build|stop)?command$/i.test(name) && at.at(-2) !== 'env' && (secrets ? isSecret(name, String(value)) : isHidden(value, name, at)));
 /** An environment file with its values hidden as a recipe's are. */
 export const hideEnvText = (text, { secrets = false } = {}) => text.replace(/^(\s*(?:export\s+)?([\w.-]+)\s*=[ \t]*)(.*)$/gm, (line, head, name, value) => {
   const bare = value.trim().replace(/^(["'])(.*)\1$/, '$2');

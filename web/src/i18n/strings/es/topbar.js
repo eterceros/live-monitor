@@ -463,6 +463,8 @@ export default {
       docker_stopped: 'Docker está apagado. Abre Docker Desktop, espera a que esté en marcha y prueba otra vez.',
       one_at_a_time: 'Esta app solo puede estar en marcha una vez en este equipo, y ya lo está en {who}. Deténla y prueba otra vez.',
       compose_taken: 'Docker ya tiene contenedores con el nombre {name}, creados desde otra carpeta: {dir}. Bórralos y prueba otra vez.',
+      compose_command: 'El comando de Docker de esta receta no se puede comprobar, así que no se ejecuta. El tablero solo acepta docker compose solo, o unido con && a node, npm, npx, pnpm, yarn o bun.',
+      recipe_hidden: 'No se ejecutó nada: el tablero no puede mostrarte entero algún comando de esta receta ({list}) porque parece llevar un secreto. Pon ese secreto en las variables y prueba otra vez.',
       compose_runner: 'Esta receta de Docker solo funciona en el equipo del tablero, no en {name}. Pasa la tarea a este equipo y prueba otra vez.',
       port_busy: 'Otro programa usa el puerto {port}. Ciérralo y prueba otra vez.',
       port_busy_by: 'El puerto {port} está ocupado por {who}. Deténlo y prueba otra vez.',

@@ -460,6 +460,8 @@ export default {
       docker_stopped: 'Docker est arrêté. Ouvrez Docker Desktop, attendez qu’il soit en marche et réessayez.',
       one_at_a_time: 'Cette app ne peut tourner qu’une fois sur cette machine, et elle tourne déjà pour {who}. Arrêtez-la et réessayez.',
       compose_taken: 'Docker a déjà des conteneurs nommés {name}, créés depuis un autre dossier : {dir}. Supprimez-les et réessayez.',
+      compose_command: 'La commande Docker de cette recette ne peut pas être vérifiée, elle n’est donc pas exécutée. Le tableau n’accepte que docker compose seul, ou relié par && à node, npm, npx, pnpm, yarn ou bun.',
+      recipe_hidden: 'Rien n’a été exécuté : le tableau ne peut pas vous montrer en entier une commande de cette recette ({list}), car elle semble contenir un secret. Placez ce secret dans les variables et réessayez.',
       compose_runner: 'Cette recette Docker ne fonctionne que sur l’ordinateur du tableau, pas sur {name}. Déplacez la tâche sur cet ordinateur et réessayez.',
       port_busy: 'Un autre programme utilise le port {port}. Fermez-le et réessayez.',
       port_busy_by: 'Le port {port} est occupé par {who}. Arrêtez-le et réessayez.',

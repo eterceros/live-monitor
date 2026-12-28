@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -21,7 +21,21 @@ export function pointsAway(text) {
   if (bare && (/^\d+(\.\d+){3}$/.test(bare[1]) || /\.[a-z]{2,}$/i.test(bare[1]))) hosts.push(bare[1]);
   return hosts.some((h) => !local(h));
 }
+/** An address of a database. */
 export const DATABASE = /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|sqlserver|oracle)[\w:+]*:\/\//i;
+
+/** `NAME=value` lines, quotes off. */
+export function envLines(text) {
+  const out = {};
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) out[m[1]] = m[2].replace(/^(["'])(.*)\1.*$/, '$2').replace(/(^|\s)#.*$/, '').trim();
+  }
+  return out;
+}
+
+/** The variable of an environment file that names a database of another machine, unless `environment` says it anew. */
+export const remoteIn = (values, over = {}) => Object.keys(values).find((n) => DATABASE.test(values[n]) && pointsAway(values[n]) && !Object.hasOwn(over ?? {}, n));
 
 /** `extends` of a service of the same file, on one line or in a block with nothing else in it. */
 const OWN_EXTENDS = /(^|[\s{,])extends[ \t]*:[ \t]*(?:[\w.-]+[ \t]*(?=[\n,}]|$)|\{[ \t]*service[ \t]*:[ \t]*[\w.-]+[ \t]*\}|\n([ \t]+)service[ \t]*:[ \t]*[\w.-]+[ \t]*(?=\n(?!\2)|$))/g;
@@ -32,7 +46,9 @@ const OWN_EXTENDS = /(^|[\s{,])extends[ \t]*:[ \t]*(?:[\w.-]+[ \t]*(?=[\n,}]|$)|
  */
 export const joinsFiles = (text) => {
   if (/\0|\uFFFD/.test(text)) return true;
-  const bare = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/^[ \t]*#.*$/gm, '').replace(/\n(?:[ \t]*\n)+/g, '\n').replace(OWN_EXTENDS, '$1');
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/^[ \t]*#.*$/gm, '').replace(/\n(?:[ \t]*\n)+/g, '\n').replace(OWN_EXTENDS, '$1');
+  // A container's variable may be called that. Quotes and marks could make this block another thing.
+  const bare = lines.replace(/^([ ]*)environment:[ ]*\n(?:\1[ ]+[^"'&|>\n]*(?:\n|$))+/gm, '');
   return /(^|[\s{,])["']?include["']?(?:\s|#.*)*:/.test(bare)
     || /(?="(?:[^"\\]|\\[^])*\\(?:[^"\\]|\\[^])*"(?:\s|#.*)*:(?:\s|$))/.test(bare)
     || /(^|[\s{,?])\*[^\s,{}[\]]+\s+:/.test(bare) || /!!binary|!</.test(bare)
@@ -92,6 +108,9 @@ export function risksOf(model, names = Object.keys(model.services ?? {})) {
       ...((s.build?.cache_from ?? []).some((c) => /type=local|\$/.test(c)) ? ['build.cache_from'] : []),
       ...(elseNetwork(s.build?.network) ? ['build.network'] : []),
     ];
+    const nets = Array.isArray(s.networks) ? s.networks : Object.keys(s.networks ?? { default: null });
+    // macvlan and ipvlan put the container in the network of this machine, and options may name an interface of it.
+    if (nets.some((n) => isOn(model.networks?.[n]?.driver_opts) || !['bridge', '', undefined, null].includes(model.networks?.[n]?.driver))) found.push('networks.driver');
     for (const v of s.volumes ?? []) {
       const source = String(v.source ?? v);
       if (/docker(\.raw)?\.sock|docker_engine/i.test(source)) found.push('docker.sock');
@@ -147,81 +166,125 @@ export function reachOf(model, inside, project = model.name) {
 // ---- before a start
 
 const refuse = (code, info, message) => Object.assign(new Error(message), { code, info });
-/** Global options of `docker compose` with a value, and those of `up` and `run`. */
-const WITH_VALUE = /^(-f|--file|-p|--project-name|--profile|--env-file|--project-directory|--ansi|--progress|--parallel)$/;
-const UP_VALUE = /^(-t|--timeout|--wait-timeout|--scale|--pull|--exit-code-from|--attach|--no-attach)$/;
-/** The verbs that make no container: what they act on was looked at when it started. */
-const HARMLESS = /^(down|stop|kill|rm|exec|logs|ps|ls|wait|pull|config|version|images|top|port|events|cp|restart|pause|unpause)$/;
-/** What docker reads when no `-f` says it. */
-const DEFAULTS = ['compose', 'docker-compose'].flatMap((n) => ['yaml', 'yml'].flatMap((x) => [`${n}.${x}`, `${n}.override.${x}`]));
 
-/**
- * Each `docker compose` in a command that will make containers, as the command
- * that asks docker what it would do: `[{ ask, dir, files }]`. Null when one
- * cannot be read: nobody could say what it starts.
- */
-export function asksOf(command, cwd) {
-  const asks = [];
-  let dir = cwd;
-  let setsEnv = false;
-  for (const part of command.split(/&&|\|\||[;&\r\n]/).map((s) => s.trim())) {
-    const cd = /^(?:cd|chdir|pushd)\s+(?:\/d\s+)?("[^"]*"|\S+)$/i.exec(part);
-    if (cd) { dir = path.resolve(dir, cd[1].replaceAll('"', '')); continue; }
-    if (/^(set|export|setx)\s|^\w+=/i.test(part)) setsEnv = true;
-    if (!/\bdocker(\.exe)?[ -]compose\b/i.test(part)) continue;
-    const [, piped = '', engine, rest] = /^(echo \{services: \{[\w.:{}, -]*\}\} \| )?(docker[ -]compose)\s+(.*)$/.exec(part) ?? [];
-    if (!engine || setsEnv || /[|<>`$%^]/.test(rest)) return null;
-    const words = rest.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? [];
-    const files = [];
-    let at = 0;
-    for (; words[at]?.startsWith('-'); at += 1) {
-      const [flag, value] = words[at].split(/=(.*)/s);
-      const said = value ?? (WITH_VALUE.test(flag) ? words[at += 1] : undefined);
-      if (flag === '-f' || flag === '--file') files.push(String(said).replace(/["']/g, ''));
+const ENGINE = /^(docker|docker-compose|podman|podman-compose|nerdctl)(\.exe)?$/i;
+/** Its words as a program would see them, however they are quoted or nested. */
+export const wordsOf = (part) => part.replace(/[\^"'`]/g, '').split(/[\s=(){}[\],:<>@$]+/).filter(Boolean);
+export const namesEngine = (part) => wordsOf(part).some((w) => ENGINE.test(w.split(/[\\/]/).at(-1)));
+/** A path that can stand in a command as it is, in cmd and in sh. */
+export const plainPath = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('-');
+
+const START = 'docker compose -p {task} ';
+/** What may stand beside docker in a line: the board's own proposals use no other. */
+const PROGRAMS = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun'];
+/** Text that cmd and sh read the same, with nothing in it that either would expand, join or send elsewhere. */
+const TEXT = /^(?:"(?:[^"\\\r\n%$`]|\\(?!"))*"|[\w ./:=@,+*?{}-])+$/;
+/** The names for its images that `ownImages` pipes in as one more compose file. */
+const PIPED = /^echo \{services: \{[\w.-]+: \{image: \{task\}-[\w.-]+\}(?:, [\w.-]+: \{image: \{task\}-[\w.-]+\})*\}\} \| (?=docker )/;
+const UP = ['-d', '--detach', '--build', '--no-build', '--wait', '--remove-orphans', '--force-recreate', '--quiet-pull'];
+
+/** One `docker compose`, read whole after its project's name: null when anything in it is not known. */
+function readCall(text, piped) {
+  if (/^ |  /.test(text)) return null;
+  const words = text.match(/(?:"[^"]*"|[^" ])+/g) ?? [];
+  const call = { piped, options: [], files: [], profiles: [], services: [], verb: null };
+  while (['-f', '--file', '--profile'].includes(words[0])) {
+    const [flag, value = ''] = words.splice(0, 2);
+    // «-» is what was piped in, and comes last.
+    if (value === '-' ? !piped || flag === '--profile' || ['-f', '--file'].includes(words[0]) : !plainPath(value)) return null;
+    call.options.push(flag, value);
+    if (flag === '--profile') call.profiles.push(value);
+    else if (value !== '-') {
+      if (/^(\/|~)/.test(value) || value.split('/').includes('..')) return null;
+      call.files.push(value);
     }
-    const verb = words[at];
-    if (!verb) return null;
-    if (HARMLESS.test(verb)) continue;
-    const services = [];
-    const more = words.slice(at + 1);
-    if (verb === 'run') services.push(...more.filter((w) => !w.startsWith('-')).slice(0, 1));
-    else if (verb === 'up') for (let i = 0; i < more.length; i += 1) { if (UP_VALUE.test(more[i])) i += 1; else if (!more[i].startsWith('-')) services.push(more[i]); }
-    asks.push({ dir, files, ask: `${piped}${[engine, ...words.slice(0, at), 'config', '--no-env-resolution', '--format', 'json', ...services].join(' ')}` });
   }
-  return asks;
+  call.verb = words.shift();
+  if (!call.files.length || Boolean(piped) !== call.options.includes('-')) return null;
+  if (call.verb === 'exec' || call.verb === 'run') {
+    const flags = words.splice(0, Math.max(0, words.findIndex((w) => !w.startsWith('-'))));
+    // What follows the service runs inside its container, which is looked at.
+    const fine = flags.includes(call.verb === 'exec' ? '-T' : '--rm') && flags.every((f) => f === '-T' || (call.verb === 'run' && ['--rm', '--no-deps'].includes(f)));
+    if (!fine || !/^\w[\w.-]*$/.test(words[0] ?? '') || (words.length < 2 && call.verb === 'exec') || namesEngine(words.slice(1).join(' '))) return null;
+    return { ...call, services: [words[0]] };
+  }
+  if (call.verb !== 'up' && call.verb !== 'down') return null;
+  const up = call.verb === 'up';
+  let detached = !up;
+  for (let word = words.shift(); word !== undefined; word = words.shift()) {
+    if ((up ? word === '--wait-timeout' : ['-t', '--timeout'].includes(word)) && /^\d+$/.test(words[0] ?? '')) words.shift();
+    else if (up ? UP.includes(word) : word === '--remove-orphans') detached ||= ['-d', '--detach', '--wait'].includes(word);
+    else if (up && /^\w[\w.-]*$/.test(word)) call.services.push(word);
+    else return null;
+  }
+  return detached ? call : null;
 }
 
 /**
- * Asks docker what a command of a recipe would start, right before it does, and
+ * The `docker compose` calls of a recipe's command, for whoever has to know what
+ * it does with docker: the AI's guard, the start and the stop read it here. A line
+ * is read only when every part of it, between `&&`, is known: docker in the one
+ * form allowed, or a program of a short list. Anything else could change the
+ * folder, the variables or the words of what comes after.
+ *
+ * @param {string} command as the recipe has it, `{task}` and all
+ * @param {'command'|'stopCommand'|string} key whose it is; any other may not use docker
+ * @returns {{ piped: string, options: string[], files: string[], profiles: string[], services: string[], verb: string, last: boolean }[] | null}
+ *   none when docker has no part in it; null when it cannot be read
+ */
+export function dockerCalls(command, key) {
+  if (!command.includes('{task}') && !namesEngine(command)) return [];
+  const calls = [];
+  const parts = command.split(/&&(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((part) => part.replace(/^ +| +$/g, ''));
+  for (const [i, part] of parts.entries()) {
+    const [piped = ''] = PIPED.exec(part) ?? [];
+    const text = part.slice(piped.length);
+    if (!TEXT.test(text)) return null;
+    if (text.startsWith(START)) {
+      const call = readCall(text.slice(START.length), piped);
+      if (!call) return null;
+      calls.push({ ...call, last: i === parts.length - 1 });
+    } else if (piped || !PROGRAMS.includes(text.split(' ')[0]) || namesEngine(text)) return null;
+  }
+  const what = (call) => JSON.stringify([call.files, call.profiles]);
+  // One `up` before the rest, all of the same files.
+  const fine = calls.every((call, n) => what(call) === what(calls[0])
+    && (key === 'command' ? (n === 0 ? call.verb === 'up' : ['exec', 'run'].includes(call.verb)) : key === 'stopCommand' && n === 0 && call.verb === 'down'));
+  return fine ? calls : null;
+}
+
+/** The command that asks docker what a call would start. */
+export const askOf = ({ piped, options, services }) => `${piped}${START}${[...options, 'config', '--no-env-resolution', '--format', 'json', ...services].join(' ')}`;
+
+/**
+ * Asks docker what a recipe's command would start, right before it does, and
  * throws (`code`, `info`) when that reaches out of the task's folder, or when it
- * cannot be told. Docker only reads: nothing is made. A command with no
- * `docker compose` in it is not looked at.
+ * cannot be told. Docker only reads: nothing is made. A command where docker has
+ * no part is not looked at.
  *
  * @param {import('./machine.js').LocalMachine} machine
- * @param {{ command: string, cwd: string, env: object, root: string, signal?: AbortSignal }} start
- *   the same command, folder and environment as the start; `root`: the task's folder
+ * @param {{ command: string, stopCommand?: string, fill: (text: string) => string, cwd: string, env: object, root: string, signal?: AbortSignal }} start
+ *   the recipe's own words, how its placeholders are filled, and the folder and
+ *   environment of the start; `root`: the task's folder
  */
-export async function checkStart(machine, { command, cwd, env, root, signal }) {
-  const unread = (why) => refuse('compose_unreadable', { file: 'compose' }, `the compose file was not started, it could not be checked: ${why}`);
-  const asks = asksOf(command, cwd);
-  if (!asks) throw unread('the board does not understand the docker command');
+export async function checkStart(machine, { command, stopCommand = '', fill, cwd, env, root, signal }) {
+  const calls = dockerCalls(command, 'command');
+  if (!calls || !dockerCalls(stopCommand, 'stopCommand')) {
+    throw refuse('compose_command', {}, 'nothing was started: the board only runs docker as «docker compose -p {task} -f <file> ...», alone or joined with && to node, npm, npx, pnpm, yarn or bun');
+  }
   const inside = insideOf(root);
-  for (const { ask, dir, files } of asks) {
-    const said = files.filter((f) => f !== '-').map((f) => path.resolve(dir, f));
-    const there = said.length ? said : DEFAULTS.map((f) => path.join(dir, f));
-    let read = 0;
-    for (const full of there) {
-      if (!said.length && !(await lstat(full).catch(() => null))) continue;
-      const file = path.relative(root, full).replaceAll('\\', '/');
+  const nameOf = (full) => path.relative(root, full).replaceAll('\\', '/');
+  for (const call of calls.filter((c) => c.verb !== 'exec')) {
+    const files = call.files.map((f) => path.resolve(cwd, fill(f)));
+    for (const full of files) {
+      const file = nameOf(full);
       if (!inside(full)) throw refuse('compose_outside', { file }, `${file} is outside the task's folder`);
       let text;
       try { text = await readFile(full, 'utf8'); } catch (e) { throw refuse('compose_unreadable', { file }, `${file} cannot be read: ${e.code}`); }
       if (joinsFiles(text)) throw refuse('compose_include', { file }, `${file} joins other files (include or extends), or is written in a way that could hide it`);
-      read += 1;
     }
-    if (!read) throw unread('there is no compose file in its folder');
-    const file = there.map((f) => path.relative(root, f).replaceAll('\\', '/'))[0];
-    const r = await machine.shell(ask, { cwd: dir, env, timeoutMs: 30_000, signal });
+    const file = nameOf(files[0]);
+    const r = await machine.shell(fill(askOf(call)), { cwd, env, timeoutMs: 30_000, signal });
     let model;
     try { model = r.ok ? JSON.parse(r.stdout) : null; } catch { /* said below */ }
     if (!model?.services) {
@@ -230,7 +293,20 @@ export async function checkStart(machine, { command, cwd, env, root, signal }) {
     }
     // A name the file fixes for what it builds is taken from whoever has it.
     const [named] = Object.entries(model.services).find(([, s]) => s.build && s.image && !s.image.startsWith(`${model.name}-`)) ?? [];
-    const no = reachOf(model, inside) ?? (named && { code: 'compose_unsafe', params: { service: named, what: 'image' }, why: `the service ${named} gives what it builds a name that others may use (${model.services[named].image})` });
+    const no = reachOf(model, inside)
+      ?? (named && { code: 'compose_unsafe', params: { service: named, what: 'image' }, why: `the service ${named} gives what it builds a name that others may use (${model.services[named].image})` })
+      ?? await remoteFile(model);
     if (no) throw refuse(no.code, { ...no.params, file }, `${file} was not started: ${no.why}`);
   }
+}
+
+/** A database of another machine named in an env_file, which docker did not write out. Only its name is said. */
+async function remoteFile(model) {
+  for (const [service, s] of Object.entries(model.services)) {
+    for (const e of s.env_file ?? []) {
+      const name = remoteIn(envLines(await readFile(e.path ?? e, 'utf8').catch(() => '')), s.environment);
+      if (name) return { code: 'compose_remote_data', params: { service, name }, why: `the service ${service} uses a database of another machine (${name})` };
+    }
+  }
+  return null;
 }
