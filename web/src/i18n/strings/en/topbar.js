@@ -129,14 +129,6 @@ export default {
     triggerTitle: 'Project and board settings',
     projectTitle: 'Settings for {project}',
     projectNote: 'Each card can change its own.',
-    qaCapture: {
-      qaDevices: 'QA devices',
-      qaThemes: 'QA appearance',
-      title: 'Browser QA is also captured, without a model, on what you choose here. “Dark” is the system preference: an app with a theme button of its own does not follow it',
-      none: 'usual capture only',
-      devices: { phone: 'Phone', tablet: 'Tablet', desktop: 'Computer' },
-      themes: { light: 'Light', dark: 'Dark' },
-    },
     rows: {
       autoStart: {
         name: 'Auto-start',
@@ -149,9 +141,9 @@ export default {
       browserQa: {
         title: 'The Browser QA phase after the tests. Turned off here, no task of this project runs it',
       },
-      qaCompare: {
-        name: 'Before/after captures',
-        title: 'After Browser QA, the same steps are replayed without a model on the base and on the task, for side by side captures. It starts a second copy of the app twice, so the phase takes longer. If the app uses a fixed external database, both versions use the same data: what one changes, the other sees. Off by default',
+      qaPhone: {
+        name: 'Phone captures',
+        title: 'When Browser QA passes, its recorded steps are replayed by themselves on a phone screen. No AI; it adds 1 or 2 minutes. Turned off, you can ask for it in each task from Browser QA. Off by default',
       },
       fixGaps: {
         name: 'Close gaps',

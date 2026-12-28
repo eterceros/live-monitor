@@ -132,14 +132,6 @@ export default {
     triggerTitle: 'Ajustes del proyecto y del tablero',
     projectTitle: 'Ajustes de {project}',
     projectNote: 'Cada tarjeta puede cambiar los suyos.',
-    qaCapture: {
-      qaDevices: 'Dispositivos de QA',
-      qaThemes: 'Apariencia de QA',
-      title: 'Browser QA se captura además, sin modelo, en lo que elijas aquí. «Oscuro» es la preferencia del sistema: una app con su propio botón de tema no la sigue',
-      none: 'solo la captura habitual',
-      devices: { phone: 'Celular', tablet: 'Tableta', desktop: 'Escritorio' },
-      themes: { light: 'Claro', dark: 'Oscuro' },
-    },
     rows: {
       autoStart: {
         name: 'Auto-arranque',
@@ -152,9 +144,9 @@ export default {
       browserQa: {
         title: 'La fase Browser QA tras los tests. Apagada aquí, ninguna tarea de este proyecto la corre',
       },
-      qaCompare: {
-        name: 'Capturas antes/después',
-        title: 'Tras Browser QA, los mismos pasos se repiten sin modelo en la base y en la tarea, para ver las capturas lado a lado. Arranca dos veces una segunda copia de la app, así que la fase tarda más. Si la app usa una base de datos externa fija, las dos versiones usan los mismos datos: lo que una cambie lo ve la otra. Apagado por defecto',
+      qaPhone: {
+        name: 'Capturas en celular',
+        title: 'Cuando Browser QA pasa, sus pasos grabados se repiten solos en pantalla de celular. Sin IA; añade 1 o 2 minutos. Apagado, puedes pedirlo en cada tarea desde Browser QA. Apagado de serie',
       },
       fixGaps: {
         name: 'Cerrar huecos',

@@ -129,14 +129,6 @@ export default {
     triggerTitle: 'Réglages du projet et du tableau',
     projectTitle: 'Réglages de {project}',
     projectNote: 'Chaque carte peut modifier les siens.',
-    qaCapture: {
-      qaDevices: 'Appareils de QA',
-      qaThemes: 'Apparence de QA',
-      title: 'Browser QA est aussi capturé, sans modèle, sur ce que vous choisissez ici. « Sombre » est la préférence du système : une app avec son propre bouton de thème ne la suit pas',
-      none: 'capture habituelle seulement',
-      devices: { phone: 'Téléphone', tablet: 'Tablette', desktop: 'Ordinateur' },
-      themes: { light: 'Clair', dark: 'Sombre' },
-    },
     rows: {
       autoStart: {
         name: 'Démarrage auto',
@@ -149,9 +141,9 @@ export default {
       browserQa: {
         title: 'La phase Browser QA après les tests. Désactivée ici, aucune tâche de ce projet ne l’exécute',
       },
-      qaCompare: {
-        name: 'Captures avant/après',
-        title: 'Après Browser QA, les mêmes étapes sont rejouées sans modèle sur la base et sur la tâche, pour des captures côte à côte. Une deuxième copie de l’app démarre deux fois, la phase est donc plus longue. Si l’app utilise une base de données externe fixe, les deux versions utilisent les mêmes données : ce que l’une modifie, l’autre le voit. Désactivé par défaut',
+      qaPhone: {
+        name: 'Captures sur téléphone',
+        title: 'Quand Browser QA réussit, ses étapes enregistrées sont rejouées toutes seules sur un écran de téléphone. Sans IA ; ajoute 1 ou 2 minutes. Désactivé, tu peux le demander dans chaque tâche depuis Browser QA. Désactivé par défaut',
       },
       fixGaps: {
         name: 'Combler les lacunes',

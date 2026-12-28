@@ -129,14 +129,6 @@ export default {
     triggerTitle: 'Projekt- und Board-Einstellungen',
     projectTitle: 'Einstellungen für {project}',
     projectNote: 'Jede Karte kann ihre eigenen ändern.',
-    qaCapture: {
-      qaDevices: 'QA-Geräte',
-      qaThemes: 'QA-Darstellung',
-      title: 'Browser QA wird zusätzlich ohne Modell auf dem aufgenommen, was du hier wählst. „Dunkel“ ist die Systemeinstellung: Eine App mit eigenem Theme-Schalter folgt ihr nicht',
-      none: 'nur die übliche Aufnahme',
-      devices: { phone: 'Handy', tablet: 'Tablet', desktop: 'Computer' },
-      themes: { light: 'Hell', dark: 'Dunkel' },
-    },
     rows: {
       autoStart: {
         name: 'Autostart',
@@ -149,9 +141,9 @@ export default {
       browserQa: {
         title: 'Die Browser-QA-Phase nach den Tests. Hier ausgeschaltet, führt keine Aufgabe dieses Projekts sie aus',
       },
-      qaCompare: {
-        name: 'Vorher/Nachher-Aufnahmen',
-        title: 'Nach Browser QA werden dieselben Schritte ohne Modell auf der Basis und in der Aufgabe wiederholt, für Aufnahmen nebeneinander. Dafür startet zweimal eine zweite Kopie der App, die Phase dauert also länger. Nutzt die App eine feste externe Datenbank, arbeiten beide Versionen mit denselben Daten: Was die eine ändert, sieht die andere. Standardmäßig aus',
+      qaPhone: {
+        name: 'Handy-Aufnahmen',
+        title: 'Wenn Browser QA besteht, werden die aufgezeichneten Schritte von selbst auf einem Handy-Bildschirm wiederholt. Ohne KI; dauert 1 bis 2 Minuten länger. Ausgeschaltet kannst du es in jeder Aufgabe über Browser QA anfordern. Standardmäßig aus',
       },
       fixGaps: {
         name: 'Lücken schließen',
