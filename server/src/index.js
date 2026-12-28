@@ -22,7 +22,7 @@ import {
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
   fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts, setDesign,
-  backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isStoppable, isStopping, stopTask,
+  backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isPublishingNow, isStoppable, isStopping, stopTask,
   setPlanChangeApproval, planChangeApprovalOf,
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
   resumeBlockedChat, discardBlockedChat,
@@ -358,6 +358,8 @@ const publicTask = (t, known = machines()) => {
     // resumed at the PR changes no state until the PR exists, so the card would
     // keep offering «Reintentar» and «Publicar PR» on a task that is working.
     pipelineRunning: isRunning(refOf(t)),
+    // «Publicar PR» at work: the state stays `local_ready` until the PR exists.
+    publishing: isPublishingNow(t),
     // «Detener»: a pipeline run the person can stop, and one already stopping
     // (waiting on an install or a git lock before it ends).
     stoppable: isStoppable(refOf(t)),

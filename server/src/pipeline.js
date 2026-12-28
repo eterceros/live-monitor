@@ -1882,6 +1882,9 @@ export const publishHooks = {
 };
 const publishStarting = new Set();   // task keys between the click and the run
 
+/** Whether a publication works right now: from the click to the PR. One parked on the quota does not. */
+export const isPublishingNow = (task) => publishStarting.has(keyOf(task)) || (running.has(keyOf(task)) && isPublishing(task));
+
 /**
  * «Publicar PR» on a task in «Lista en local»: brings the base in when it moved,
  * pushes the branch and opens the draft PR. The one way out of that state
@@ -1913,6 +1916,7 @@ export async function publishLocal(issue, { tests } = {}) {
   };
   check();
   publishStarting.add(key);
+  store.touch(task);   // every open board shows it from the click on
   try {
     if (!(await publishHooks.isProjectWorktree(machineOf(task), task.worktreePath))) await publishHooks.ensureWorktree(key);
     await publishHooks.measure(task);
@@ -1951,6 +1955,7 @@ export async function publishLocal(issue, { tests } = {}) {
     return { started: true };
   } finally {
     publishStarting.delete(key);
+    store.touch(task);
   }
 }
 
@@ -3379,9 +3384,10 @@ function startPipeline(task, resumeFrom = 'assigned') {
       // behind by a run that stopped before the fix (paused for the mode).
       if (task.planning) failPlanning(task, 'the run ended before planning');
       // A one-shot is one run: the next one is the board's call again, and
-      // for a manual task that means none. Touched so the card hears it: the
-      // store only broadcasts on a write, and `userRun` is not one.
-      if (userRuns.delete(key)) store.touch(task);
+      // for a manual task that means none. Touched so the card hears that and
+      // that the run is over: the store only broadcasts on a write.
+      userRuns.delete(key);
+      store.touch(task);
       // A question parked by a session of this run cannot be answered now.
       if (task.pending && task.pending.kind !== 'plan') expireTaskPending(task, 'the phase ended');
       tick();
