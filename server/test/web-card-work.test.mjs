@@ -18,6 +18,10 @@ test('el botón Browser QA lleva su cuenta de evidencia', () => {
   assert.match(work, /<Icon name="compass" \/> Browser QA\{task\.qaEvidenceCount/);
 });
 
+test('Accessibility is offered only when the task has an app to start', () => {
+  assert.match(work, /\{onA11y && task\.hasStack && \(/);
+});
+
 test('Demo abre su panel con la tarea', () => {
   assert.match(work, /onClick=\{\(\) => onDemo\(task\.issue\)\}/);
 });

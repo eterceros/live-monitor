@@ -254,6 +254,10 @@ export const api = {
   // The demo phase, per task: 'auto' | 'on' | 'off'. `auto` follows the
   // project's setting; the card's switch only ever writes 'on' or 'off'.
   setDemo: (project, issue, mode) => send(`${T(project, issue)}/demo-mode`, { mode }),
+  // The accessibility check without AI; `body`: { pages: string[], language }.
+  a11y: (project, issue) => get(`${T(project, issue)}/a11y`),
+  runA11y: (project, issue, body) => send(`${T(project, issue)}/a11y/run`, body),
+  a11yShotUrl: (project, issue, run, name) => withToken(`${T(project, issue)}/a11y/${encodeURIComponent(run)}/${encodeURIComponent(name)}`),
   // `runId`: the QA pass that recorded the file. Every pass writes the same
   // file names and the server caches evidence for an hour, so without it a
   // re-run would show the previous run's bytes. `withToken` appends with `&`.
