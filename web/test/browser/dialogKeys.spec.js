@@ -66,3 +66,11 @@ test('the publish gate starts on No', async ({ page }) => {
   await page.keyboard.press('Enter');
   await expect(page.locator('#log')).toHaveText('No');
 });
+
+test('on a phone the close button sits in the top right corner', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await opener(page, 'form').click();
+  const close = await page.locator('.dlg-close').boundingBox();
+  expect(close.width).toBe(44);
+  expect(390 - (close.x + close.width)).toBeLessThanOrEqual(8);
+});
