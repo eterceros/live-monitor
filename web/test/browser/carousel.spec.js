@@ -113,6 +113,19 @@ async function fingers(page, from, to, steps = 8) {
   await cdp.detach();
 }
 
+/** Where the scroll comes to rest: a flick keeps moving after the finger lifts. */
+const restingTop = (scroller) => scroller.evaluate((n) => new Promise((resolve) => {
+  let last = n.scrollTop;
+  let still = 0;
+  const frame = () => {
+    still = n.scrollTop === last ? still + 1 : 0;
+    last = n.scrollTop;
+    if (still >= 15) resolve(last);
+    else requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}));
+
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 for (const [mode, options] of [['desktop', {}], ['phone', PHONE]]) {
   const phone = mode === 'phone';
@@ -378,7 +391,11 @@ test.describe('phone, after review', () => {
     await fingers(page, [await point(page, 0.5, 0.8)], [await point(page, 0.5, 0.2)]);
     await expect.poll(() => scroller.evaluate((n) => n.scrollTop)).toBeGreaterThan(0);
     await expect(viewer(page)).toBeVisible();
+    // Reset during the flick, the capture would move off its top again and the
+    // next swipe would rightly scroll instead of closing.
+    expect(await restingTop(scroller)).toBeGreaterThan(0);
     await scroller.evaluate((n) => { n.scrollTop = 0; });
+    expect(await restingTop(scroller)).toBe(0);
     await fingers(page, [await point(page, 0.5, 0.2)], [await point(page, 0.5, 0.8)]);
     await expect(viewer(page)).toHaveCount(0);
     await onHarness(page);

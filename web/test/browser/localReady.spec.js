@@ -133,6 +133,27 @@ for (const lang of LOCALES) {
   });
 }
 
+test('Escape closes the question from the instant it is drawn, though it opens after a server reply', async ({ page }) => {
+  const s = textsOf('es');
+  const { sent } = await openBoard(page, {
+    answer: (path) => (path === publishPath(101) ? { status: 409, json: { error: 'moved', code: 'TESTS_STALE' } } : null),
+  });
+  // An observer runs right after the dialog is inserted, before any later task: no key can come sooner.
+  await page.evaluate(() => {
+    window.escaped = false;
+    new MutationObserver((_, observer) => {
+      if (!document.querySelector('.modal')) return;
+      observer.disconnect();
+      window.escaped = true;
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }).observe(document.body, { childList: true });
+  });
+  await card(page, 101).getByRole('button', { name: s.card.decision.publishPr }).click();
+  await page.waitForFunction(() => window.escaped);
+  await expect(dialog(page)).toHaveCount(0);
+  expect(sent.filter((x) => x.path === publishPath(101))).toHaveLength(1);
+});
+
 test('cancelling, or Escape, leaves it on; none ticked turns it off without publishing', async ({ page }) => {
   const s = textsOf('es');
   const l = s.dialogs.localReady;

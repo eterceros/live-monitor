@@ -7,7 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -208,7 +208,12 @@ function runScript(s, extraArgs = [], { handOver = true } = {}) {
         clearInterval(timer);
         try {
           const j = JSON.parse(readFileSync(file, 'utf8'));
-          if (j.id === s.id && j.state === 'laptop') writeFileSync(file, JSON.stringify({ ...j, scriptPid: child.pid }));
+          if (j.id === s.id && j.state === 'laptop') {
+            // Renamed into place, as the board saves: the script reads the file at
+            // this very moment, and a plain write lets it see the file empty.
+            writeFileSync(`${file}.board.tmp`, JSON.stringify({ ...j, scriptPid: child.pid }));
+            renameSync(`${file}.board.tmp`, file);
+          }
         } catch { /* the script owns it already */ }
       }, 20);
       child.on('close', () => clearInterval(timer));
