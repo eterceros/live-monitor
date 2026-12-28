@@ -398,7 +398,6 @@ export function idleReasons() {
       }
     }
     if (PLAN_LIVE.includes(task.workPlan?.status)) add('el plan de trabajo está en marcha');
-    if (task.qaBusy) add('Browser QA está en marcha');
     if (task.creatingWorktree) add('se está creando el worktree');
     // A move touches both machines' credentials, so it is busy on both.
     if (task.moving && !task.moving.error) {

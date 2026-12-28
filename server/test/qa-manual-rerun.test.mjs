@@ -8,11 +8,11 @@
 // gets its own `runId` (the evidence URLs are versioned with it), and a
 // pipeline that reaches Browser QA while a click's pass runs waits for it.
 // No real model and no real stack: `claudeHooks.query` is a fake.
-import './isolate.mjs';
+import { DATA_DIR } from './isolate.mjs';
 
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 
@@ -35,7 +35,10 @@ const { api } = await import('../../web/src/api.js');
 const { qaRunErrorOf, qaClearedForRun } = await import('../../web/src/components/qaNote.js');
 const pipeline = await import('../src/pipeline.js');
 
-const { PIPELINE_STEPS, qaHooks, runBrowserQa } = pipeline;
+const { settings } = await import('../src/settings.js');
+const { replayHooks } = await import('../src/qareplay.js');
+
+const { PIPELINE_STEPS, qaHooks, runBrowserQa, gitBusyReason } = pipeline;
 
 const savedStacksDir = process.env.HFSMON_STACKS_DIR;
 const savedHooks = { ...qaHooks };
@@ -197,6 +200,69 @@ test('the evidence URL carries the pass\'s runId (and differs between two runs);
 
 // ---------------------------------------------------------------------------
 // The button
+
+/** A click's pass that ends with `verdict`; answers what was there when the phone replay began, or null when it did not. */
+async function passWithPhone(verdict, on, start = (task) => runBrowserQa(keyOf(task))) {
+  quietGit();
+  qaHooks.ensureStackRunning = async () => RUNNING;
+  qaHooks.issueFor = async (task) => issueOf(task);
+  const task = failedAttempt();
+  fakeSdk((asked) => {
+    if (isPlanPrompt(asked)) return PLAN_CARRYING;
+    writeFileSync(path.join(qaDirOf(task), 'qa.spec.ts'), '// q1 q2');
+    return RESULTS_FAIL(['q1', 'q2']).replaceAll('"fail"', `"${verdict}"`).replaceAll('"evidence":[]', '"evidence":["results/q1.png"]');
+  });
+  const { resolve } = replayHooks;
+  let during = null;
+  settings.qaPhoneFor = () => on;
+  replayHooks.resolve = async (_m, { timeLeft }) => {
+    const saved = JSON.parse(readFileSync(path.join(DATA_DIR, 'tasks.filed.json'), 'utf8'));
+    during = {
+      qa: structuredClone(task.qa), busy: gitBusyReason(task), run: structuredClone(task.runs.at(-1)), timeLeft: timeLeft(),
+      saved: structuredClone(Object.values(saved.tasks ?? saved).find((t) => t.issue === task.issue)),
+    };
+    return null;                                          // no Playwright: the replay ends here
+  };
+  try {
+    await start(task);
+  } finally {
+    delete settings.qaPhoneFor;
+    replayHooks.resolve = resolve;
+  }
+  assert.equal(task.qa.results.verdict, verdict);
+  assert.equal(gitBusyReason(task), null);
+  return { task, during };
+}
+
+test('a pass with the setting on is replayed on a phone after its result is saved, and the worktree is busy until it ends', async () => {
+  const { task, during } = await passWithPhone('pass', true);
+  assert.equal(during.qa.results.verdict, 'pass');
+  assert.equal(during.qa.ranAtHead, HEAD);
+  assert.equal(during.qa.replay.running.trigger, 'auto');
+  assert.equal(during.busy, 'Browser QA is running');
+  assert.deepEqual([task.qa.replay.running, task.qa.replay.error.code, task.qa.replay.error.commit], [null, 'no_playwright', HEAD]);
+  assert.equal(task.qa.passedAt, HEAD);
+  assert.equal(task.qa.servers.web.localUrl, 'http://127.0.0.1:1');
+});
+
+test('the replay after a pass starts with that run closed and on disk, and has minutes, not an hour', async () => {
+  const { during } = await passWithPhone('pass', true, (task) => {
+    task.qa.carry = null;
+    return PIPELINE_STEPS.runQaOnce(task, issueOf(task));
+  });
+  assert.equal(during.run.outcome, 'pass');
+  assert.ok(during.run.endedAt);
+  assert.equal(during.saved.runs.at(-1).outcome, 'pass', 'a restart now does not call it interrupted');
+  assert.deepEqual([during.saved.qa.passedAt, during.saved.qa.results.verdict], [HEAD, 'pass']);
+  assert.ok(during.timeLeft <= 5 * 60_000, `${during.timeLeft} ms`);
+});
+
+test('nothing is replayed when the verdict is not a pass, or the setting is off', async () => {
+  for (const [verdict, on] of [['fail', true], ['unverified', true], ['pass', false]]) {
+    const { task, during } = await passWithPhone(verdict, on);
+    assert.deepEqual([during, task.qa.replay], [null, null], `${verdict}, ${on}`);
+  }
+});
 
 test('manual run over a failed attempt with passed steps: nothing is carried, the whole plan runs', async () => {
   quietGit();
@@ -507,6 +573,31 @@ test('Stop ends a pipeline waiting for a click\'s pass; a task that does not wan
     await manual;
   }
   assert.equal(task.qaBusy, false);
+});
+
+test('a pipeline waits for a phone replay, and stopping the replay does not stop the pipeline', async () => {
+  quietGit();
+  const task = failedAttempt({ state: 'error', browserQa: 'on', complexity: 'simple', fixedAt: HEAD, e2ePassedAt: HEAD });
+  Object.assign(task.qa, { results: { verdict: 'pass', steps: [] }, passedAt: 'older', ranAtHead: 'older' });
+  writeFileSync(path.join(qaDirOf(task), 'qa.spec.ts'), '// q1 q2');
+  qaHooks.ensureStackRunning = async (_key, { signal }) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+  const savedRun = pipeline.pipelineHooks.run;
+  const calls = [];
+  try {
+    const { ended } = await pipeline.startPhoneReplay(keyOf(task));
+    pipeline.pipelineHooks.run = (t) => pipeline.runPipeline(t, 'pr', stepsFor(t, calls));
+    pipeline.startPipelineOf(task, 'pr');
+    await waitFor(() => linesOf(task, 'qa').some((l) => /waiting for them to end/.test(l)));
+    assert.equal(calls.includes('browserQaPhase'), false);
+    pipeline.stopQa(keyOf(task));
+    await ended;
+    assert.equal(task.qa.replay.error.code, 'stopped');
+    await waitFor(() => !pipeline.isRunning(keyOf(task)));
+    assert.ok(calls.includes('browserQaPhase'), 'its own Browser QA ran');
+    assert.notEqual(task.errorCode, 'stopped');
+  } finally {
+    pipeline.pipelineHooks.run = savedRun;
+  }
 });
 
 test('a skipping pass or a refused click keeps the earlier failed run\'s reason; a pass with a verdict of its own replaces it', async () => {

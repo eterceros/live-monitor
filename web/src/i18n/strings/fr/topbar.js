@@ -141,6 +141,10 @@ export default {
       browserQa: {
         title: 'La phase Browser QA après les tests. Désactivée ici, aucune tâche de ce projet ne l’exécute',
       },
+      qaPhone: {
+        name: 'Captures sur téléphone',
+        title: 'Quand Browser QA réussit, ses étapes enregistrées sont rejouées toutes seules sur un écran de téléphone. Sans IA ; ajoute 1 ou 2 minutes. Désactivé, tu peux le demander dans chaque tâche depuis Browser QA. Désactivé par défaut',
+      },
       fixGaps: {
         name: 'Combler les lacunes',
         title: 'Avant la PR, le tableau comble les lacunes que la vérification trouve. Chaque carte peut le modifier',

@@ -141,6 +141,10 @@ export default {
       browserQa: {
         title: 'Die Browser-QA-Phase nach den Tests. Hier ausgeschaltet, führt keine Aufgabe dieses Projekts sie aus',
       },
+      qaPhone: {
+        name: 'Handy-Aufnahmen',
+        title: 'Wenn Browser QA besteht, werden die aufgezeichneten Schritte von selbst auf einem Handy-Bildschirm wiederholt. Ohne KI; dauert 1 bis 2 Minuten länger. Ausgeschaltet kannst du es in jeder Aufgabe über Browser QA anfordern. Standardmäßig aus',
+      },
       fixGaps: {
         name: 'Lücken schließen',
         title: 'Vor dem PR schließt das Board die Lücken, die die Prüfung findet. Jede Karte kann das ändern',

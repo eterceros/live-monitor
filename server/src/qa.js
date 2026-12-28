@@ -441,6 +441,9 @@ export default defineConfig({
 `;
 }
 
+/** What a replay's `evidence()` prints before the name of each capture. */
+export const CAPTURED = 'hfs-monitor captured: ';
+
 /**
  * The security-camera helpers. Playwright cannot pause a recording, so a wait
  * has to be made of moments worth seeing: `waitForChange` polls a condition
@@ -458,7 +461,12 @@ export default defineConfig({
  * returned to the caller stays the short relative one: that is what
  * `QA_RESULTS`'s `evidence` and `listEvidence`'s tagging already expect.
  */
-export function qaHelpers({ maxWaitMinutes = 45, resultsDir }) {
+export function qaHelpers({ maxWaitMinutes = 45, resultsDir, paceMs = 0 }) {
+  // A replay runs at full speed and a full-page capture shrinks the recorded
+  // page for a moment: without a pause around it, that is all its video shows.
+  const pause = paceMs ? `  await page.waitForTimeout(${paceMs});\n` : '';
+  // How the board counts the steps of a replay while it runs.
+  const said = paceMs ? `  console.log('${CAPTURED}' + name);\n` : '';
   return `// Written by hfs-monitor. Helpers for waits that would otherwise fill a video with nothing.
 import { expect, type Page, type BrowserContext } from '@playwright/test';
 import { createHash } from 'node:crypto';
@@ -520,8 +528,8 @@ export async function waitWithoutBrowser(
 /** A screenshot named after the step, for the evidence list. */
 export async function evidence(page: Page, name: string): Promise<string> {
   const file = \`results/\${name}.png\`;
-  await page.screenshot({ path: \`\${RESULTS_DIR}/\${name}.png\`, fullPage: true });
-  return file;
+${pause}  await page.screenshot({ path: \`\${RESULTS_DIR}/\${name}.png\`, fullPage: true });
+${pause}${said}  return file;
 }
 
 export { expect };

@@ -141,6 +141,10 @@ export default {
       browserQa: {
         title: 'The Browser QA phase after the tests. Turned off here, no task of this project runs it',
       },
+      qaPhone: {
+        name: 'Phone captures',
+        title: 'When Browser QA passes, its recorded steps are replayed by themselves on a phone screen. No AI; it adds 1 or 2 minutes. Turned off, you can ask for it in each task from Browser QA. Off by default',
+      },
       fixGaps: {
         name: 'Close gaps',
         title: 'Before the PR, the board closes the gaps that verification finds. Each card can change it',

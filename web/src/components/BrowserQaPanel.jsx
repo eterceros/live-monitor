@@ -12,6 +12,8 @@ import DialogVoice from './DialogVoice.jsx';
 import ListenButton from './ListenButton.jsx';
 import MaximizeButton from './MaximizeButton.jsx';
 import QaProgress from './QaProgress.jsx';
+import QaPhone, { PhonePair } from './QaPhone.jsx';
+import { phoneAt, phoneItems } from './qaPhone.js';
 import SegmentedBar from './SegmentedBar.jsx';
 import { qaStepStates } from './qaProgress.js';
 import { useDialog } from '../useDialog.jsx';
@@ -91,7 +93,10 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   const busy = Boolean(info?.busy) || running || task.state === 'browser_qa';
   // Just clicked and the server has not said where the pass is yet: ask often,
   // so «Stop» and the bar do not wait for the slow poll.
-  const starting = running && !info?.progress;
+  // Under way, the phone replay has no progress of a pass: it says its own.
+  const replay = info?.qa?.replay ?? null;
+  const replaying = busy && Boolean(replay?.running);
+  const starting = running && !replaying && !info?.progress;
   useEffect(() => {
     if (!busy) return undefined;
     const id = setInterval(load, starting ? 500 : 4000);
@@ -137,7 +142,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   }, [stopError]);
   // The task on screen now: a refusal that arrives late is not another task's.
   const shownTask = useRef(null);
-  shownTask.current = `${task.project}#${task.issue}`;
+  const taskKey = `${task.project}#${task.issue}`;
+  shownTask.current = taskKey;
   const stopping = busy && (stopSent || Boolean(info?.stopping));
   const stop = async () => {
     const { project, issue } = task;
@@ -145,9 +151,10 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
     // waiting on it (`stopsTask`): either way the whole task is left stopped.
     const pipeline = task.state === 'browser_qa' || Boolean(info?.stopsTask);
     setStopError(null);
-    const go = await ask({
+    // The phone captures alone are cheap to take again: only a task left stopped is asked about.
+    const go = (replaying && !pipeline) || await ask({
       title: fill(pipeline ? t.app.stopTask.title : t.card.qa.stopTitle, { issue }), icon: 'stop',
-      text: pipeline ? t.card.qa.stopPipelineText : t.card.qa.stopText,
+      text: replaying ? t.card.qa.phone.stopPipelineText : pipeline ? t.card.qa.stopPipelineText : t.card.qa.stopText,
       options: [{ value: true, label: t.app.stopTask.confirm, tone: 'danger', icon: 'stop' }],
       cancel: t.app.stopTask.keep,
     });
@@ -171,6 +178,7 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   const results = qa?.results ?? null;
   const byStep = new Map((results?.steps ?? []).map((s) => [s.id, s]));
   const evidence = qa?.evidence ?? [];
+  const onPhone = phoneItems(replay?.result);
   // A scenario video names several steps, so it is listed under each of them.
   // Tolerates the old stored shape (`step`, no `steps`) still in tasks.json.
   const idsOf = (e) => e.steps ?? (e.step ? [e.step] : []);
@@ -199,8 +207,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   // A new pass empties the evidence under the viewer: it must not stay «open»
   // and come back by itself when a file of the same name arrives.
   useEffect(() => {
-    if (viewing && !evidence.length) { setViewing(null); popViewerEntry(); }
-  }, [viewing, evidence.length]);
+    if (viewing && !evidence.length && !onPhone.length) { setViewing(null); popViewerEntry(); }
+  }, [viewing, evidence.length, onPhone.length]);
   const openViewer = (path) => { pushViewerEntry(); setViewing(path); };
   const closeViewer = useCallback((path) => { seen.current = path; setViewing(null); }, []);
   useEffect(() => {
@@ -272,6 +280,15 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
       {taken(e)}
     </figure>
   );
+  const phoneImage = (e) => {
+    const name = `${e.name} · ${t.card.qa.phone.phone}`;
+    return (
+      <button type="button" className="qa-shot" title={name} aria-label={fill(t.card.qa.viewer.open, { name })}
+        data-ev={e.path} onClick={() => openViewer(e.path)}>
+        <img src={url(e.path)} alt={name} loading="lazy" />
+      </button>
+    );
+  };
   // Keyed by its path, so a poll that brings the same files reconciles onto
   // the same <video> element instead of mounting a new one at zero.
   const player = (e, caption = null, owner = 'loose') => (
@@ -296,6 +313,40 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
       n: Math.round(long ? c.seconds / 60 : c.seconds),
       from: `${Math.floor(c.from / 60)}:${String(Math.floor(c.from % 60)).padStart(2, '0')}`,
     });
+  };
+  const caption = (e) => (
+    <figcaption>
+      {e.name}
+      {(qa.videos?.[e.path]?.cuts ?? []).length > 0 && (
+        <span className="qa-cuts"> · {fill(t.card.qa.staticCuts, { cuts: qa.videos[e.path].cuts.map(cutText).join(', ') })}</span>
+      )}
+    </figcaption>
+  );
+  /** The evidence of a step (or of none, `id` null), each capture with the phone's beside it. */
+  const captures = (list, id) => {
+    const phone = phoneAt(replay?.result, id, list);
+    const images = (items) => items.filter((e) => e.kind === 'image');
+    const phoneVideos = (items) => items.filter((e) => e.kind === 'video').map((e) => (
+      <details key={e.path} className="qa-phone-video">
+        <summary>{t.card.qa.phone.video}</summary>
+        {player(e, null, id ?? undefined)}
+      </details>
+    ));
+    const at = list.find((e) => e.kind === 'image');
+    // Where it stopped or left nothing is said once, beside the first capture.
+    const alone = images(phone.alone);
+    const besides = (e) => [...images(phone.beside(e)), ...(e === at ? alone : [])];
+    const nodes = [
+      ...list.map((e) => {
+        if (e.kind === 'video') return [player(e, caption(e), id ?? undefined), ...phoneVideos(phone.beside(e))];
+        const shots = besides(e);
+        const missing = e === at ? phone.missing : null;
+        return shots.length || missing ? <PhonePair key={e.path} shots={shots} missing={missing} image={phoneImage}>{shot(e)}</PhonePair> : shot(e);
+      }),
+      !at && (alone.length || phone.missing === 'here') ? <PhonePair key="phone" shots={alone} missing={phone.missing} image={phoneImage} /> : null,
+      ...phoneVideos(phone.alone),
+    ].flat().filter(Boolean);
+    return nodes.length > 0 && <div className="qa-evidence">{nodes}</div>;
   };
   // Per step and per section, only while the pass runs: once it ends the
   // results take over.
@@ -332,23 +383,12 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         </div>
         <div className="qa-expect">{fill(t.card.qa.expect, { expect: step.expect })}</div>
         {r?.note && <div className="qa-note">{r.note}</div>}
-        {mine.length > 0 && (
-          <div className="qa-evidence">
-            {mine.map((e) => (e.kind === 'video'
-              ? player(e, (
-                <figcaption>
-                  {e.name}
-                  {(qa.videos?.[e.path]?.cuts ?? []).length > 0 && (
-                    <span className="qa-cuts"> · {fill(t.card.qa.staticCuts, { cuts: qa.videos[e.path].cuts.map(cutText).join(', ') })}</span>
-                  )}
-                </figcaption>
-              ), step.id)
-              : shot(e)))}
-          </div>
-        )}
+        {captures(mine, step.id)}
       </li>
     );
   };
+  const loose = evidence.filter((e) => !idsOf(e).length);
+  const looseCount = loose.length + onPhone.filter((e) => !e.steps.length).length;
   const services = Object.values(task.stack?.services ?? {});
   const live = task.stack?.status === 'running' && services.some((s) => s.healthy);
   const verdictText = !results ? null
@@ -356,7 +396,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
       : results.verdict === 'fail' ? plural(results.counts.failed, t.card.qa.verdictFail)
         : plural(results.counts.unverified, t.card.qa.verdictUnverified);
 
-  const runLabel = busy ? t.card.qa.running : results ? t.card.qa.rerun : t.card.qa.run;
+  const passing = busy && !replaying;
+  const runLabel = passing ? t.card.qa.running : results ? t.card.qa.rerun : t.card.qa.run;
   const stopLabel = stopping ? t.card.qa.stopping : t.card.decision.stop;
 
   return (
@@ -367,10 +408,10 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
           {/* On a phone the two are icons only (CSS), so the title keeps the issue number. */}
           <button type="button" className="btn btn-primary btn-sm qa-run" onClick={run} disabled={busy || !task.hasWorktree}
             aria-label={runLabel} title={live ? t.card.qa.runLive : t.card.qa.runCold}>
-            {busy ? <Icon name="loader" className="qa-spin qa-narrow" /> : <Icon name={results ? 'refresh' : 'play'} />}
+            {passing ? <Icon name="loader" className="qa-spin qa-narrow" /> : <Icon name={results ? 'refresh' : 'play'} />}
             <span className="qa-btn-text">{runLabel}</span>
           </button>
-          {busy && (info?.stoppable || stopping) && (
+          {passing && (info?.stoppable || stopping) && (
             <button type="button" className="btn btn-stop btn-sm qa-stop" onClick={stop} disabled={stopping}
               aria-label={stopLabel} title={stopLabel}>
               <Icon name="stop" />
@@ -403,7 +444,7 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         )}
         {stopError && <p className="sp-error" role="alert">{stopError}</p>}
         {/* The spinner line only until the server reports where the pass is. */}
-        {busy && (info?.progress
+        {passing && (info?.progress
           ? <QaProgress progress={info.progress} />
           : <p className="muted"><span className="spinner" /> {t.card.qa.walking}</p>)}
 
@@ -422,6 +463,11 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
               label={t.card.qa.listenVerdict} className="sp-listen" />
             {results.summary && <span className="qa-summary">{results.summary}</span>}
           </p>
+        )}
+
+        {info?.phone && (results || qa?.ui !== false) && (
+          <QaPhone key={taskKey} task={task} info={info} busy={busy} stopping={stopping} onStop={stop}
+            onStarted={(r) => { if (shownTask.current === taskKey) setInfo(r); }} />
         )}
 
         {plan && (
@@ -447,14 +493,10 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
           </ol>
         )}
 
-        {evidence.some((e) => !idsOf(e).length) && (
+        {looseCount > 0 && (
           <details className="qa-loose">
-            <summary>{fill(t.card.qa.otherShots, { n: evidence.filter((e) => !idsOf(e).length).length })}</summary>
-            <div className="qa-evidence">
-              {evidence.filter((e) => !idsOf(e).length).map((e) => (e.kind === 'video'
-                ? player(e, <figcaption>{e.name}</figcaption>)
-                : shot(e)))}
-            </div>
+            <summary>{fill(t.card.qa.otherShots, { n: looseCount })}</summary>
+            {captures(loose, null)}
           </details>
         )}
 
@@ -470,8 +512,11 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         <RunHistory project={task.project} issue={task.issue} kind="qa" onViewLog={onViewLog} />
       </div>
 
-      {viewing && evidence.length > 0 && (() => {
-        const items = orderEvidence(evidence, plan?.steps, results?.steps);
+      {viewing && (evidence.length > 0 || onPhone.length > 0) && (() => {
+        // A phone capture is walked with the other phone ones; the verdict is not about them.
+        const items = onPhone.some((e) => e.path === viewing)
+          ? orderEvidence(onPhone, plan?.steps).map((e) => ({ ...e, scenario: [e.scenario, t.card.qa.phone.phone].filter(Boolean).join(' · ') }))
+          : orderEvidence(evidence, plan?.steps, results?.steps);
         return (
           <EvidenceCarousel items={items} start={Math.max(0, items.findIndex((e) => e.path === viewing))} url={url}
             rate={rate} onRate={setRate} onClose={closeViewer} handover={handover} />

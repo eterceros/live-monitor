@@ -27,7 +27,7 @@ export const AREAS = {
   board: ['components/Board.jsx', 'components/TaskCard.jsx', 'components/CompletedRail.jsx',
     'components/CompletedStrip.jsx', 'components/ProjectChatCard.jsx', 'components/BackgroundStrip.jsx'],
   card: ['components/card/', 'components/ChangeRequestCard.jsx', 'components/ChangeRequestPanel.jsx',
-    'components/BrowserQaPanel.jsx', 'components/DemoPanel.jsx', 'components/EvidencePreview.jsx',
+    'components/BrowserQaPanel.jsx', 'components/QaPhone.jsx', 'components/DemoPanel.jsx', 'components/EvidencePreview.jsx',
     'components/LogPanel.jsx', 'components/TimelinePanel.jsx', 'components/RunHistory.jsx'],
   chat: ['components/ChatPanel.jsx', 'components/chat/', 'components/TaskTabs.jsx',
     'components/ActivityGroup.jsx', 'components/PlanReview.jsx', 'components/QuestionDialog.jsx',
