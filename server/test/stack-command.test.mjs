@@ -780,6 +780,7 @@ test('a started service keeps which process it is', async () => {
     assert.ok(await until(() => t.stack.services.app.process), 'recorded');
     const { process: p } = t.stack.services.app;
     assert.equal(await localMachine().daemon.startedAt(p.pid), p.startedAt);
+    assert.ok(t.stack.services.app.seconds >= 0, 'and how long it took to answer');
     await stopStack(t.issue);
   });
 });

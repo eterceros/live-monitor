@@ -10,6 +10,7 @@ import { config } from './config.js';
 import { repoStackText, repoStackKnown, loadRepoStack, machineStackHint, SOURCES } from './repo-stack.js';
 import { keyOf } from './keys.js';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 
 const DEFAULT_PORT_RANGE = { from: 18080, to: 18200 };
@@ -38,6 +39,17 @@ const children = new Map();
 const starting = new Set();
 /** Task keys whose stack is being stopped right now: two stops must not run at once. */
 const stopping = new Set();
+
+/**
+ * What a caller names a stack by: a task's key or, for a trial of a recipe
+ * (`startrial.js`), the trial itself. A trial is shaped like a task but is in no
+ * store, and brings its own `recipe`, `machineView`, `env` and `signal`.
+ */
+const taskOf = (ref) => (ref?.kind === 'trial' ? ref : store.get(ref));
+
+/** The machine by name as the task's project sees it. A trial holds its own view: its project may be gone by now. */
+const viewOf = (task, name) => (task.machineView ? { machine: task.machineView, error: null } : machineViewFor(task, name));
+const hostOf = (task) => task.machineView ?? machineOf(task);
 
 const reservedOn = (machine) => {
   if (!reserved.has(machine.name)) reserved.set(machine.name, new Set());
@@ -105,6 +117,7 @@ function fileStack(projectId, machine, source) {
 
 /** Reads a runner's recipe files again before {@link stackConfig} is asked about this task. */
 async function loadTaskStack(task) {
+  if (task.recipe) return;
   if (projectOf(task.project)?.overrides?.stack) return;
   await loadRepoStack(task.project, task.machine ?? 'local');
 }
@@ -154,9 +167,12 @@ const noStack = (projectId) => 'Este proyecto no define config.stack: no hay ser
   + `Crea su receta de arranque en ${machineStackHint(projectId)}, en la máquina de la tarea, sin añadir archivos al repositorio del proyecto `
   + '(formato: docs/project-stack.md de live-monitor)';
 
+/** The recipe a task runs: its project's, or the one a trial brings. */
+const recipeOf = (task) => task.recipe ?? stackConfig(task.project, task.machine ?? 'local');
+
 /** The stack definition, or a refusal that says why there is none. */
 function requireStack(task) {
-  const stack = stackConfig(task.project, task.machine ?? 'local');
+  const stack = recipeOf(task);
   if (!stack) throw Object.assign(new Error(noStack(task.project)), { status: 409 });
   const problem = stackProblem(stack);
   if (problem) throw Object.assign(new Error(`invalid config.stack: ${problem}`), { status: 409 });
@@ -264,7 +280,7 @@ function underWorktree(machine, worktree, ...rel) {
  */
 function stackOrNull(task) {
   try {
-    return stackConfig(task.project, task.machine ?? 'local');
+    return recipeOf(task);
   } catch {
     return null;
   }
@@ -345,7 +361,7 @@ export async function startStackFresh(issue) {
  * which must use it for the same reason.
  */
 export function startStack(issue) {
-  const task = store.get(issue);
+  const task = taskOf(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
   // Everything in flight is indexed by the task's key, never by the number the
   // caller happened to pass — routes and `move.js` pass keys, tests pass bare
@@ -372,7 +388,7 @@ export function startStack(issue) {
     throw new Error('The e2e suite is using this worktree right now; wait for it to finish');
   }
 
-  const machine = machineOf(task);
+  const machine = hostOf(task);
   starting.add(key);
   // What the stack being replaced still owes the machine (its stop commands) is
   // carried over: the new stack runs it before building anything.
@@ -414,11 +430,13 @@ export function startStack(issue) {
       const owned = await ownEnv(task, machine);
       await installDependencies(task, machine, log, stack, stackCwd);
       if (buildCommand) {
+        task.onStep?.('building');
         log(`building (${profile}) on ${machine.name}: ${buildCommand}`);
         const build = await machine.shell(buildCommand, {
           cwd: stackCwd,
           env: owned,
           timeoutMs: (stack.buildTimeoutMinutes ?? 90) * 60 * 1000,
+          signal: task.signal,
           onLine: (l) => log(l),
         });
         if (!build.ok) {
@@ -431,7 +449,9 @@ export function startStack(issue) {
 
       const extraEnv = await seedHtsDatabase(task, machine, log, stack);
 
+      task.onStep?.('starting');
       for (const name of serviceOrder(stack)) {
+        task.signal?.throwIfAborted();
         const spec = stack.services[name];
         const port = await portOf(name);
         for (const other of otherPorts(spec)) await portOf(other);
@@ -447,6 +467,7 @@ export function startStack(issue) {
           url: `http://${machine.host}:${port}`,
           localUrl: `http://127.0.0.1:${port}`,
           healthy: false,
+          launchedAt: Date.now(),
         };
         store.touch(task);
         await launch(task, machine, name, spec, port, log, extraEnv[name], stack, stackCwd, ports);
@@ -509,7 +530,7 @@ async function ownEnv(task, machine) {
   if (!isTaskWorktree(machine, task.worktreePath)) return undefined;
   const env = taskEnv(machine, task.worktreePath);
   await machine.fs.mkdir(env.TMPDIR);
-  return env;
+  return { ...env, ...task.env };
 }
 
 /**
@@ -549,11 +570,13 @@ async function installDependencies(task, machine, log, stack, stackCwd) {
   } else {
     log('⚠️ could not locate the install marker; installing anyway');
   }
+  task.onStep?.('installing');
   log(`installing dependencies on ${machine.name}: ${stack.installCommand}`);
   const install = await machine.shell(stack.installCommand, {
     cwd: stackCwd,
     env: await ownEnv(task, machine),
     timeoutMs: (stack.installTimeoutMinutes ?? 10) * 60 * 1000,
+    signal: task.signal,
     onLine: (l) => log(l),
   });
   if (!install.ok) throw new Error(`dependency install failed: ${`${install.stdout ?? ''}\n${install.stderr ?? ''}`.trim().slice(-600)}`);
@@ -600,9 +623,14 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   // it (a runner's `kill` returns before the process is gone).
   const own = task.stack.services[name];
   const handle = await machine.daemon.spawn(bin, { cwd, env, args });
-  handle.on('line', (line) => log(`[${tag}] ${line}`));
+  // A trial keeps each service's output apart: it shows it service by service.
+  const say = task.kind === 'trial'
+    ? (line) => store.addLog(task, `service:${name}`, line)
+    : (line) => log(`[${tag}] ${line}`);
+  handle.on('line', say);
   handle.on('exit', (code) => {
-    log(`[${tag}] process exited (code ${code})`);
+    // Once a trial has its verdict on a service, that is the trial ending it: not news.
+    if (task.kind !== 'trial' || own.seconds === undefined) say(`process exited (code ${code})`);
     if (task.stack?.services?.[name] !== own) return;
     own.exited = true;
     own.exitCode = code;
@@ -647,7 +675,7 @@ async function ownProcessAlive(machine, svc) {
 /** Whether the board still holds a service, by its handle or, after a restart, by its process. */
 async function stillOurs(task, name, svc) {
   if (svc.exited) return false;
-  return Boolean(children.get(keyOf(task))?.[name]) || ownProcessAlive(machineOf(task), svc);
+  return Boolean(children.get(keyOf(task))?.[name]) || ownProcessAlive(hostOf(task), svc);
 }
 
 /**
@@ -662,8 +690,15 @@ async function stopOrphans(machine, services, held, log) {
   }
 }
 
-/** Test seam: how long the health and start loops sleep between looks. */
-export const stackHooks = { pollMs: 3000, stopGraceMs: 5000 };
+/**
+ * Test seam: how long the health and start loops sleep between looks (a trial
+ * looks more often: it tells the person the seconds), and how much longer the
+ * other services of a trial are waited for once one of them ended.
+ */
+export const stackHooks = { pollMs: 3000, trialPollMs: 500, trialRestMs: 30_000, stopGraceMs: 5000 };
+
+/** Whether a service ended while it should be up: a launcher with a `stopCommand` may exit 0. */
+const died = (svc, spec) => Boolean(svc?.exited) && !(spec.stopCommand !== undefined && svc.exitCode === 0);
 
 /**
  * Throws when a service ended while the stack was starting. Whatever answers on
@@ -673,33 +708,49 @@ export const stackHooks = { pollMs: 3000, stopGraceMs: 5000 };
  * something running, as a launcher of a detached server does.
  */
 function assertStillStarting(task, stack) {
-  for (const [name, spec] of Object.entries(stack.services)) {
-    const svc = task.stack.services[name];
-    if (!svc?.exited || (spec.stopCommand !== undefined && svc.exitCode === 0)) continue;
-    svc.healthy = false;
-    throw new Error(`${spec.label ?? name} exited (code ${svc.exitCode}) while the stack was starting; its log says why (port ${svc.port} may have been taken)`);
-  }
+  const dead = Object.entries(stack.services).filter(([name, spec]) => died(task.stack.services[name], spec));
+  if (!dead.length) return;
+  for (const [name] of dead) Object.assign(task.stack.services[name], { healthy: false, seconds: null });
+  const [name, spec] = dead[0];
+  const svc = task.stack.services[name];
+  throw new Error(`${spec.label ?? name} exited (code ${svc.exitCode}) while the stack was starting; its log says why (port ${svc.port} may have been taken)`);
 }
 
+/**
+ * Waits for every service to answer, noting on each how many `seconds` it took
+ * (null: it did not). A trial has to say so of every one, so there a service
+ * that ends does not cut the others short: they get a little longer.
+ */
 async function waitHealthy(task, log, stack) {
-  const deadline = Date.now() + (stack.healthTimeoutMinutes ?? 5) * 60 * 1000;
+  const trial = task.kind === 'trial';
+  let deadline = Date.now() + (stack.healthTimeoutMinutes ?? 5) * 60 * 1000;
   const pending = new Map(Object.entries(stack.services));
 
   while (pending.size && Date.now() < deadline) {
     for (const [name, spec] of [...pending]) {
+      task.signal?.throwIfAborted();
       const svc = task.stack.services[name];
       const up = await answers(svc, spec);
       // After asking, not before: the answer counts only if ours is still alive.
-      assertStillStarting(task, stack);
+      if (!trial) assertStillStarting(task, stack);
+      else if (died(svc, spec)) {
+        svc.seconds = null;
+        store.touch(task);
+        pending.delete(name);
+        deadline = Math.min(deadline, Date.now() + stackHooks.trialRestMs);
+        continue;
+      }
       if (up) {
         svc.healthy = true;
+        svc.seconds = Math.round((Date.now() - svc.launchedAt) / 100) / 10;
         store.touch(task);
         log(`${spec.label} responds at ${svc.url}`);
         pending.delete(name);
       }
     }
-    if (pending.size) await new Promise((r) => setTimeout(r, stackHooks.pollMs));
+    if (pending.size) await sleep(trial ? stackHooks.trialPollMs : stackHooks.pollMs, undefined, { signal: task.signal });
   }
+  for (const name of pending.keys()) task.stack.services[name].seconds = null;
   assertStillStarting(task, stack);
   if (pending.size && stack.requireHealthy) {
     const silent = [...pending].map(([name, spec]) => `${spec.label ?? name} (port ${task.stack.services[name].port})`);
@@ -881,7 +932,7 @@ export function publicStack(stack) {
 async function runStopRecords(task, records, log) {
   const reasons = [];
   for (const rec of records) {
-    const { machine, error } = machineViewFor(task, rec.machine);
+    const { machine, error } = viewOf(task, rec.machine);
     if (!machine) { reasons.push(`${rec.name}: ${error}`); continue; }
     const ctl = new AbortController();
     let timer;
@@ -927,11 +978,11 @@ async function runPendingStops(task, log) {
 }
 
 export async function stopStack(issue) {
-  const task = store.get(issue);
+  const task = taskOf(issue);
   if (!task?.stack) throw new Error('The task has no stack');
   const key = keyOf(task);
   if (stopping.has(key)) throw Object.assign(new Error('The stack is already stopping'), { status: 409 });
-  const machine = machineOf(task);
+  const machine = hostOf(task);
   const log = (l) => store.addLog(task, 'stack', l);
   stopping.add(key);
   try {
