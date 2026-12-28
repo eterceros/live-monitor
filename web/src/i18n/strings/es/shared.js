@@ -13,13 +13,16 @@ export default {
     testing: { label: 'Testing', hint: 'Playwright e2e' },
     browser_qa: { label: 'Browser QA', hint: 'como un tester, con vídeo' },
     fix_gaps: { label: 'Cerrando huecos', hint: 'arregla lo que falta antes del PR' },
-    resolving_conflicts: { label: 'Resolviendo conflictos', hint: 'integra la rama base en la del PR y hace push' },
+    resolving_conflicts: { label: 'Resolviendo conflictos', hint: 'integra la rama base y la vuelve a probar' },
+    local_ready: { label: 'Lista en local', hint: 'terminada; espera tu «Publicar PR»' },
     pr_draft: { label: 'PR Draft', hint: 'listo para revisar' },
     ready: { label: 'Waiting Approval', hint: 'revisor asignado' },
     waiting_approval: { label: 'Waiting Approval', hint: 'PR abierto' },
     done: { label: 'Completada', hint: 'PR mergeado, cerrada sin PR o issue cerrado en GitHub' },
     error: { label: 'Error' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'Publicando el PR…', hint: 'Se sube la rama y se abre el PR en borrador' },
   mode: {
     unconfirmed: { label: 'Por confirmar', hint: 'decide antes de arrancar' },
     manual: { label: 'Manual', hint: 'no arranca sola' },

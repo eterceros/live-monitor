@@ -6,7 +6,7 @@
  * moves the card. Resolving it is mechanical for a session that knows the
  * change, so the board does it when the task is idle (`pr_draft`, `ready`,
  * `waiting_approval`), verifies the result, runs the tests the conflict
- * touched, and pushes.
+ * touched, and pushes. A task in `local_ready` gets the same, without the push.
  *
  * What stays with a person: a conflict in a file whose merge cannot be judged
  * by reading it (a lockfile, a migration, a schema, generated output), a task
@@ -18,8 +18,8 @@
 
 import { globToRegExp } from './testscope.js';
 
-/** The states a task rests in while it waits for review: the only ones this may start from. */
-export const IDLE_PR_STATES = ['pr_draft', 'ready', 'waiting_approval'];
+/** The states a finished task rests in, published or not: the only ones this may start from. */
+export const IDLE_PR_STATES = ['local_ready', 'pr_draft', 'ready', 'waiting_approval'];
 
 /** Resolutions at once per project when `limits.maxConflictResolutions` says nothing. */
 export const DEFAULT_MAX_PARALLEL = 5;

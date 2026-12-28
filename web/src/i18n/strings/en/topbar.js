@@ -154,6 +154,7 @@ export default {
         title: 'A PR waiting for review that falls into a conflict with its base is merged, tested where it changed and pushed by the board. Never during a phase. Each card can change it',
       },
       readComments: { name: 'Read comments', title: 'When a task starts or is reworked, the agent reads the issue comments from your account and from the list below.' },
+      localReady: { name: 'Stop before the PR', title: 'When the fix, the tests and the Browser QA are done, the task stays in «Ready locally»: the branch is not pushed and no PR is opened until you press «Publish PR». Off: the draft PR opens by itself' },
       applyClearPoints: { name: 'Apply clear points', title: 'When a review point is checked against the code, was caused by this PR, is small, is a code or documentation change, and the reviewer is trusted, the board changes it, verifies it and pushes it to the PR branch without asking. It never merges or publishes replies. Everything else is asked' },
       artifactConfirm: {
         name: 'Confirm Claude Design',
