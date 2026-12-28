@@ -50,7 +50,7 @@ const MAX_WARNING_CHARS = 200;
 const MAX_TURNS = 60;
 const MAX_LOG_CHARS = 10_000;
 const FILE = path.join(DATA_DIR, 'start-ai.json');
-const NOT_ITS_FAULT = ['port_busy', 'values_missing', 'one_at_a_time', 'compose_taken'];
+const NOT_ITS_FAULT = ['port_busy', 'values_missing', 'one_at_a_time', 'compose_taken', 'docker_stopped', 'docker_missing'];
 /** The network cut an install or a build: the same recipe deserves another go, which costs no tokens. */
 const NETWORK = /install failed|build failed/i;
 const CUT = /\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|ERR_SOCKET_TIMEOUT|TLS handshake timeout|i\/o timeout)\b/;
