@@ -153,6 +153,7 @@ test('cancelling, or Escape, leaves it on; none ticked turns it off without publ
   expect(sent.filter((x) => x.body?.publishLocalReady)).toEqual([]);
 
   await seg(row, s.shared.setting.tri.off).click();
+  await expect(dialog(page).getByRole('checkbox')).toHaveCount(3);      // `all()` below does not wait
   for (const box of await dialog(page).getByRole('checkbox').all()) await box.uncheck();
   await expect(dialog(page)).not.toContainText(l.testsTitle);
   await dialog(page).getByRole('button', { name: l.confirmNone }).click();
