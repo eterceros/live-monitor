@@ -22,15 +22,49 @@ The first of these that exists wins:
 
 ## Web projects: proposed on import
 
-Importing a project made of a front end (Vite, Next.js, Angular CLI or Vue CLI)
-and, if there is one, a NestJS backend reads how to start it from its own files:
-one package, separate folders or a monorepo. It is only ever a **proposal**, which
-says what is missing if anything is: its commands come from the repository, and
-tasks (Browser QA too) then install and start the app with nobody watching. It
-becomes the project's own recipe (place 1 above) when a person confirms it, corrected
-or not, in the import dialog or in «Gestionar proyectos → Arranque de la app». Nothing is proposed over a
-recipe file, which goes on deciding. Folder and script names with characters that
-mean something to a shell are not put in a command: they are reported instead.
+Importing a project, or opening «Gestionar proyectos → Arranque de la app», reads
+its files and says what it understood and what it did not. It runs nothing, calls no
+AI, and works in a thread of its own with a limit of 20 seconds and of files read, so
+the board goes on answering; a look that did not finish says so.
+
+It only knows how to start a front end (Vite, Next.js, Angular CLI or Vue CLI) and a
+NestJS backend, in one package, separate folders or a monorepo. Everything else that
+matters is listed with its file and **never gets a guessed command**: compose files,
+Dockerfiles, other backends (Python, Go, Java, PHP, Ruby, Rust, .NET, other JavaScript
+servers), mock servers, databases, variables of `.env.example` the recipe does not set
+(names only) and addresses fixed in the code.
+
+- **Complete**: nothing relevant is left unexplained.
+- **Partial**: part of it was understood; the proposal may start half the app.
+- **Not understood**: no app it knows how to start.
+
+With several front ends all are listed and the person chooses. Folder and script names
+with characters that mean something to a shell are not put in a command: they are
+reported instead.
+
+It is only ever a **proposal**: its commands come from the repository, and tasks
+(Browser QA too) then install and start the app with nobody watching. It becomes the
+project's own recipe (place 1 above) when a person confirms it. A recipe that already
+exists, on the board or in a file, is never replaced without showing the differences
+and asking.
+
+**Probar una vez** installs and starts the recipe without a task, once the person
+accepts running its commands. It works in a temporary git worktree of the checkout's
+last commit, `<worktrees root>/_prueba`, for the reason tasks have one: your folder is
+not installed in, built in or changed. So uncommitted changes and files git ignores
+(`.env`) are not in it. It says how long each service took to answer, or shows its last
+lines, and always stops and deletes everything, also when cancelled or, on the next
+start, if the board died halfway. The recipe then shows when it was last tried with
+success; changing it clears that.
+
+**Terminar con IA** opens the project's chat with a message ready to send: what was
+found, the draft and this guide. Nothing is sent until you send it.
+
+**Guardar para el equipo** writes `.board/stack.json` without committing it: review it
+and commit it yourself. It refuses values that look like secrets. While the board or
+the machine's own file has a recipe, that one still wins over the team's.
+
+A recipe looks like this:
 
 ```json
 {
