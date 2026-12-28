@@ -14,6 +14,7 @@ import { removeTreeReported } from './teardown.mjs';
  */
 const DIR = mkdtempSync(path.join(tmpdir(), 'hfsmon-stackcmd-'));
 process.env.HFSMON_DATA_DIR = DIR;
+process.env.HFSMON_STACKS_DIR = path.join(DIR, 'stacks');
 const { store } = await import('../src/store.js');
 const { config } = await import('../src/config.js');
 const { ensureStackRunning, startStack, stopStack, stackProblem, stackHooks, publicStack, refreshStackHealth } = await import('../src/stack.js');
@@ -818,4 +819,68 @@ test('a lost stack with healthAny is taken back only from the process the board 
     await stopStack(t.issue);
     assert.ok(await until(() => !alive(process_.pid)));
   });
+});
+
+test('fixedPort: the service gets that port, and a second start is refused naming who has it', async () => {
+  const [a, b] = [taskIn(worktree('wt-fixed-a')), taskIn(worktree('wt-fixed-b'))];
+  const port = PORTS.to - 1;
+  const stack = only('node srv.cjs app {port}', { fixedPort: port, usesPorts: [PORTS.to - 2] });
+  await withStack(stack, async () => {
+    await ensureStackRunning(a.issue, { timeoutMs: START_MS });
+    assert.equal((await rec(a.worktreePath, 'app')).port, port);
+    assert.deepEqual(a.stack.services.app.usesPorts, [PORTS.to - 2]);
+    await assert.rejects(ensureStackRunning(b.issue, { timeoutMs: START_MS }), new RegExp(`port ${port} is taken by task`));
+    assert.equal(b.stack.errorCode, 'port_busy');
+    assert.deepEqual(b.stack.errorInfo, { port, who: { kind: 'task', key: `hfs#${a.issue}`, issue: a.issue, title: a.title } });
+    assert.equal(a.stack.status, 'running', 'the refused start touches nothing of the other');
+    await stopStack(a.issue);
+    await ensureStackRunning(b.issue, { timeoutMs: START_MS });
+    await rec(b.worktreePath, 'app');
+    await stopStack(b.issue);
+  });
+});
+
+test('fixedPort: another program on it, or on a port the service also uses, is a refusal too', async () => {
+  const t = taskIn(worktree('wt-fixed-other'));
+  const srv = net.createServer().listen(PORTS.to, '127.0.0.1');
+  await new Promise((resolve) => { srv.once('listening', resolve); });
+  stackHooks.portRetryMs = 10;
+  try {
+    for (const spec of [{ fixedPort: PORTS.to }, { usesPorts: [PORTS.to] }]) {
+      await withStack(only('node srv.cjs app {port}', spec), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /another program/));
+      assert.deepEqual(t.stack.errorInfo, { port: PORTS.to, who: null });
+      t.stack = null;
+    }
+    assert.ok(!existsSync(path.join(t.worktreePath, 'rec-app.json')), 'nothing was started');
+  } finally { srv.close(); }
+});
+
+test('{value:NAME} reaches the process and the stop, and nothing the board keeps', async () => {
+  const { saveValues, valuesFile } = await import('../src/recipevalues.js');
+  const t = taskIn(worktree('wt-values'));
+  assert.ok(valuesFile('hfs').startsWith(DIR), 'never the real folder');
+  const stack = only('node -e "console.log(process.env.SECRET)" && node srv.cjs app {port}', { env: { SECRET: '{value:MY_SECRET}', SEEN_PORT: '{value:MY_SECRET}' }, stopCommand: 'node stop.cjs {task} ok' });
+  await withStack(stack, async () => {
+    assert.throws(() => startStack(t.issue), (e) => e.code === 'values_missing' && e.status === 409 && e.names[0] === 'MY_SECRET');
+    assert.equal(t.stack, null);
+    saveValues('hfs', { values: { MY_SECRET: 'swordfish-4711' } });
+    await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+    assert.equal((await rec(t.worktreePath, 'app')).seen, 'swordfish-4711');
+    assert.equal(t.stack.services.app.stop.env.SECRET, '{value:MY_SECRET}');
+    saveValues('hfs', { values: { MY_SECRET: '' } });   // gone meanwhile: the stop runs all the same
+    await stopStack(t.issue);
+    assert.equal(stopLog(t.worktreePath, 'wt-values')[0].seen, 'unset');
+    assert.doesNotMatch(JSON.stringify(store.get(t.issue)), /swordfish/);
+  });
+});
+
+test('stackProblem: fixed ports and values', () => {
+  const p = (spec, over = {}) => stackProblem({ services: { a: { command: 'x', ...spec } }, ...over });
+  assert.equal(p({ fixedPort: 3000, usesPorts: [5432], env: { A: '{value:A_1}' } }), null);
+  assert.match(p({ fixedPort: '3000' }), /fixedPort/);
+  assert.match(p({ usesPorts: [70000] }), /usesPorts/);
+  assert.match(p({ fixedPort: 3000, usesPorts: [3000] }), /dos veces/);
+  assert.match(p({ command: 'x {value:A}' }), /dentro de env/);
+  assert.match(p({}, { buildCommand: 'x {value:A}' }), /dentro de env/);
+  assert.match(p({ env: { A: '{value:no-good}' } }), /no nombra/);
 });

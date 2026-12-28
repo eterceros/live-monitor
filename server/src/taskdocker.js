@@ -22,6 +22,8 @@ import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
 const COMPOSE_PROJECT = 'com.docker.compose.project';
 const WORKING_DIR = 'com.docker.compose.project.working_dir';
+/** The one label docker itself puts, on a volume without a name: `compose down` leaves those behind. */
+const ANONYMOUS = 'com.docker.volume.anonymous';
 /** Docker makes a missing volume while it creates the container: seconds apart. */
 const BORN_WITH_MS = 10_000;
 
@@ -78,6 +80,13 @@ function ownsContainer(task, machine, wt, c) {
     && bindsOnlyThisWorktree(machine, wt, c);
 }
 
+/** The name of the container that publishes a port, or null. Never throws. */
+export async function containerOnPort(machine, port) {
+  try {
+    return (await docker(machine, ['ps', '--filter', `publish=${port}`, '--format', '{{.Names}}'], 10_000)).trim().split(/\r?\n/)[0] || null;
+  } catch { return null; }
+}
+
 const mounted = (c) => (c.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => m.Name);
 const volumeNames = (machine) => ids(machine, ['volume', 'ls', '-q']);
 
@@ -90,7 +99,7 @@ async function recordVolumes(task, machine, mine) {
   if (!wanted.size) return;
   const there = (await volumeNames(machine)).filter((name) => wanted.has(name));
   const born = (await inspect(machine, ['volume', 'inspect'], there))
-    .filter((v) => !Object.keys(v.Labels ?? {}).length && mine.some((c) => {
+    .filter((v) => Object.keys(v.Labels ?? {}).every((l) => l === ANONYMOUS) && mine.some((c) => {
       // A volume's date has no fraction of a second.
       const after = Date.parse(v.CreatedAt) - Math.floor(Date.parse(c.Created) / 1000) * 1000;
       return mounted(c).includes(v.Name) && after >= 0 && after <= BORN_WITH_MS;

@@ -247,3 +247,33 @@ test('a recorded volume outlives its container in the record, unless made again'
   await removeTaskDocker(own, machine, wt);
   assert.deepEqual(later, ['volume rm a']);
 });
+
+const ANON = 'com.docker.volume.anonymous';
+const anonymous = (Name, CreatedAt = SEC) => ({ Name, CreatedAt, Labels: { [ANON]: '' } });
+
+test('`compose down` leaves the volumes without a name: only those born with a container of this task go', async (t) => {
+  const labels = (dir, project) => ({ Config: { Labels: { 'com.docker.compose.project': project, 'com.docker.compose.project.working_dir': dir } } });
+  const containers = [
+    run('mine', ['born', 'inherited', 'external', 'later', 'inuse', 'named'].map(named), labels(wt, 'fix-12-slug')),
+    run('theirs', ['inuse', 'other-task'].map(named), labels(`${wt}-2`, 'fix-12-slug-2')),
+    run('owner', [named('of-the-owner')], labels(path.resolve('/home/perf'), 'perf')),
+  ];
+  const volumes = [
+    anonymous('born'), anonymous('inuse'),
+    // Mounted by the task, but there before it: `volumes_from`, or `external` by its long name.
+    anonymous('inherited', '2026-02-01T09:59:59Z'), anonymous('external', OLD), anonymous('later', '2026-02-01T10:05:00Z'),
+    // Of the same second, but of other containers, or of none.
+    anonymous('other-task'), anonymous('of-the-owner'), anonymous('nobodys'),
+    { Name: 'named', CreatedAt: SEC, Labels: { [ANON]: '', 'com.docker.compose.project': 'perf' } },
+  ];
+  const own = { ...task };
+  const stopped = plain(t, { containers, volumes });
+  await recordComposeProjects(own, machine, wt);
+  assert.deepEqual(own.dockerVolumes.local.map((v) => v.name), ['born', 'inuse']);
+  assert.deepEqual(stopped, [], 'noting them, which is all a stop does, removes nothing');
+
+  // The stop took the task's containers; now its worktree is deleted.
+  const removed = plain(t, { containers: containers.slice(1), volumes });
+  assert.deepEqual(await removeTaskDocker(own, machine, wt), []);
+  assert.deepEqual(removed, ['volume rm born']);
+});
