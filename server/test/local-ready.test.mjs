@@ -315,6 +315,45 @@ test('stopping a publication takes the say-so back', async () => {
   assert.equal(task.localReady.error, undefined);
 });
 
+test('turned manual while its tests run, a publication takes the say-so back and can be ordered again', async () => {
+  for (const [name, mode] of [['auto', 'auto'], ['manual, on the run of the click', 'manual']]) {
+    const task = rested({ e2ePassedAt: 'older', mode });
+    const calls = [];
+    runsWith(calls, { testPhase: async () => { pipeline.setMode(keyOf(task), 'manual'); } });
+    await publishLocal(keyOf(task), { tests: 'first' });
+    await settled(task);
+    assert.equal(calls.includes('pr'), false, name);
+    assert.deepEqual([task.state, task.localReady.publish, local.isHeldLocal(task)], ['local_ready', false, true], name);
+    await assert.rejects(pipeline.pushNow(keyOf(task)), (e) => e.status === 409 && e.code === 'LOCAL_READY', name);
+    runsWith([]);
+    await publishLocal(keyOf(task), { tests: 'now' });
+    await settled(task);
+    assert.equal(task.state, 'pr_draft', name);
+  }
+});
+
+test('turned manual between two repair rounds: the same', async () => {
+  const task = rested({ e2ePassedAt: 'older' });
+  runsWith([], {
+    testPhase: async () => {
+      pipeline.setMode(keyOf(task), 'manual');
+      store.setState(task, 'testing');
+      throw pipeline.pausedForModeError();
+    },
+  });
+  await publishLocal(keyOf(task), { tests: 'first' });
+  await settled(task);
+  assert.deepEqual([task.state, task.localReady.publish, task.error ?? null], ['local_ready', false, null]);
+});
+
+test('a publication run that ends without a PR, however it does, never keeps the say-so', async () => {
+  const task = rested();
+  pipelineHooks.run = async (t) => { store.setState(t, 'testing'); };
+  await publishLocal(keyOf(task));
+  await settled(task);
+  assert.deepEqual([task.state, task.localReady.publish], ['local_ready', false]);
+});
+
 test('a run that fails before resting goes to error, and its retry ends resting', async () => {
   const task = taskOf({ fixedAt: HEAD });
   pipelineHooks.run = async (t) => { t.phase = 'testing'; throw new Error('red'); };
@@ -354,6 +393,10 @@ test('out of quota the order is kept and starts by itself at the PR; the restart
     local.settleLocalReadyOnBoot(task);
     assert.equal(task.localReady.publish, true);
     await assert.rejects(publishLocal(keyOf(task)), (e) => e.status === 409);
+    // Its issue closed meanwhile: the clock has nothing left to publish.
+    task.issueClosed = true;
+    assert.equal(pipeline.completeOnIssueClosed(task), 'done');
+    assert.deepEqual([task.state, task.localReady.publish, task.quotaPark], ['done', false, null]);
   } finally {
     quota.resetQuotaForTests();
   }

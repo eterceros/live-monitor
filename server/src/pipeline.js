@@ -628,6 +628,12 @@ export function completeOnIssueClosed(task) {
   if (!CLOSED_OUT_STATES.includes(task.state)) return 'skip';
 
   const was = task.state;
+  // A publication that waited for the quota is over with its issue: the clock
+  // must not push it later, and a reopened issue waits for a new click.
+  if (isPublishing(task)) {
+    withdrawPublish(task);
+    if (task.quotaPark) clearQuotaPark(task);
+  }
   // `setState` nulls `task.error`, so the message is read before it.
   const failure = task.error;
   const open = (task.prs ?? []).find(isOpenPr);
@@ -1162,13 +1168,21 @@ function pausedForMode(task, phase) {
   store.addLog(task, 'modo', `stopped before ${phase}: the task is manual`);
   // Nothing is in flight any more: the next run is started by you, from the
   // queue, not resumed from the phase this one stopped at.
+  restForMode(task);
+  return true;
+}
+
+/** Where a run stopped by the mode switch leaves the task. A publication it cut waits for its click again. */
+function restForMode(task) {
+  if (isPublishing(task)) withdrawPublish(task);
   task.phase = null;
   store.setState(task, restingState(task));
-  return true;
 }
 
 /** Test seam: the real phase-boundary check, with whatever `userRuns` holds. */
 export const pausedForModeOf = (task, phase) => pausedForMode(task, phase);
+/** Test seam: what the repair loop throws when the task was turned manual. */
+export const pausedForModeError = () => new PausedForMode();
 
 /**
  * Whether a run in flight may go on to its next phase or repair round: an
@@ -1846,6 +1860,7 @@ export async function publishPr(issue, title, body, { tests } = {}) {
   // With the project holding its PRs, this click is the say-so the run asks for.
   if (task.localReady || localReadyWanted(task)) task.localReady = { at: task.localReady?.at ?? new Date().toISOString(), publish: true };
   task.error = null;
+  if (task.quotaPark) clearQuotaPark(task);   // an older wait: this click replaces it
   // A manual task publishes on your say-so and stays manual: this one run is
   // yours, exactly as «Iniciar» gives it.
   if (!canAutoStart(task)) userRuns.add(keyOf(task));
@@ -2324,6 +2339,11 @@ export async function bringMain(task, { reason = 'on request' } = {}) {
     }
 
     if (!(await isPublished(task))) {
+      // The rebase rewrites whatever is checked out, and a chat may have left another branch there.
+      const on = await machineOf(task).exec('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: task.worktreePath });
+      if (on.stdout.trim() !== `refs/heads/${task.branch}`) {
+        return { merged: false, behind: verdict.behind, conflicts: [], blocked: `the worktree is not on ${task.branch}` };
+      }
       const done = await rebaseOnMain(machineOf(task), task.worktreePath, {
         mainSha,
         branch: task.branch,
@@ -2560,7 +2580,8 @@ function noteConflictSkipped(task, { reason, say }) {
  * nothing else would ever do it.
  *
  * Rewritten and only the push missing: it is pushed under the lease the person
- * confirmed, or the branch goes back. Cut half-way: undone, but only while what
+ * confirmed, or the branch goes back; with no `expected` the push was already
+ * tried and reported as failed, so it only goes back. Cut half-way: undone, but only while what
  * is there is what the run left. With a chat or an agent at work there, or
  * commits made since, nothing is touched and the log says where the backup is.
  */
@@ -2878,6 +2899,8 @@ async function runConflictResolution(task) {
   } catch (e) {
     // Nothing of this attempt was pushed: put the branch back as it was.
     // Not put back: nobody knows what is in the worktree, so nothing is claimed of it.
+    // Nor is the push tried again later: the next check only puts the branch back.
+    if (run.restore?.pushing) run.restore.expected = null;
     Object.assign(task, await undo() ? marks : { fixedAt: null, e2ePassedAt: null });
     throw e;
   }
@@ -3360,6 +3383,7 @@ function startPipeline(task, resumeFrom = 'assigned') {
   // GitHub does not run. The explicit entry points refuse louder before this.
   if (task.unassigned) {
     store.addLog(task, 'guard', `${unassignedReason(task)}: not starting`);
+    if (isPublishing(task) && !task.quotaPark) withdrawPublish(task);
     return;
   }
   running.add(key);
@@ -3396,10 +3420,7 @@ function startPipeline(task, resumeFrom = 'assigned') {
       // Stopped by the person: whatever the cut made the run throw (a session
       // error, a plan that stopped, the quota met on the way out) is the stop.
       if (ctl.stopped || e instanceof StoppedByUser) settleStopped(task);
-      else if (e instanceof PausedForMode) {
-        task.phase = null;
-        store.setState(task, restingState(task));
-      }
+      else if (e instanceof PausedForMode) restForMode(task);
       // The account's limit, not this task's problem: it keeps its phase, its
       // commits and its place, and the clock starts it again by itself. It
       // must never reach `error` — that is the click nobody was there to make.
@@ -3418,6 +3439,9 @@ function startPipeline(task, resumeFrom = 'assigned') {
     })
     .finally(() => {
       ctl.active = false;
+      // The say-so was for this run: whatever way it ended without a PR, it does
+      // not outlive it. Only a wait for the quota keeps it.
+      if (isPublishing(task) && !task.quotaPark) restUnpublished(task);
       delete task.stopRequestedAt;
       if (runStops.get(key) === ctl) runStops.delete(key);
       running.delete(key);

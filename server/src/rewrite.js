@@ -249,6 +249,10 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
           return forcePushBranch(machine, cwd, branch, { head: next, expected: at.remoteSha, onLine: (l) => store.addLog(task, 'merge', l) });
         });
       } catch (e) {
+        // The person is told it failed: from here on the next check may put the branch back, never push it.
+        task.conflictRun.restore.expected = null;
+        store.touch(task);
+        store.flush();
         await putBack(task, at, next, backup);
         task.conflictRun = before;
         store.touch(task);
@@ -288,7 +292,7 @@ async function putBack(task, at, next, backup) {
     if (await resolveRef(at.machine, at.cwd, 'HEAD') !== next) throw new Error('somebody committed on it meanwhile');
     await moveBranchTo(at.machine, at.cwd, at.head);
   } catch (e) {
-    store.addLog(task, 'merge', `⚠️ could not put ${at.branch} back (${e.message}): as it was, it is ${backup}`);
+    store.addLog(task, 'merge', `⚠️ could not put ${at.branch} back (${e.message}): as it was, it is ${backup}; nothing is pushed, and the next check tries to put it back`);
     store.touch(task);
     throw Object.assign(new Error(`the push failed and the branch could not be put back (${e.message}): as it was, it is ${backup}`), { status: 409, code: 'not_restored' });
   }

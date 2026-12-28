@@ -1,7 +1,7 @@
 import './isolate.mjs';
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync, cpSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, cpSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tempDir } from './teardown.mjs';
@@ -269,6 +269,23 @@ test('sync of a published branch still merges, with a PR or with only the branch
     w.mainMoves('new.txt', 'from main\n');
     assert.equal((await bringMain(w.task)).merged, true);
     assert.equal(w.merges(), 1);
+  }
+});
+
+test('sync with another branch checked out: refused, and neither branch moves', async () => {
+  for (const other of ['branch', 'detached']) {
+    const w = world();
+    const old = w.head();
+    if (other === 'branch') {
+      w.git(['checkout', '-b', 'chat/other']);
+      w.commit('chat: published', 'chat.txt', 'x\n');
+      w.git(['push', 'origin', 'chat/other']);
+    } else w.git(['checkout', '--detach']);
+    const theirs = w.head();
+    w.mainMoves('new.txt', 'from main\n');
+    const r = await bringMain(w.task);
+    assert.deepEqual([r.merged, r.blocked], [false, `the worktree is not on ${w.branch}`], other);
+    assert.deepEqual([w.head(), w.git(['rev-parse', w.branch]), w.backups()], [theirs, old, []], other);
   }
 });
 
@@ -752,6 +769,42 @@ test('a branch that could not be put back claims nothing', async () => {
   assert.deepEqual([w.task.fixedAt, w.task.e2ePassedAt], [null, null]);
   assert.ok(w.task.conflictRun.restore.backup, 'the next check tries again');
   await settled(w.task);
+});
+
+test('a push that failed and a branch that could not be put back: the next check puts it back and never pushes', async () => {
+  const deny = (w, line = '') => writeFileSync(path.join(w.origin, 'hooks', 'pre-receive'), `#!/bin/sh\n${line}\nexit 1\n`, { mode: 0o755 });
+  const allow = (w) => writeFileSync(path.join(w.origin, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+  const w = world();
+  w.publish();
+  const old = w.head();
+  // The refused push leaves the index locked, so `git reset` cannot go back.
+  const lock = w.git(['rev-parse', '--path-format=absolute', '--git-path', 'index.lock']);
+  deny(w, `: > "${lock.replaceAll('\\', '/')}"`);
+  await assert.rejects(w.run(), refusedWith('not_restored'));
+  assert.notEqual(w.head(), old);
+  rmSync(lock);
+  allow(w);
+  await pipeline.refreshBranchStatus(w.task);
+  assert.deepEqual([w.remote(), w.head(), w.task.conflictRun.restore], [old, old, null]);
+
+  // The same after a conflict, where the push is the resolution's.
+  const z = world({ branchFile: 'shared.txt' });
+  z.publish();
+  z.mainMoves('shared.txt', 'one\nTHEIRS\nthree\n');
+  const was = z.head();
+  conflictHooks.runClaude = resolver(z);
+  conflictHooks.rollbackRebase = async () => { allow(z); return false; };
+  deny(z);
+  await z.run();
+  await settled(z.task);
+  // The end of the resolution measures the branch by itself, and may be the one that puts it back.
+  const until = Date.now() + 5 * 60_000;
+  while (z.task.conflictRun.restore && Date.now() < until) {
+    await pipeline.refreshBranchStatus(z.task);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.deepEqual([z.remote(), z.head(), z.task.conflictRun.restore], [was, was, null]);
 });
 
 test('every way out of a rewrite or a restore tells the boards the task is free', async () => {
