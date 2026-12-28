@@ -2,13 +2,13 @@ import './isolate.mjs';
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { removeTree, tempDir } from './teardown.mjs';
-import { envToText, textToEnv, withField, withService, initialRecipe, recipeState } from '../../web/src/startRecipe.js';
+import { maskRecipe, secretsIn } from '../src/recipefile.js';
 
 /**
  * Importing a web project proposes how to start it and says what is missing,
@@ -105,9 +105,9 @@ async function importFiles(board, name, files, body = {}) {
   }
   return importProject(board, { repoPath, ...body });
 }
-const route = async (board, id, stack) => {
-  const res = await fetch(`http://127.0.0.1:${board.port}/api/projects/${id}/start-recipe`, stack === undefined ? {} : {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stack }),
+const route = async (board, id, stack, { replace, path: sub = '', ...body } = {}) => {
+  const res = await fetch(`http://127.0.0.1:${board.port}/api/projects/${id}/start-recipe${sub}`, stack === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stack, replace, ...body }),
   });
   return { status: res.status, body: await res.json() };
 };
@@ -128,7 +128,7 @@ test('a complete recipe waits for a person, and once confirmed it can be correct
   assert.equal(r.status, 201, r.body.error);
   assert.equal(r.body.kind, 'node-web');
   assert.equal(r.body.startRecipe.source, null);
-  assert.equal(r.body.startRecipe.proposal.status, 'ready');
+  assert.equal(r.body.startRecipe.proposal.status, 'complete');
   assert.equal(saved(board, 'ready').overrides.stack, null, 'complete or not, nothing is used before a person confirms it');
   assert.deepEqual(r.body.startRecipe.proposal.notes, []);
   assert.equal((await route(board, 'ready', r.body.startRecipe.proposal.stack)).body.source, 'board');
@@ -139,7 +139,10 @@ test('a complete recipe waits for a person, and once confirmed it can be correct
   assert.equal(saved(board, 'ready').startRecipe, undefined, 'the answer is not stored');
 
   stack.services.web.command = 'npm run other';
-  const changed = await route(board, 'ready', stack);
+  const blind = await route(board, 'ready', stack);
+  assert.deepEqual([blind.status, blind.body.code], [409, 'recipe_exists'], 'another recipe is never replaced without saying so');
+  assert.equal((await route(board, 'ready', r.body.startRecipe.proposal.stack)).status, 200, 'the same one is not a replacement');
+  const changed = await route(board, 'ready', stack, { replace: true });
   assert.equal(changed.status, 200, changed.body.error);
   assert.equal(saved(board, 'ready').overrides.stack.services.web.command, 'npm run other');
   const bad = await route(board, 'ready', { services: { web: { command: '' } } });
@@ -182,20 +185,82 @@ test('a project that is missing something, has its own recipe or is no web proje
   assert.deepEqual(saved(board, 'docs').overrides, { e2e: null, stack: null, qa: null });
 });
 
-test('the form edits a recipe without losing what it does not show', () => {
-  assert.equal(envToText({ A: '1', B: 'x=y' }), 'A=1\nB=x=y');
-  assert.deepEqual(textToEnv(' A = 1\nB=x=y\n\nhalf\n=no'), { A: '1', B: 'x=y' });
-  assert.equal(textToEnv(''), undefined);
-  assert.deepEqual(withField({ a: 1, b: 2 }, 'a', ''), { b: 2 });
-  const stack = { portRange: 1, services: { web: { command: 'x', healthPath: '/' }, api: { command: 'y', healthAny: true } } };
-  const next = withService(withService(stack, 'web', 'command', 'z'), 'api', 'env', { A: '1' });
-  assert.deepEqual(next, { portRange: 1, services: { web: { command: 'z', healthPath: '/' }, api: { command: 'y', healthAny: true, env: { A: '1' } } } });
-  assert.deepEqual(Object.keys(next.services), ['web', 'api'], 'the start order stays');
-  assert.equal(stack.services.web.command, 'x');
-  assert.equal(recipeState({ source: 'board' }), 'ready');
-  assert.equal(recipeState({ source: 'repo' }), 'external');
-  assert.equal(recipeState({ source: null, proposal: { status: 'ready', stack } }), 'proposal');
-  assert.equal(recipeState({ source: null, proposal: { status: 'incomplete', stack } }), 'draft');
-  assert.equal(recipeState({ source: null, proposal: { status: 'none', stack: null } }), 'none');
-  assert.equal(initialRecipe({ stack: null, proposal: { stack } }), stack);
+
+test('the file of the team: written without a commit, never over another or with secrets, and it says which rules', async () => {
+  const board = await startBoard({ stack: null });
+  const { body: { startRecipe } } = await importFiles(board, 'team', app());
+  const file = path.join(board.dir, 'team', '.board', 'stack.json');
+  const team = (stack, extra) => route(board, 'team', stack, { path: '/team', ...extra });
+  assert.deepEqual(startRecipe.team, { file, exists: false });
+
+  const secret = structuredClone(startRecipe.proposal.stack);
+  secret.services.api.env = { DB_PASSWORD: 'hunter2' };
+  const refused = await team(secret);
+  assert.deepEqual([refused.status, refused.body.code, refused.body.names], [400, 'team_secrets', ['services.api.env.DB_PASSWORD']]);
+  assert.doesNotMatch(JSON.stringify(refused.body), /hunter2/);
+  assert.equal(existsSync(file), false);
+
+  const written = await team({ ...startRecipe.proposal.stack, portRange: { from: 18440, to: 18450 } });
+  assert.equal(written.status, 200, written.body.error);
+  assert.equal(written.body.source, 'repo', 'with nothing else, the file rules');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), startRecipe.proposal.stack, 'the ports are each board\'s own');
+  assert.deepEqual(written.body.current.services, startRecipe.proposal.stack.services);
+
+  const again = await team(startRecipe.proposal.stack);
+  assert.deepEqual([again.status, again.body.code], [409, 'team_exists']);
+  assert.equal((await route(board, 'team', secret)).body.code, 'recipe_exists', 'a file that rules is a recipe too');
+  assert.equal((await route(board, 'team', secret, { replace: true })).body.source, 'board');
+  const over = await team(startRecipe.proposal.stack, { replace: true });
+  assert.equal(over.body.source, 'board', 'the board\'s own goes on ruling over the file');
+});
+
+test('a recipe is tried only when accepted, and leaves its mark until it changes', async () => {
+  const board = await startBoard({ stack: { portRange: { from: 18470, to: 18489 }, services: { x: { command: 'x' } } } });
+  const repo = path.join(board.dir, 'trial');
+  const server = "require('http').createServer((q, r) => r.end('ok')).listen(process.env.PORT, '127.0.0.1')";
+  mkdirSync(repo);
+  writeFileSync(path.join(repo, 'server.cjs'), server);
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'one');
+  await importProject(board, { repoPath: repo, kind: 'node-web' });
+  const stack = { services: { web: { command: 'node server.cjs', portEnv: 'PORT' } } };
+  const refused = await route(board, 'trial', stack, { path: '/try' });
+  assert.deepEqual([refused.status, refused.body.code], [400, 'not_accepted']);
+  const started = await route(board, 'trial', stack, { path: '/try', accept: true });
+  assert.equal(started.status, 202, started.body.error);
+  assert.equal((await route(board, 'trial', stack, { path: '/try', accept: true })).body.code, 'trial_running');
+  let answer;
+  for (let i = 0; i < 300; i++) {
+    answer = (await route(board, 'trial', undefined, { path: '/try' })).body;
+    if (answer.trial.state === 'done') break;
+    await new Promise((r) => { setTimeout(r, 400); });
+  }
+  assert.equal(answer.trial.ok, true, JSON.stringify(answer.trial));
+  assert.equal(answer.trial.cleanupError, null);
+  assert.ok(answer.tried.seconds.web >= 0);
+  assert.equal(git('worktree', 'list').trim().split('\n').length, 1);
+  assert.equal(git('status', '--porcelain'), '');
+
+  const kept = await route(board, 'trial', stack);
+  assert.ok(kept.body.tried?.at, 'the mark stays with the recipe once saved');
+  stack.services.web.healthPath = '/other';
+  assert.equal((await route(board, 'trial', stack, { replace: true })).body.tried, null, 'another recipe was not tried');
+});
+
+test('what looks like a secret is named by its place and hidden; ports, local addresses and switches are not secrets', () => {
+  const stack = {
+    installCommand: 'npm ci',
+    services: {
+      web: { command: 'npm run dev -- --port {port} --host 127.0.0.1', healthPath: '/', env: { API_PORT: '{port:api}', VITE_API_URL: 'http://127.0.0.1:{port:api}/api', CI: 'true', TOKENIZER: 'fast' } },
+      api: { command: 'run --token abc123', stopCommand: 'run --env-file ../x.env', env: { DATABASE_URL: 'postgres://u:pw@db/x', PIN: 1234, API_KEY: '123456', PASSWORD_FILE: '/run/x', JWT: `a1${'bcdefghijklmno'.repeat(3)}` } },
+    },
+  };
+  assert.deepEqual(secretsIn(stack), ['services.api.command', 'services.api.env.DATABASE_URL', 'services.api.env.PIN', 'services.api.env.API_KEY', 'services.api.env.JWT']);
+  const { web, api } = maskRecipe(stack).services;
+  assert.deepEqual(web, { ...stack.services.web, env: { ...stack.services.web.env, TOKENIZER: '•••' } }, 'a variable that is not plainly harmless is hidden');
+  assert.equal(api.command, '•••');
+  assert.equal(api.env.PIN, '•••');
+  assert.equal(maskRecipe(null), null);
 });

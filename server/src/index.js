@@ -45,8 +45,10 @@ import { DEFAULT_PROJECT_ID, coerceKey, keyOf, makeKey, parseKey } from './keys.
 import { errorBody } from './errorbody.js';
 import { listProjects, projectOf, saveProjects, configFor, setReviewerChoice, setProjectDesign, setProjectStack, setProjectRestricted, removeProject, removedProjectFor, forgetRemovedProject, setGhAccount, setMachineAuthorised, setInstallChoice, withoutAuthorisations } from './projects.js';
 import { ghTokenFor, identityIssues, ghAccounts, defaultGhLogin } from './gh-account.js';
-import { overridesOf, detectProfile, detectDefaultBranch, isProfileId } from './profiles.js';
-import { proposeStart } from './webstart.js';
+import { overridesOf, detectDefaultBranch, isProfileId } from './profiles.js';
+import { scanProfile, scanStart } from './startscan.js';
+import { cancelTrial, recoverTrials, sameRecipe, startTrial, trialOf, triedMark } from './startrial.js';
+import { maskRecipe, saveTeamRecipe, teamFile } from './recipefile.js';
 import { tuningSnapshot, setTuning } from './tuning.js';
 import { publicWorkPlan } from './publicplan.js';
 import { reapTrash } from './trash.js';
@@ -57,7 +59,7 @@ import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from '.
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
 import { checkRewrite, draftRewriteMessage, runRewrite } from './rewrite.js';
 import { startStackFresh, stopStack, publicStack, stackConfig, stackProblem } from './stack.js';
-import { repoStackEvents, repoStackText, SOURCES } from './repo-stack.js';
+import { machineStackHint, repoStackEvents, repoStackText, SOURCES } from './repo-stack.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
 import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
@@ -679,7 +681,7 @@ app.post('/api/projects', async (req, res) => {
     const body = req.body ?? {};
     const requested = pickText(body.kind);
     if (requested && !isProfileId(requested)) throw new Error(`Perfil desconocido: ${requested}`);
-    const kind = requested ?? detectProfile(repoPath);
+    const kind = requested ?? await scanProfile(repoPath);
     const segment = path.basename(repoPath);
     const asked = {
       id: pickText(body.id),
@@ -775,29 +777,63 @@ app.post('/api/projects', async (req, res) => {
   }
 });
 
+/** The last proposal of each project: only opening the dialog reads the files again, not every save. */
+const proposals = new Map();
+
 /**
  * How the board starts a project's app, and what its files suggest.
  *
  * `source` is where the recipe in force comes from: `board` (the project's own,
- * the only one these routes write), `machine` or `repo` (a recipe file, named by
+ * the only one these routes edit), `machine` or `repo` (a recipe file, named by
  * `file`), `config` (the board's), or null when there is none. Only the board's
- * is sent back: a file may hold secrets.
+ * is sent back as it is (`stack`); `current` is the one in force with whatever
+ * may be a secret hidden. `scan` (`{ front }`) reads the project again.
  */
-async function startRecipeOf(projectId) {
+async function startRecipeOf(projectId, scan = null) {
   const project = projectOf(projectId);
+  const known = proposals.get(projectId);
+  const proposal = !scan && known?.repoPath === project.repoPath ? known.proposal : await scanStart(project.repoPath, scan ?? {});
+  proposals.set(projectId, { repoPath: project.repoPath, proposal });
   const own = project.overrides?.stack ?? null;
   const from = own ? null : SOURCES.map((source) => ({ source, found: repoStackText(projectId, 'local', source) })).find((x) => x.found);
-  let source = own ? 'board' : from?.source ?? null;
-  if (!source && stackConfig(projectId)) source = 'config';
-  return { source, file: from?.found.file ?? null, stack: own, proposal: await proposeStart(project.repoPath) };
+  let current = null;
+  // A file that cannot be used still rules: starting the app says what is wrong with it.
+  try { current = stackConfig(projectId); } catch { /* `source` and `file` name it */ }
+  return {
+    source: own ? 'board' : from?.source ?? (current ? 'config' : null),
+    file: from?.found.file ?? null,
+    stack: own,
+    current: maskRecipe(current),
+    proposal,
+    tried: triedMark(projectId, current),
+    proposalTried: triedMark(projectId, proposal.stack),
+    trial: trialOf(projectId),
+    team: await teamFile(projectId),
+    machineFile: machineStackHint(projectId),
+    guide: path.resolve(import.meta.dirname, '..', '..', 'docs', 'project-stack.md'),
+  };
 }
 
-/** Saves a recipe for a project; `null` takes it away. Refuses one that cannot run. */
-function saveStartRecipe(projectId, stack) {
-  if (stack === null) return setProjectStack(projectId, null);
-  if (typeof stack !== 'object' || Array.isArray(stack)) throw new Error('stack must be a recipe object, or null to remove it');
+/** Why a value is not a recipe that can run: throws. */
+function checkRecipe(stack) {
+  if (!stack || typeof stack !== 'object' || Array.isArray(stack)) throw new Error('stack must be a recipe object');
   const problem = stackProblem(stack);
   if (problem) throw new Error(problem);
+  return stack;
+}
+
+/**
+ * Saves a recipe for a project; `null` takes it away. Refuses one that cannot
+ * run and, without `replace`, one that would take the place of another.
+ */
+function saveStartRecipe(projectId, stack, replace) {
+  if (stack === null) return setProjectStack(projectId, null);
+  checkRecipe(stack);
+  if (!replace) {
+    let current;
+    try { current = stackConfig(projectId); } catch { current = {}; }
+    if (current && !sameRecipe(current, stack)) throw Object.assign(new Error('this project already has another start recipe'), { status: 409, code: 'recipe_exists' });
+  }
   // Its own ports, like a recipe file gets: two boards on one machine keep apart.
   const range = config.stack?.portRange;
   return setProjectStack(projectId, stack.portRange === undefined && range ? { ...stack, portRange: { ...range } } : stack);
@@ -812,7 +848,7 @@ function saveStartRecipe(projectId, stack) {
  */
 async function recipeOnImport(projectId) {
   try {
-    const recipe = await startRecipeOf(projectId);
+    const recipe = await startRecipeOf(projectId, {});
     return recipe.proposal.status === 'none' ? null : recipe;
   } catch (e) {
     console.error(`[import] ${projectId}: the start recipe could not be worked out: ${e.message}`);
@@ -820,25 +856,59 @@ async function recipeOnImport(projectId) {
   }
 }
 
-app.get('/api/projects/:project/start-recipe', async (req, res) => {
-  if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
-  try { return res.json(await startRecipeOf(req.params.project)); } catch (e) { return res.status(500).json({ error: e.message }); }
+/** A start-recipe route: 404 for an unknown project; a refusal keeps its status, `code` and `names`. */
+const recipeRoute = (handler) => async (req, res) => {
+  const { project } = req.params;
+  if (!projectOf(project)) return res.status(404).json({ error: `Unknown project: ${project}` });
+  try {
+    return await handler(project, req, res);
+  } catch (e) {
+    return res.status(e.status ?? 400).json({ ...errorBody(e), ...(e.names ? { names: e.names } : {}) });
+  }
+};
+const SR = '/api/projects/:project/start-recipe';
+
+// `?front=<folder>`: which front end, when there are several.
+app.get(SR, recipeRoute(async (id, req, res) => {
+  const { front } = req.query;
+  return res.json(await startRecipeOf(id, typeof front === 'string' && front ? { front } : {}));
+}));
+
+// `{ stack, replace }`: the recipe the board starts this project's tasks with, or
+// null to have none of its own. It takes effect the next time an app is started.
+app.post(SR, recipeRoute(async (id, req, res) => {
+  if (!req.body || typeof req.body !== 'object' || !('stack' in req.body)) throw new Error('stack is required: a recipe object, or null to remove it');
+  saveStartRecipe(id, req.body.stack, req.body.replace === true);
+  dedupe.clear();
+  broadcastSnapshot();
+  return res.json(await startRecipeOf(id));
+}));
+
+/** The recipe a request names, or the one in force: a file's is never sent to the browser whole. */
+function recipeAsked(id, body) {
+  if (body?.stack) return checkRecipe(body.stack);
+  const stack = stackConfig(id);
+  if (!stack) throw new Error('this project has no start recipe');
+  return stack;
+}
+const trialAnswer = (trial) => ({
+  trial,
+  tried: trial?.ok ? { at: trial.endedAt, seconds: Object.fromEntries(trial.services.map((s) => [s.name, s.seconds])) } : null,
 });
 
-// `{ stack }`: the recipe the board starts this project's tasks with, or null to
-// have none of its own. It takes effect the next time an app is started.
-app.post('/api/projects/:project/start-recipe', async (req, res) => {
-  if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
-  if (!req.body || typeof req.body !== 'object' || !('stack' in req.body)) return res.status(400).json({ error: 'stack is required: a recipe object, or null to remove it' });
-  try {
-    saveStartRecipe(req.params.project, req.body.stack);
-    dedupe.clear();
-    broadcastSnapshot();
-    return res.json(await startRecipeOf(req.params.project));
-  } catch (e) {
-    return res.status(400).json({ error: e.message });
-  }
-});
+// Runs the project's commands once, in a copy (`startrial.js`): only with the person's `accept`.
+app.post(`${SR}/try`, recipeRoute(async (id, req, res) => {
+  if (req.body?.accept !== true) throw Object.assign(new Error('running the project commands has to be accepted'), { code: 'not_accepted' });
+  return res.status(202).json(await startTrial(id, recipeAsked(id, req.body)));
+}));
+app.get(`${SR}/try`, recipeRoute((id, req, res) => res.json(trialAnswer(trialOf(id)))));
+app.delete(`${SR}/try`, recipeRoute(async (id, req, res) => res.json(trialAnswer(await cancelTrial(id)))));
+
+// Writes `.board/stack.json` in the checkout, for the person to review and commit.
+app.post(`${SR}/team`, recipeRoute(async (id, req, res) => {
+  await saveTeamRecipe(id, recipeAsked(id, req.body), { replace: req.body?.replace === true });
+  return res.json(await startRecipeOf(id));
+}));
 
 /**
  * What stands between a project and working as its GitHub account, as
@@ -994,6 +1064,8 @@ app.delete('/api/projects/:project', (req, res) => {
   if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
   try {
     removeProject(req.params.project);
+    proposals.delete(req.params.project);
+    void cancelTrial(req.params.project);
     dedupe.clear();
     broadcastSnapshot();
     return res.json({ ok: true });
@@ -2459,6 +2531,9 @@ migrateProjectChatsOnBoot();
 // snapshot (below), never during one. With no snapshots, on its own hourly timer.
 const coolingAfterSnapshots = snapshotTimerActive();
 startProjectChatCooling(coolingAfterSnapshots ? { every: 0 } : {});
+
+// What a trial of a start recipe left running or on disk when the board died.
+void recoverTrials();
 
 bootHost = listenHost();
 server.listen(config.port, bootHost, () => {
