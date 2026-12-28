@@ -25,8 +25,11 @@ const cleanBody = (body) => String(body ?? '').replace(/\r\n?/g, '\n').trim();
  * editable below the title. It is sent only if the person changed it: left as
  * it loaded, or never loaded, the title goes alone and the server keeps the
  * body it would use.
+ *
+ * `onStaleTests` asks what to do when the tests of a task in «Lista en local»
+ * are not from what would be published; it resolves to `'now'`, `'first'` or null.
  */
-export default function PrTitleDialog({ task, onClose }) {
+export default function PrTitleDialog({ task, onClose, onStaleTests = null }) {
   const t = useStrings().dialogs.prTitle;
   const park = task.prPark ?? {};
   const [title, setTitle] = useState(() => park.proposal ?? '');
@@ -72,7 +75,14 @@ export default function PrTitleDialog({ task, onClose }) {
     setRefused(null);
     setFailure(null);
     try {
-      await api.publishPr(task.project, task.issue, text, sendBody);
+      try {
+        await api.publishPr(task.project, task.issue, text, sendBody);
+      } catch (e) {
+        if (e.data?.code !== 'TESTS_STALE' || !onStaleTests) throw e;
+        const tests = await onStaleTests();
+        if (!tests) return;
+        await api.publishPr(task.project, task.issue, text, sendBody, tests);
+      }
       if (alive.current) onClose();
     } catch (e) {
       if (!alive.current) return;

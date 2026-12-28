@@ -1,6 +1,7 @@
 import { machineFor, requireProject } from './machine.js';
 import { shared } from './inflight.js';
 import { assertPushIdentity } from './gh-account.js';
+import { fetchRetry, gitError } from './gitfetch.js';
 import { canTrash, moveToTrash, reapTrash, clearHeavyDirs, trashHooks } from './trash.js';
 
 /**
@@ -89,6 +90,14 @@ export async function listAllBranches({ force = false, project } = {}) {
 }
 
 const branchInflight = new Map();   // project | project:force -> in-flight fetch
+
+/** Brings origin's refs up to date from a worktree. Null, or why it could not. */
+export async function fetchOrigin(machine, cwd) {
+  const r = await fetchRetry(() => machine.exec('git', ['fetch', 'origin', '--prune'], {
+    cwd, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
+  }));
+  return r.ok ? null : gitError(r) || 'git fetch failed';
+}
 
 async function fetchBranches(project) {
   const cached = branchCaches.get(project) ?? EMPTY;
@@ -417,8 +426,12 @@ export async function commitSubject(machine, wtPath, { base = DEFAULT_BASE, rang
  * `integrate: false` for a caller whose contract is to leave the branch as it
  * was when origin refuses (a move between machines): the rejection is then a
  * plain error, as it was before the merge was added.
+ *
+ * `replaceOwn: true` only for «Publish PR», which is the person's say-so: when
+ * all origin has are this branch's own versions from before the board rewrote
+ * it, they are replaced, with a lease on the commit just read.
  */
-export async function pushBranch(machine, wtPath, branch, { onLine, integrate = true } = {}) {
+export async function pushBranch(machine, wtPath, branch, { onLine, integrate = true, replaceOwn = false } = {}) {
   // Pushed as the project's GitHub account, or not at all (`gh-account.js`).
   // Only a local worktree can be asked; a runner's paths are not this machine's.
   if (machine.kind === 'local') await assertPushIdentity(wtPath);
@@ -433,7 +446,7 @@ export async function pushBranch(machine, wtPath, branch, { onLine, integrate = 
   // or someone else pushing). Never forced here: the only thing done on its own
   // is to bring them in with a merge, which loses nothing and leaves the next
   // push a fast-forward. A forced push is a person's decision, with a lease.
-  const remoteOnly = await integrateRemoteBranch(machine, wtPath, branch, { onLine });
+  const remoteOnly = await integrateRemoteBranch(machine, wtPath, branch, { onLine, replaceOwn });
   const again = await push();
   if (!again.ok) throw new Error(`git push failed: ${again.stderr}`);
   return { merged: true, remoteOnly };
@@ -461,12 +474,33 @@ export async function remoteOnlyCommits(machine, wtPath, branch) {
  * the merge is aborted (the worktree is left as it was) and the error carries
  * the commits and files involved: the person decides, nothing is overwritten.
  */
-async function integrateRemoteBranch(machine, wtPath, branch, { onLine } = {}) {
+async function integrateRemoteBranch(machine, wtPath, branch, { onLine, replaceOwn = false } = {}) {
   const fetched = await machine.exec('git', ['fetch', 'origin', branch], {
     cwd: wtPath, onLine, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
   });
   if (!fetched.ok) throw new Error(`git push failed: rejected, and fetching origin/${branch} failed: ${lastLine(fetched)}`);
+  // Origin still has what this branch was before a rewrite: merging it would
+  // bring back, twice, the commits that were rebased or squashed.
+  const old = await machine.exec('git', [RO, 'for-each-ref', `--contains=refs/remotes/origin/${branch}`, '--format=%(refname)', `${BACKUP_PREFIX}${branch}/`], { cwd: wtPath });
+  if (old.ok && old.stdout.trim()) {
+    if (replaceOwn) {
+      const expected = await resolveRef(machine, wtPath, `refs/remotes/origin/${branch}`);
+      const head = await localBranchSha(machine, wtPath, branch);
+      if (!head) throw new Error(`git push failed: could not read ${branch}`);
+      onLine?.(`origin/${branch} only has this branch from before it was rewritten (${lines(old.stdout).pop()}): replacing it, with a lease on ${String(expected).slice(0, 8)}`);
+      await forcePushBranch(machine, wtPath, branch, { head, expected, onLine });
+      return [];
+    }
+    throw Object.assign(new Error(`git push rejected: origin/${branch} still has the history this branch had before it was rewritten; it was not merged back and nothing was forced. Use «Rebase + squash» to replace it, or go back to ${lines(old.stdout).pop()}`), { code: 'PUSH_DIVERGED' });
+  }
   const remoteOnly = await remoteOnlyCommits(machine, wtPath, branch);
+  // The same old history with somebody's commits on top: a merge would bring it back too.
+  const added = await machine.exec('git', [RO, 'rev-list', '--reverse', `refs/remotes/origin/${branch}`, '--not', 'HEAD', `--glob=${BACKUP_PREFIX}${branch}/*`], { cwd: wtPath });
+  const theirs = added.ok ? lines(added.stdout) : [];
+  if (theirs.length && theirs.length < remoteOnly.length) {
+    const tip = await resolveRef(machine, wtPath, `refs/remotes/origin/${branch}`);
+    throw Object.assign(new Error(`git push rejected: origin/${branch} has the history this branch had before it was rewritten plus ${theirs.length} newer commit(s); nothing was merged or forced. In the worktree, bring those over with «git cherry-pick ${theirs.map((s) => s.slice(0, 10)).join(' ')}», replace origin's branch with «git push --force-with-lease=${branch}:${tip} origin ${branch}», and press the button again`), { code: 'PUSH_DIVERGED', remoteOnly });
+  }
   const who = [...new Set(remoteOnly.map((c) => c.author))].join(', ');
   onLine?.(`push rejected: origin/${branch} has ${remoteOnly.length} commit(s) this branch lacks${who ? ` (by ${who})` : ''}; merging them in, nothing is forced`);
   const m = await machine.exec('git', ['merge', '--no-edit', '-m', `Merge origin/${branch} into ${branch}`, `origin/${branch}`], {
@@ -639,8 +673,9 @@ export async function mergeBlockers(machine, wtPath, mainSha) {
 }
 
 /**
- * The real merge. Never a rebase: the branch is published and under review, and
- * rewriting its history would break the conversation on the PR.
+ * The real merge, for a published branch: it is under review, and rewriting its
+ * history would break the conversation on the PR. One nobody else has yet is
+ * rebased instead (`rebaseOnMain`).
  *
  * The short timeout is deliberate. This repo signs commits, and the board runs
  * git with no terminal: the day that key carries a passphrase, git would sit
@@ -675,6 +710,263 @@ export async function mergeMain(machine, wtPath, { mainSha, branch, onLine, base
 
   const head = await resolveRef(machine, wtPath, 'HEAD');
   return { merged: head !== before, head, before };
+}
+
+// ---------------------------------------------------------------------------
+// Rewriting a branch: rebase and squash.
+//
+// The new commits are built in memory (`merge-tree` + `commit-tree`) and the
+// branch moves once, at the end, with `git reset --keep`: git updates only the
+// files that differ and refuses, changing nothing, when one of them has local
+// changes. So a failure needs no undo, and the regenerated files a worktree
+// often carries do not block it, as they would a real `git rebase`.
+
+/** Where the board keeps what a branch was before a rewrite. Never pushed. */
+export const BACKUP_PREFIX = 'refs/board-backup/';
+const BACKUPS_KEPT = 10;
+
+/**
+ * Whether origin has this branch, as of the last fetch. Any doubt is «yes»:
+ * merging into an unpublished branch is untidy, rewriting a published one is
+ * the mistake.
+ */
+export async function branchOnOrigin(machine, wtPath, branch) {
+  const r = await machine.exec('git', [RO, 'for-each-ref', '--format=%(refname)', `refs/remotes/origin/${branch}`], { cwd: wtPath });
+  return !r.ok || lines(r.stdout).includes(`refs/remotes/origin/${branch}`);
+}
+
+/** True while a rebase is half-done. One git call when HEAD is on a branch, which rules it out. */
+export async function rebaseInProgress(machine, wtPath) {
+  const onBranch = await machine.exec('git', [RO, 'symbolic-ref', '--quiet', 'HEAD'], { cwd: wtPath });
+  if (onBranch.code !== 1) return false;
+  const r = await machine.exec('git', [
+    RO, 'rev-parse', '--path-format=absolute', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply',
+  ], { cwd: wtPath });
+  if (!r.ok) return false;
+  for (const dir of lines(r.stdout)) if (await machine.fs.exists(dir)) return true;
+  return false;
+}
+
+/** Tracked files with uncommitted changes: what makes a real `git rebase` refuse. */
+export async function trackedChanges(machine, wtPath) {
+  await machine.exec('git', ['update-index', '-q', '--refresh'], { cwd: wtPath });
+  const r = await machine.exec('git', [RO, '-c', 'core.quotePath=false', 'status', '--porcelain', '--untracked-files=no'], { cwd: wtPath });
+  if (!r.ok) throw new Error(`git status failed: ${lastLine(r)}`);
+  return r.stdout.split(/\r?\n/).filter(Boolean).map(statusPath);
+}
+
+/**
+ * The tree of `mainSha` and HEAD merged, in memory. On a conflict `clean` is
+ * false and the tree still holds everything that did merge, with the markers
+ * in the files that did not.
+ */
+async function mergedTree(machine, wtPath, mainSha, ref = 'HEAD') {
+  const r = await machine.exec('git', [RO, 'merge-tree', '--write-tree', '--name-only', ref, mainSha], { cwd: wtPath, timeoutMs: 2 * 60 * 1000 });
+  if (r.code !== 0 && r.code !== 1) throw new Error(`could not analyze the merge: ${lastLine(r)}`);
+  return { clean: r.code === 0, tree: lines(r.stdout)[0] };
+}
+
+const treeOf = (machine, wtPath, ref) => resolveRef(machine, wtPath, `${ref}^{tree}`);
+
+/** Whether two commits hold the same files. */
+export async function sameTree(machine, wtPath, a, b) {
+  const [x, y] = await Promise.all([treeOf(machine, wtPath, a), treeOf(machine, wtPath, b)]);
+  return Boolean(x && x === y);
+}
+
+/** One commit, written but on no branch. `author` keeps somebody's name and date; without it both dates are now. */
+async function commitTree(machine, wtPath, { tree, parent, message, author = null }) {
+  // `commit-tree` ignores `commit.gpgSign`, unlike every other way to commit.
+  const sign = await machine.exec('git', [RO, 'config', '--type=bool', '--get', 'commit.gpgsign'], { cwd: wtPath });
+  const r = await machine.exec('git', [
+    'commit-tree', tree, '-p', parent, ...(sign.stdout.trim() === 'true' ? ['-S'] : []), '-m', message,
+  ], {
+    cwd: wtPath,
+    timeoutMs: GIT_WRITE.timeoutMs,
+    env: {
+      ...GIT_WRITE.env,
+      ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_AUTHOR_DATE: author.date } : {}),
+    },
+  });
+  if (!r.ok) throw new Error(`git commit-tree failed: ${lastLine(r)}`);
+  return r.stdout.trim();
+}
+
+/** Points the checked-out branch, its index and its files at `target`, or throws having changed nothing. */
+export async function moveBranchTo(machine, wtPath, target, { onLine } = {}) {
+  const r = await machine.exec('git', ['reset', '--keep', target], { cwd: wtPath, onLine, ...GIT_WRITE });
+  if (!r.ok) throw new Error(`could not move the branch: ${lastLine(r)}`);
+}
+
+/** Keeps `sha` under a ref of the board's own and returns its name; the oldest beyond ten go. */
+export async function saveBackup(machine, wtPath, branch, sha) {
+  const dir = `${BACKUP_PREFIX}${branch}/`;
+  const ref = `${dir}${new Date().toISOString().replace(/[^0-9]/g, '')}`;
+  const r = await machine.exec('git', ['update-ref', ref, sha], { cwd: wtPath, ...GIT_WRITE });
+  if (!r.ok) throw new Error(`could not save a backup of ${branch}: ${lastLine(r)}`);
+  const all = await machine.exec('git', [RO, 'for-each-ref', '--sort=-refname', '--format=%(refname)', dir], { cwd: wtPath });
+  const own = all.ok ? lines(all.stdout).filter((l) => /^\d+$/.test(l.slice(dir.length))) : [];
+  for (const old of own.slice(BACKUPS_KEPT)) await machine.exec('git', ['update-ref', '-d', old], { cwd: wtPath, ...GIT_WRITE });
+  return ref;
+}
+
+/** The branch's own commits (not in `mainSha`), oldest first. `merge` marks the merge commits. */
+export async function ownCommits(machine, wtPath, mainSha, ref = 'HEAD') {
+  const r = await machine.exec('git', [
+    RO, 'log', '-z', '--reverse', '--topo-order', '--date=raw', '--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%B', `${mainSha}..${ref}`,
+  ], { cwd: wtPath, timeoutMs: 60_000 });
+  if (!r.ok) throw new Error(`could not read the commits of the branch: ${lastLine(r)}`);
+  return r.stdout.split('\0').filter((c) => c.trim()).map((c) => {
+    const [sha, parents, name, email, date, ...message] = c.split('\x1f');
+    const parent = parents.split(' ').filter(Boolean);
+    return { sha: sha.trim(), parent: parent[0] ?? null, merge: parent.length > 1, name, email, date, message: message.join('\x1f').trim() };
+  });
+}
+
+/** The commits put one by one on `mainSha`, or null when one of them does not apply by itself. */
+async function replay(machine, wtPath, commits, mainSha) {
+  let tip = mainSha;
+  for (const c of commits) {
+    if (c.merge || !c.parent) return null;
+    const r = await machine.exec('git', [
+      RO, 'merge-tree', '--write-tree', '--name-only', `--merge-base=${c.parent}`, tip, c.sha,
+    ], { cwd: wtPath, timeoutMs: 2 * 60 * 1000 });
+    if (r.code !== 0) return null;
+    const tree = lines(r.stdout)[0];
+    if (tree === await treeOf(machine, wtPath, tip)) continue;   // already in the base
+    tip = await commitTree(machine, wtPath, { tree, parent: tip, message: c.message, author: c });
+  }
+  return tip;
+}
+
+/**
+ * The sync of a branch nobody else has: its commits on top of `mainSha`, with
+ * their authors, dates and messages. The caller has checked that the merge is
+ * clean; the result has exactly the files that merge would have. When the
+ * commits cannot be replayed one by one (two of them conflict on the way, or a
+ * past merge is among them) they become a single commit with `squashMessage`.
+ */
+export async function rebaseOnMain(machine, wtPath, { mainSha, branch, squashMessage, onLine }) {
+  const before = await resolveRef(machine, wtPath, 'HEAD');
+  const merged = await mergedTree(machine, wtPath, mainSha);
+  if (!merged.clean) throw new Error('the branch conflicts with its base');
+  const commits = await ownCommits(machine, wtPath, mainSha);
+  let head = mainSha;
+  let squashed = false;
+  if (commits.length && merged.tree !== await treeOf(machine, wtPath, mainSha)) {
+    head = await replay(machine, wtPath, commits, mainSha);
+    if (!head || await treeOf(machine, wtPath, head) !== merged.tree) {
+      head = await commitTree(machine, wtPath, { tree: merged.tree, parent: mainSha, message: squashMessage(commits) });
+      squashed = true;
+    }
+  }
+  if (head === before) return { merged: false, head, before, squashed: false, backup: null };
+  const backup = commits.length ? await saveBackup(machine, wtPath, branch, before) : null;
+  await moveBranchTo(machine, wtPath, head, { onLine });
+  return { merged: true, head, before, squashed, backup };
+}
+
+/**
+ * The whole branch as one new commit on `mainSha`, both dates now, written but
+ * not checked out: `moveBranchTo` does that. Null when the branch would add
+ * nothing to its base; throws when it conflicts with it.
+ */
+export async function squashOnMain(machine, wtPath, { mainSha, message }) {
+  const merged = await mergedTree(machine, wtPath, mainSha);
+  if (!merged.clean) throw new Error('the branch conflicts with its base');
+  if (merged.tree === await treeOf(machine, wtPath, mainSha)) return null;
+  return commitTree(machine, wtPath, { tree: merged.tree, parent: mainSha, message });
+}
+
+/** Squashes in place, still on the old base: the files do not change, so a rebase then stops at most once. */
+export async function squashInPlace(machine, wtPath, { mainSha, message }) {
+  const base = await machine.exec('git', [RO, 'merge-base', 'HEAD', mainSha], { cwd: wtPath });
+  if (!base.ok) throw new Error('the branch and its base have no common history');
+  const head = await commitTree(machine, wtPath, { tree: await treeOf(machine, wtPath, 'HEAD'), parent: base.stdout.trim(), message });
+  await moveBranchTo(machine, wtPath, head);
+  return head;
+}
+
+/**
+ * `verifyMergeResolution` for a rebase. `headBefore` no longer is an ancestor,
+ * so «the work is still there» is asked of the files: whatever the branch
+ * changed outside the conflict must still differ from the base.
+ */
+export async function verifyRebaseResolution(machine, wtPath, { headBefore, mainSha, branch, files = [] }) {
+  const problems = [];
+  const git = (args) => machine.exec('git', [RO, '-c', 'core.quotePath=false', ...args], { cwd: wtPath });
+  if (await rebaseInProgress(machine, wtPath)) problems.push('the rebase was left half-done');
+  if (await mergeInProgress(machine, wtPath)) problems.push('a merge was left half-done (MERGE_HEAD is still there)');
+  const on = await git(['symbolic-ref', '--quiet', 'HEAD']);
+  if (on.stdout.trim() !== `refs/heads/${branch}`) problems.push(`the worktree is not on ${branch}`);
+  const status = await git(['status', '--porcelain', '--untracked-files=no']);
+  if (!status.ok) problems.push('git status failed');
+  else if (status.stdout.trim()) problems.push(`tracked files were left uncommitted: ${status.stdout.trim().split('\n').slice(0, 3).join('; ')}`);
+  const head = await resolveRef(machine, wtPath, 'HEAD');
+  if (!head || head === headBefore) return { ok: false, problems: [...problems, 'the session did not rebase the branch'] };
+
+  const hasMain = await git(['merge-base', '--is-ancestor', mainSha, 'HEAD']);
+  if (!hasMain.ok) problems.push('origin/<base> is not part of the branch after the resolution');
+  const merges = await git(['rev-list', '--merges', '--count', `${mainSha}..HEAD`]);
+  if (merges.stdout.trim() !== '0') problems.push('the branch has a merge commit: it had to be rebased');
+
+  const { tree } = await mergedTree(machine, wtPath, mainSha, headBefore);
+  const names = async (a, b) => {
+    const r = await git(['diff', '--no-renames', '--name-only', a, b]);
+    if (!r.ok) throw new Error(`git diff failed: ${lastLine(r)}`);
+    return lines(r.stdout);
+  };
+  const [expected, kept, touched] = await Promise.all([names(mainSha, tree), names(mainSha, 'HEAD'), names(tree, 'HEAD')]);
+  const lost = expected.filter((f) => !files.includes(f) && !kept.includes(f));
+  if (lost.length) problems.push(`the branch lost its changes in: ${lost.slice(0, 3).join(', ')}`);
+  // A rebase commit by commit can stop at files the final merge does not list.
+  const suspects = [...new Set([...files, ...touched])];
+  if (suspects.length) {
+    const marks = await git(['grep', '-n', '-E', '^(<<<<<<<|>>>>>>>) ', 'HEAD', '--', ...suspects]);
+    if (marks.code === 0) problems.push(`conflict markers are still in: ${marks.stdout.trim().split('\n').slice(0, 3).join('; ')}`);
+  }
+  return { ok: problems.length === 0, problems };
+}
+
+/**
+ * Puts the branch and its files back at `headBefore` after a rebase that did
+ * not end well, wherever the session left it: mid-rebase, detached, elsewhere.
+ * Discards tracked changes, so only for a run that started with none.
+ */
+export async function rollbackRebaseAttempt(machine, wtPath, { branch, headBefore }) {
+  const git = (args) => machine.exec('git', args, { cwd: wtPath, ...GIT_WRITE });
+  if (await rebaseInProgress(machine, wtPath)) {
+    if (!(await git(['rebase', '--abort'])).ok) await git(['rebase', '--quit']);
+  }
+  if (await mergeInProgress(machine, wtPath)) await git(['merge', '--abort']);
+  await git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
+  return (await git(['reset', '--hard', headBefore])).ok;
+}
+
+/**
+ * Replaces origin's branch with `head`, only if it still is at `expected`.
+ * `head` goes by sha, so a commit made meanwhile is not sent along. A push that
+ * failed after landing (a dropped connection) counts as done.
+ */
+export async function forcePushBranch(machine, wtPath, branch, { head, expected, onLine } = {}) {
+  if (!/^[0-9a-f]{40,64}$/.test(expected ?? '')) throw new Error('a forced push needs the commit origin was read at');
+  if (machine.kind === 'local') await assertPushIdentity(wtPath);
+  const opts = { cwd: wtPath, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' } };
+  const r = await machine.exec('git', [
+    'push', `--force-with-lease=${branch}:${expected}`, 'origin', `${head}:refs/heads/${branch}`,
+  ], { ...opts, onLine });
+  if (r.ok) return;
+  const now = await machine.exec('git', [RO, 'ls-remote', 'origin', `refs/heads/${branch}`], opts);
+  if (now.ok && now.stdout.split(/\s/)[0] === head) return;
+  throw new Error(`git push failed: ${r.stderr}`);
+}
+
+/** Other branches, here or on origin, that contain `sha`: what a rewrite of it would leave behind. */
+export async function branchesContaining(machine, wtPath, sha, branch) {
+  const r = await machine.exec('git', [RO, 'for-each-ref', `--contains=${sha}`, '--format=%(refname)', 'refs/heads', 'refs/remotes/origin'], { cwd: wtPath, timeoutMs: 60_000 });
+  if (!r.ok) throw new Error(`could not look for branches on top of ${branch}: ${lastLine(r)}`);
+  const own = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`];
+  return [...new Set(lines(r.stdout).filter((n) => !own.includes(n) && !n.endsWith('/HEAD')).map((n) => n.replace(/^refs\/(heads|remotes\/origin)\//, '')))];
 }
 
 /**

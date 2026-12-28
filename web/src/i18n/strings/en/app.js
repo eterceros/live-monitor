@@ -119,6 +119,14 @@ export default {
     retryFailed: 'Base branch changed to {base}, but the retry failed: {error}',
     remoteHeads: '{message} Remote branches: {heads}.',
   },
+  staleTests: {
+    title: '#{issue}: the tests are from before',
+    text: 'The main branch moved or this branch changed after its tests passed, so they do not prove what would be published.',
+    first: 'Run the tests first',
+    firstNote: 'if they pass, it is published',
+    now: 'Publish now',
+    nowNote: 'without repeating them',
+  },
   acceptFix: {
     title: '#{issue}: continue from the tests',
     text: 'The branch\'s last commit is taken as the fix and the run continues from the e2e tests.',
@@ -139,6 +147,7 @@ export default {
   deleteWorktree: {
     title: 'Delete the worktree of #{issue}?',
     text: 'Stops its servers and frees disk. The branch and the PR are kept; it can be created again.',
+    textHeld: 'Stops its servers and frees disk. There is no PR yet: the branch and its commits are kept on {machine}, but uncommitted changes are lost. It can be created again.',
     confirm: 'Delete',
   },
   discardMove: {

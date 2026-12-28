@@ -225,6 +225,18 @@ test('ida y vuelta: el WIP de la rama viaja solo, la sesión de allí vuelve y c
   assert.match(git(['status', '--porcelain'], wtA), /^ M other\.txt$/m, 'lo ajeno sigue sin tocar');
 });
 
+test('a task in «Lista en local» does not move: the board says so and origin gets nothing', async () => {
+  const task = await taskOnLocal('sin-publicar', { sessionId: null });
+  Object.assign(task, { state: 'local_ready', localReady: { at: 'x', publish: false } });
+  await assert.rejects(move.moveTask(task.issue, { to: 'box', prewarm: false }), (e) => {
+    assert.equal(e.status, 409);
+    assert.ok(e.blockers.some((b) => b.code === 'local_ready' && /not published/.test(b.text)), JSON.stringify(e.blockers));
+    return true;
+  });
+  assert.equal(task.machine, 'local');
+  assert.equal(git(['ls-remote', 'origin', `refs/heads/${task.branch}`], task.worktreePath).trim(), '');
+});
+
 test('volver a un worktree conservado: se avanza si va por detrás; con commits sin subir bloquea, y descartarlos lo deja como origin', async () => {
   const task = await taskOnLocal('conservado', { sessionId: null });
   const wtA = task.worktreePath;

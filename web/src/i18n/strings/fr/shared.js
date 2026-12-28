@@ -11,13 +11,16 @@ export default {
     testing: { label: 'Tests en cours', hint: 'Playwright de bout en bout' },
     browser_qa: { label: 'QA navigateur', hint: 'comme un testeur, avec vidéo' },
     fix_gaps: { label: 'Fermeture des lacunes', hint: 'corrige ce qui manque avant la PR' },
-    resolving_conflicts: { label: 'Résolution des conflits', hint: 'intègre la branche de base dans celle de la PR et pousse' },
+    resolving_conflicts: { label: 'Résolution des conflits', hint: 'intègre la branche de base et la teste à nouveau' },
+    local_ready: { label: 'Prête en local', hint: 'terminée ; attend ton « Publier la PR »' },
     pr_draft: { label: 'PR brouillon', hint: 'prête à relire' },
     ready: { label: "En attente d'approbation", hint: 'relecteur assigné' },
     waiting_approval: { label: "En attente d'approbation", hint: 'PR ouverte' },
     done: { label: 'Terminée', hint: 'PR fusionnée, fermée sans PR ou issue fermée sur GitHub' },
     error: { label: 'Erreur' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'Publication de la PR…', hint: 'La branche est poussée et la PR brouillon s’ouvre' },
   mode: {
     unconfirmed: { label: 'À confirmer', hint: 'décide avant le démarrage' },
     manual: { label: 'Manuel', hint: 'ne démarre pas toute seule' },
