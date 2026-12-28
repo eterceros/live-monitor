@@ -79,7 +79,8 @@ export const requests = (ctx) => {
   try { return fs.readFileSync(path.join(ctx.repo, 'requests.log'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; }
 };
 
-export function runStop(ctx, args, timeoutMs = 240_000) {
+// Below the 3 min the stub listeners live, so a slow stop cannot pass as a stopped stub.
+export function runStop(ctx, args, timeoutMs = 150_000) {
   return new Promise((resolve, reject) => {
     const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ctx.repo, 'stop.ps1'), ...args],
       { cwd: ctx.repo, env: ctx.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
