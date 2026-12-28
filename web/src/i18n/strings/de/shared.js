@@ -19,6 +19,8 @@ export default {
     done: { label: 'Abgeschlossen', hint: 'PR gemergt, ohne PR geschlossen oder Issue auf GitHub geschlossen' },
     error: { label: 'Fehler' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'PR wird veröffentlicht…', hint: 'Der Branch wird gepusht und der PR-Entwurf geöffnet' },
   mode: {
     unconfirmed: { label: 'Zu bestätigen', hint: 'entscheide vor dem Start' },
     manual: { label: 'Manuell', hint: 'startet nicht von selbst' },

@@ -35,7 +35,8 @@ test('«Detener» stands in the footer of a run with no busy state and heads the
   pin('card.decision.stop', 'Detener');
   assert.match(footer, /\{!busy && <StopButton task=\{task\} busy=\{busy\} onStopTask=\{onStopTask\} \/>\}/);
   assert.match(src, /const stoppable = Boolean\(onStopTask\) && canStopTask\(task, busy\)/);
-  assert.match(src, /if \(count === 0\) return stopRow \|\| null;/);
+  assert.match(src, /const decision = count > 0 && \(/);
+  assert.match(src, /return <>\{decision \|\| stopRow\}\{held\}<\/>;/);
 });
 
 test('Responder is the solid amber button', () => {

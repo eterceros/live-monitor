@@ -18,6 +18,8 @@ export default {
     done: { label: 'Completed', hint: 'PR merged, closed without a PR, or issue closed on GitHub' },
     error: { label: 'Failed' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'Publishing the PR…', hint: 'The branch is being pushed and the draft PR opened' },
   mode: {
     unconfirmed: { label: 'To confirm', hint: 'decide before it starts' },
     manual: { label: 'By hand', hint: 'does not start by itself' },

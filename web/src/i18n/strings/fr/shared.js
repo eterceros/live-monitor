@@ -19,6 +19,8 @@ export default {
     done: { label: 'Terminée', hint: 'PR fusionnée, fermée sans PR ou issue fermée sur GitHub' },
     error: { label: 'Erreur' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'Publication de la PR…', hint: 'La branche est poussée et la PR brouillon s’ouvre' },
   mode: {
     unconfirmed: { label: 'À confirmer', hint: 'décide avant le démarrage' },
     manual: { label: 'Manuel', hint: 'ne démarre pas toute seule' },

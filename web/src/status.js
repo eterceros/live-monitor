@@ -117,8 +117,20 @@ const STOPPED = {
 /** Whether a task in `error` is there because the person stopped its run. */
 export const isStoppedTask = (task) => task?.state === 'error' && task.errorCode === 'stopped';
 
-/** `meta` for a whole task: the state's, except a stopped task's own. */
-export const taskMeta = (task) => (isStoppedTask(task) ? STOPPED : meta(task?.state));
+/** «Publicar PR» at work: the server keeps the state until the PR exists, so the card says it instead. */
+const PUBLISHING = {
+  icon: 'pull-request',
+  tone: 'busy',
+  get label() { return strings().shared.publishing.label; },
+  get hint() { return strings().shared.publishing.hint; },
+};
+
+/** Whether a task held before its PR is being published. Tests asked for first show as tests. */
+export const isPublishingTask = (task) => task?.publishing === true && !task.prNumber
+  && (task.state === 'local_ready' || (task.phase === 'pr' && task.state !== 'error'));
+
+/** `meta` for a whole task: the state's, except a stopped task's own and one being published. */
+export const taskMeta = (task) => (isStoppedTask(task) ? STOPPED : isPublishingTask(task) ? PUBLISHING : meta(task?.state));
 
 /** The step a machine move is on, or failed at, as the card and the move dialog say it. */
 export function moveStepLabel(moving) {

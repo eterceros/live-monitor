@@ -21,6 +21,8 @@ export default {
     done: { label: 'Completada', hint: 'PR mergeado, cerrada sin PR o issue cerrado en GitHub' },
     error: { label: 'Error' },
   },
+  // «Publicar PR» at work, shown instead of the state.
+  publishing: { label: 'Publicando el PR…', hint: 'Se sube la rama y se abre el PR en borrador' },
   mode: {
     unconfirmed: { label: 'Por confirmar', hint: 'decide antes de arrancar' },
     manual: { label: 'Manual', hint: 'no arranca sola' },

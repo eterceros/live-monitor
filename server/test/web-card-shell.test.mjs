@@ -90,7 +90,7 @@ test('the card header uses the shared primitives', () => {
   assert.match(card, /import ExpandButton from '\.\/ui\/ExpandButton\.jsx'/);
   assert.match(card, /import Pill from '\.\/ui\/Pill\.jsx'/);
   assert.match(card, /import Chip from '\.\/ui\/Chip\.jsx'/);
-  assert.match(card, /<Pill tone=\{pillTone\} live=\{busy\} icon=\{info\.icon\}>/);
+  assert.match(card, /<Pill tone=\{pillTone\} live=\{busy \|\| publishing\} icon=\{info\.icon\}/);
 });
 
 test('the waiting pill says nothing false about an unanswered Artifact question', () => {

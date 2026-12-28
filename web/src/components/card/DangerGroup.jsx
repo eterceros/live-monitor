@@ -9,7 +9,7 @@ import { fill } from '../../i18n/index.js';
 // use, and the note says when the button comes back.
 export default function DangerGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { busy, machine, canCloseIssue, closePublishing, closeBlocked, closeWhy } = m;
+  const { working: busy, machine, canCloseIssue, closePublishing, closeBlocked, closeWhy } = m;
   const { onDeleteWorktree, onCloseIssue } = h;
   const canDelete = task.hasWorktree && !busy;
   const lockedWorktree = task.hasWorktree && busy;

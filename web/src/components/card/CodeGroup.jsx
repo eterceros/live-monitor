@@ -91,7 +91,7 @@ export function ReadyButton({ task, m, h }) {
 
 export default function CodeGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, busy } = m;
+  const { gitBusy, inFlight, prList, selectedPr, selectedPrNumber, setSelectedPrNumber, changeRequests, git, behind, unpushed, canPush, working, publishing } = m;
   const { onReviewer, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onMergeMain, onPush, onMergeHelp, onRewrite, onCreateWorktree } = h;
   const [creating, setCreating] = useState(false);
   const showGit = Boolean(git) && !compact;
@@ -110,14 +110,14 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
   // Pull/Push are disabled while the task or a chat turn is working (gitBusy);
   // the note says why once, instead of a dead pair of buttons saying nothing.
   const waitNote = task.chatBusy ? t.card.code.waitChat
-    : busy ? t.card.code.waitTask : null;
+    : publishing ? t.card.code.waitPublish : working ? t.card.code.waitTask : null;
   const files = (n) => plural(n, t.card.code.files);
   const behindNote = git && (behind > 0 || git.conflicts > 0)
     ? [plural(behind, t.card.code.behindMain),
       git.conflicts > 0 && fill(t.card.code.conflictIn, { files: files(git.conflicts) })].filter(Boolean).join(' · ')
     : null;
   const note = showGit ? (waitNote ?? behindNote) : null;
-  const workTitle = task.chatBusy ? t.card.code.workChat : t.card.code.workTask;
+  const workTitle = task.chatBusy ? t.card.code.workChat : publishing ? t.card.code.workPublish : t.card.code.workTask;
 
   return (
     <CardSection title={t.card.code.title} note={note}>

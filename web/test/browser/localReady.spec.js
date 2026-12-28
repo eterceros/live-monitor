@@ -207,6 +207,53 @@ test('while it publishes, sleeps on the quota or a chat works, it cannot be pres
   await expect(button(103)).toBeDisabled();
 });
 
+for (const lang of LOCALES) {
+  test(`${lang}: a publication shows on the card, and closes what the server refuses meanwhile`, async ({ page }) => {
+    const s = textsOf(lang);
+    const { errors } = await openBoard(page, { lang, tasks: [
+      task(101, 'going', { publishing: true, pipelineRunning: true, phase: 'pr', localReady: { at: 'x', publish: true }, branchStatus: { ...git, behind: 2 } }),
+      task(102, 'click just made', { publishing: true, branchStatus: { ...git, behind: 2 } }),
+    ] });
+    for (const issue of [101, 102]) {
+      const c = card(page, issue);
+      const label = s.shared.publishing.label;
+      await expect(c.locator('.tc-head')).toContainText(label);
+      await expect(c.locator('.tc-head')).not.toContainText(s.shared.status.local_ready.label);
+      await expect(c.locator('.tc-foot').getByRole('button', { name: label })).toBeDisabled();
+      await c.locator('.tc-head button').last().click();
+      await expect(c.getByRole('button', { name: label })).toBeDisabled();
+      await expect(c.getByRole('button', { name: label })).toHaveAttribute('title', s.shared.publishing.hint);
+      await expect(c).toContainText(s.card.code.waitPublish);
+      for (const [name, reason] of [[/^Pull/, s.card.code.pullWaitsTask], [/^Rebase/, s.card.code.rewriteWaits]]) {
+        const b = c.getByRole('button', { name });
+        await expect(b).toBeDisabled();
+        await expect(b).toHaveAttribute('title', new RegExp(`^${fill(reason, { work: s.card.code.workPublish }).replace(/[+]/g, '\\+')}`));
+      }
+      await expect(c.locator('.tcx-danger-lock')).toBeVisible();     // the worktree cannot be deleted either
+      await shot(page, `publishing-${issue}-${lang}`);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test(`${lang}: the card and the top bar agree that nothing waits for a decision, as with a draft PR`, async ({ page }) => {
+    const s = textsOf(lang);
+    await openBoard(page, { lang, tasks: [
+      task(101, 'held'),
+      task(102, 'draft', { state: 'pr_draft', prNumber: 4, prUrl: 'u', localReady: undefined }),
+    ] });
+    await expect(page.locator('.kpi-calm')).toContainText(s.kpi.awaitingNone);
+    for (const issue of [101, 102]) {
+      const c = card(page, issue);
+      await c.locator('.tc-head button').last().click();
+      await expect(c.locator('.tc-groups')).toBeVisible();
+      await expect(c.getByText(s.card.decision.title, { exact: true })).toHaveCount(0);
+    }
+    await expect(card(page, 101).getByRole('region', { name: s.shared.status.local_ready.label })
+      .getByRole('button', { name: s.card.decision.publishPr })).toBeEnabled();
+    await shot(page, `agree-${lang}`);
+  });
+}
+
 test('a conflict keeps its two ways out', async ({ page }) => {
   const s = textsOf('es');
   const { sent } = await openBoard(page, { tasks: [task(101, 'x', { branchStatus: { ...git, behind: 2, conflicts: 1, conflictFiles: ['a.js'] } })] });
