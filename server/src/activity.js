@@ -178,7 +178,6 @@ export function findItem(items, predicate) {
 }
 
 const byId = (items, id) => (id ? findItem(items, (i) => i.id === id) : null);
-const byTask = (items, taskId) => (taskId ? findItem(items, (i) => i.taskId === taskId) : null);
 
 function countItems(items) {
   return items.reduce((n, i) => n + 1 + (i.children ? countItems(i.children) : 0), 0);
@@ -306,10 +305,14 @@ export function applyEvent(activity, ev, now = Date.now()) {
     }
 
     case 'task_started': {
-      const item = byId(items, ev.toolUseId);
+      const named = byId(items, ev.toolUseId);
+      // No call named, or one we never saw: the task may have a row already.
+      const item = named ?? taskRows([activity], { taskId: ev.taskId }).target?.item;
       if (item) {
-        item.taskId = ev.taskId;
-        if (ev.background) goesBackground(item);
+        // A cold row has no report here to add to: the board warms it first.
+        if (item.cold) return null;
+        if (ev.runId && item.runId && ev.runId < item.runId) return null;
+        startRun(item, ev, Boolean(named));
         return { item, parentId: parentOf(items, item) };
       }
       if (countItems(items) >= MAX_ITEMS) { activity.dropped += 1; return null; }
@@ -323,35 +326,193 @@ export function applyEvent(activity, ev, now = Date.now()) {
         background: true,
         startedAt: new Date(now).toISOString(),
       };
+      if (ev.runId) fresh.runId = ev.runId;
+      if (ev.taskType) fresh.taskType = ev.taskType;
       items.push(fresh);
       return { item: fresh, parentId: null };
     }
 
-    case 'task_progress': {
-      const item = byTask(items, ev.taskId) ?? byId(items, ev.toolUseId);
-      if (!item) return null;
-      item.progress = ev.summary || ev.description || ev.lastTool || null;
-      return { item, parentId: parentOf(items, item) };
-    }
-
-    case 'task_done': {
-      const item = byTask(items, ev.taskId) ?? byId(items, ev.toolUseId);
-      if (!item || item.cold) return null;
-      if (item.kind === 'agent') {
-        // The subagent's final report, which is the thing worth reading.
-        item.output = tail(ev.summary ?? '');
-      } else if (ev.summary && !item.output) {
-        item.output = tail(ev.summary);
-      }
-      if (ev.outputFile) item.outputFile = ev.outputFile;
-      item.progress = null;
-      finish(item, { completed: 'done', failed: 'error', stopped: 'stopped' }[ev.status] ?? 'done', now);
-      return { item, parentId: parentOf(items, item) };
-    }
+    case 'task_progress':
+    case 'task_done':
+    case 'task_lost':
+    case 'task_back':
+      return applyTaskEvent([activity], ev, now)[0] ?? null;
 
     default:
       return null;
   }
+}
+
+/** Not over yet; a stop that was asked for has not arrived either. */
+const isOpen = (item) => item.status === 'running' || item.status === 'stopping';
+
+/**
+ * A task starts on a row. The row may be finished: a message queued for an
+ * agent that ends before reading it starts a second run, which names the
+ * agent's first call again. Then the row reopens, and what it reported stays:
+ * `addReport` makes the next report go after it.
+ *
+ * The same start can arrive twice, so a named row reopens only for a newer run.
+ * With no call named and no run ids to compare, a start is taken at its word.
+ */
+function startRun(item, ev, named) {
+  const known = Boolean(ev.runId && item.runId);
+  if (!isOpen(item) && item.taskId === ev.taskId && ev.runId !== item.runId) expectAnother(item);
+  if (!isOpen(item) && (known ? ev.runId > item.runId : !named)) {
+    expectAnother(item);
+    reopen(item);
+    // The board follows a background row's file while it runs; an agent's is
+    // its raw transcript, which would replace the report.
+    if (item.kind !== 'agent') delete item.outputFile;
+  }
+  item.taskId = ev.taskId;
+  if (ev.runId) item.runId = ev.runId;
+  if (ev.taskType) item.taskType = ev.taskType;
+  if (ev.background) goesBackground(item);
+}
+
+function reopen(item) {
+  item.status = 'running';
+  item.progress = null;
+  delete item.endedAt;
+  delete item.stopRequestedAt;
+  delete item.unreported;
+}
+
+/** The next report goes after the one in the row, if its last run left one. */
+function expectAnother(item) {
+  if (!item.unreported) item.addReport = true;
+}
+
+/**
+ * The rows an event about a task is for, in the order of `trees` (oldest
+ * first). `open`: those still going. `target`: the one that takes what the
+ * event says.
+ *
+ * One task can have several rows, in several trees: a subagent resumed with a
+ * message keeps its task id, and the call that sent the message becomes a row
+ * of it. So the event is for an open row before a finished one: the row it
+ * names, else the one of its run, else the newest. With none open it is a late
+ * word on a finished row, first of all on those closed without a report
+ * (`unreported`, the ones `task_lost` closed for that run).
+ *
+ * Each run of a task has an id, and they sort in the order the runs opened: a
+ * row of a newer run than the event's is not its business.
+ */
+function taskRows(trees, ev) {
+  const rows = [];
+  const walk = (activity, list, parentId) => {
+    for (const item of list) {
+      const ours = (ev.taskId && item.taskId === ev.taskId) || (ev.toolUseId && item.id === ev.toolUseId);
+      const newer = ev.runId && item.runId && item.runId > ev.runId;
+      if (ours && !newer) rows.push({ activity, item, parentId });
+      if (item.children) walk(activity, item.children, item.id);
+    }
+  };
+  for (const tree of trees) walk(tree, tree.items ?? [], null);
+
+  const open = rows.filter((r) => isOpen(r.item));
+  const unreported = rows.filter(({ item }) => item.unreported && (!ev.runId || !item.runId || item.runId === ev.runId));
+  const among = [open, unreported, rows].find((list) => list.length) ?? [];
+  const target = among.find((r) => ev.toolUseId && r.item.id === ev.toolUseId)
+    ?? among.find((r) => ev.runId && r.item.runId === ev.runId)
+    ?? among.reduce((a, b) => (a && String(a.item.startedAt) > String(b.item.startedAt) ? a : b), undefined);
+  return { open, unreported, target };
+}
+
+/**
+ * A task's progress and end, over every tree of the chat. The end of a task
+ * closes all its open rows: one left behind would spin until the session died.
+ * Returns every row that changed, the one that took the report first.
+ *
+ * `task_lost` is an end nobody reported: the CLI no longer lists the task. Its
+ * open rows close, marked `unreported`, so the real end can still correct them
+ * and `task_back` can reopen them. What hangs under them is not touched: it may
+ * outlive them.
+ */
+function applyTaskEvent(trees, ev, now) {
+  const { open, unreported, target } = taskRows(trees, ev);
+  if (ev.kind === 'task_lost') {
+    for (const { item } of open) {
+      closeRow(item, ev, now);
+      item.unreported = true;
+    }
+    return open;
+  }
+  if (ev.kind === 'task_back') {
+    for (const { item } of unreported) reopen(item);
+    return unreported;
+  }
+  if (!target) return [];
+  const { item } = target;
+  if (ev.kind === 'task_progress') {
+    // A late one, about a run that is over: there is nothing in progress.
+    if (!open.length) return [];
+    item.progress = ev.summary || ev.description || ev.lastTool || null;
+    return [target];
+  }
+  if (item.cold) return [];
+  // The end of a newer run whose start has not arrived: a second report.
+  if (!open.length && ev.runId && item.runId && ev.runId > item.runId) expectAnother(item);
+  takeReport(item, ev.summary ?? '');
+  if (ev.outputFile) item.outputFile = ev.outputFile;
+  const closing = open.length ? open : unreported;
+  const changed = [target, ...closing.filter((r) => r !== target)];
+  for (const row of changed) closeRow(row.item, ev, now);
+  return changed;
+}
+
+function closeRow(item, ev, now) {
+  item.progress = null;
+  // So a late start of the run that just ended does not reopen the row.
+  if (ev.runId && (!item.runId || ev.runId > item.runId)) item.runId = ev.runId;
+  // Nobody said how a lost task ended: `stopped`, as when the session dies.
+  const unsaid = ev.kind === 'task_lost' ? 'stopped' : 'done';
+  finish(item, { completed: 'done', failed: 'error', stopped: 'stopped' }[ev.status] ?? unsaid, now);
+}
+
+/** Puts a task's final report in its row, after the one of an earlier run. */
+function takeReport(item, text) {
+  const before = item.output ?? '';
+  const add = item.addReport && item.kind !== 'bash';
+  delete item.addReport;
+  if (add && before) {
+    if (text) item.output = tail(`${before}\n\n---\n\n${text}`);
+  } else if (item.kind === 'agent' || (text && item.name === 'SendMessage')) {
+    // The subagent's final report, which is the thing worth reading. A message
+    // that resumed an agent only holds «Resuming agent…» until now. The same
+    // end can arrive twice: the report is already there.
+    if (!before.endsWith(text) || !before) item.output = tail(text);
+  } else if (text && !before) {
+    item.output = tail(text);
+  }
+}
+
+const TASK_EVENTS = new Set(['task_progress', 'task_done', 'task_lost', 'task_back']);
+const isTaskEvent = (ev) => TASK_EVENTS.has(ev.kind);
+
+/**
+ * Whether a task's progress or end has an open row to go to. Then its finished
+ * rows are left alone, and a cold one need not be warmed for the event.
+ */
+export function hasOpenRow(trees, ev) {
+  return isTaskEvent(ev) && taskRows(trees, ev).open.length > 0;
+}
+
+/**
+ * Applies one session event to the chat's trees and returns every change, as
+ * `{ activity, item, parentId }`. Most events belong to one tree (`treeFor`);
+ * a task's progress and end are for its rows wherever they are.
+ */
+export function applyToTrees(liveTree, trees, ev, now = Date.now()) {
+  if (isTaskEvent(ev)) {
+    const all = trees.filter((t) => t !== liveTree);
+    if (liveTree) all.push(liveTree);
+    return applyTaskEvent(all, ev, now);
+  }
+  const activity = treeFor(liveTree, trees, ev);
+  const changed = activity ? applyEvent(activity, ev, now) : null;
+  return changed ? [{ activity, ...changed }] : [];
 }
 
 /**
@@ -399,6 +560,7 @@ function finish(item, status, now) {
   item.status = status;
   item.endedAt = new Date(now).toISOString();
   item.elapsed = undefined;
+  delete item.unreported;
 }
 
 function parentOf(items, item) {
@@ -419,7 +581,12 @@ export function summarize(activity) {
   const walk = (list) => { for (const i of list) { all.push(i); if (i.children) walk(i.children); } };
   walk(activity.items);
 
-  const agents = all.filter((i) => i.kind === 'agent');
+  // A resumed agent works in the row of the message that resumed it, which
+  // stands in for the agent's own: one agent, however many rows its task has.
+  const resumed = new Map(all
+    .filter((i) => i.kind !== 'agent' && i.background && i.taskType === 'local_agent' && i.status === 'running')
+    .map((i) => [i.taskId, i]));
+  const agents = [...all.filter((i) => i.kind === 'agent' && !resumed.has(i.taskId)), ...resumed.values()];
   const background = all.filter((i) => i.background && i.kind !== 'agent');
   const running = all.filter((i) => i.status === 'running');
   return {
@@ -447,18 +614,23 @@ export function summarize(activity) {
  * the event's own id is how #937 kept 7 of an agent's 142 calls: the rest
  * arrived after the launching turn ended and were dropped, or landed in a
  * later turn's tree as if the main thread had made them.
+ *
+ * The task id comes last: rows in several trees can share it, and the call an
+ * event names is in only one.
  */
 export function treeFor(liveTree, trees, ev) {
   const keys = [
-    ev.taskId && ((i) => i.taskId === ev.taskId),
     ev.toolUseId && ((i) => i.id === ev.toolUseId),
     ev.id && ((i) => i.id === ev.id),
     ev.parentId && ((i) => i.id === ev.parentId),
+    ev.taskId && ((i) => i.taskId === ev.taskId),
   ].filter(Boolean);
-  const hit = (tree) => Boolean(tree && keys.length && findItem(tree.items ?? [], (i) => keys.some((k) => k(i))));
-  if (hit(liveTree)) return liveTree;
-  for (let n = trees.length - 1; n >= 0; n -= 1) {
-    if (hit(trees[n])) return trees[n];
+  for (const key of keys) {
+    const hit = (tree) => Boolean(tree && findItem(tree.items ?? [], key));
+    if (hit(liveTree)) return liveTree;
+    for (let n = trees.length - 1; n >= 0; n -= 1) {
+      if (hit(trees[n])) return trees[n];
+    }
   }
   return liveTree;
 }
