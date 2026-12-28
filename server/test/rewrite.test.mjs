@@ -13,6 +13,7 @@ const { LocalMachine } = await import('../src/machine.js');
 const { store } = await import('../src/store.js');
 const { settings } = await import('../src/settings.js');
 const { saveProjects } = await import('../src/projects.js');
+const { keyOf } = await import('../src/keys.js');
 const pipeline = await import('../src/pipeline.js');
 const { conflictHooks, pushGate, bringMain, isPublished, carryMarks } = pipeline;
 const { checkRewrite, draftRewriteMessage, runRewrite, rewriteHooks } = await import('../src/rewrite.js');
@@ -751,4 +752,23 @@ test('a branch that could not be put back claims nothing', async () => {
   assert.deepEqual([w.task.fixedAt, w.task.e2ePassedAt], [null, null]);
   assert.ok(w.task.conflictRun.restore.backup, 'the next check tries again');
   await settled(w.task);
+});
+
+test('every way out of a rewrite or a restore tells the boards the task is free', async () => {
+  const w = world();
+  const heard = [];
+  const listen = (t) => { if (t === w.task) heard.push(pipeline.isRunning(keyOf(t))); };
+  store.on('task', listen);
+  try {
+    await assert.rejects(w.run({ head: 'other' }), refusedWith('moved'));
+    assert.equal(heard.at(-1), false, 'refused');
+    heard.length = 0;
+    const head = w.head();
+    w.task.conflictRun = { status: 'interrupted', from: 'pr_draft', restore: { head, backup: 'b' } };
+    await pipeline.restoreInterruptedRebase(w.task);
+    assert.deepEqual([heard.includes(true), heard.at(-1)], [true, false], 'restored');
+    heard.length = 0;
+    await w.run();
+    assert.deepEqual([heard.includes(true), heard.at(-1)], [true, false], 'rewritten');
+  } finally { store.off('task', listen); }
 });

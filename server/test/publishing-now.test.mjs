@@ -11,7 +11,7 @@ const { config } = await import('../src/config.js');
 const { store } = await import('../src/store.js');
 const { saveProjects } = await import('../src/projects.js');
 const { keyOf } = await import('../src/keys.js');
-const { publishLocal, publishHooks, pipelineHooks, isPublishingNow, isRunning } = await import('../src/pipeline.js');
+const { publishLocal, publishHooks, pipelineHooks, isPublishingNow, isRunning, registerChangeRequest, startChangeRequest } = await import('../src/pipeline.js');
 
 const HEAD = '5835cde9aa11bb22cc33';
 const P = 'held';
@@ -76,3 +76,21 @@ test('a click the server turns down leaves nothing publishing', async () => {
   await assert.rejects(publishLocal(keyOf(task)), (e) => e.code === 'TESTS_STALE');
   assert.deepEqual([seen[0], seen.at(-1)], [[true, false], [false, false]]);
 });
+
+for (const [name, run] of [
+  ['ends', async (task) => { store.setState(task, 'pr_draft'); }],
+  ['fails', async () => { throw new Error('no'); }],
+]) {
+  test(`a change request that ${name}: the last thing a board hears is that nothing runs`, async () => {
+    const task = rested({ state: 'pr_draft', localReady: null, prNumber: 9 });
+    registerChangeRequest(task, { reviewId: `r${task.issue}`, author: 'rev', comments: [] }, HEAD);
+    const real = pipelineHooks.runChangeRequest;
+    pipelineHooks.runChangeRequest = run;
+    try {
+      assert.equal(startChangeRequest(keyOf(task), { force: true }), true);
+      await ended(task);
+    } finally { pipelineHooks.runChangeRequest = real; }
+    assert.ok(seen.some(([, on]) => on));
+    assert.deepEqual(seen.at(-1), [false, false]);
+  });
+}

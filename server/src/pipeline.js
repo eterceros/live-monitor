@@ -51,7 +51,7 @@ import { completeReply, newReply, prNumberOf, EXPLANATION_MAX } from './replysha
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
-import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, fallbackPrBody, splitReaderNotes, splitAfterCloses, DEFAULT_PR_HEADINGS } from './prbody.js';
+import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, fallbackPrBody, splitReaderNotes, DEFAULT_PR_HEADINGS } from './prbody.js';
 import { prTemplatesFor } from './pr-template.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
@@ -2594,6 +2594,7 @@ export async function restoreInterruptedRebase(task) {
     });
   } finally {
     running.delete(key);
+    store.touch(task);   // after the release: the card is locked while it runs
   }
 }
 
@@ -7564,10 +7565,7 @@ export async function composePrBody(task, issue) {
     }
     // The first draft already closes its issue: the line is appended when the
     // session left it out, instead of costing a round trip over three words.
-    const whole = body ? ensureClosesLine(body, issue.number) : body;
-    // In the default format the closing line is the last one, so text after it
-    // is probably not the PR's. It is asked about once, and never published.
-    const { body: closed, tail } = templates.length ? { body: whole, tail: null } : splitAfterCloses(whole, issue.number);
+    const closed = body ? ensureClosesLine(body, issue.number) : body;
     problems = [
       ...prBodyProblems(closed, issue.number),
       ...(split.inside ? ['lleva notas para la persona en medio del cuerpo: quítalas, porque todo lo que devuelves se publica'] : []),
@@ -7576,10 +7574,6 @@ export async function composePrBody(task, issue) {
       ...(closed ? publishProblems(closed, { maxChars: 60_000, language: prLanguageOf(task) }) : []),
     ];
     const structure = closed && !problems.length ? structureProblems(closed, headingSets) : [];
-    if (tail && !problems.length) {
-      if (attempt === 2) store.addLog(task, stage, `the text after the closing line is not published: ${tail.slice(0, 1500)}`);
-      else structure.push(`hay texto después de la línea \`Closes #${issue.number}\`, que es la última: quítalo si no es del PR, o ponlo antes de esa línea si lo es`);
-    }
     const accept = (text) => {
       const finalBody = withVerificationNote(task, text);
       task.prBody = finalBody;
@@ -11362,6 +11356,7 @@ export function startChangeRequest(issue, { force = false } = {}) {
     })
     .finally(() => {
       running.delete(key);
+      store.touch(task);   // after the release: the card is locked while it runs
       tick();
     });
   return true;

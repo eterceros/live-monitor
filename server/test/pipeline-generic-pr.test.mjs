@@ -290,16 +290,20 @@ test('composePrBody: notes for the person at the end are logged and not publishe
   } finally { sdk.restore(); }
 });
 
-test('composePrBody: unlabelled text after the closing line is asked about once and never published', async () => {
-  const task = taskOf('suite');
-  const good = `${GOOD_BODY}\nCloses #${task.issue}`;
-  const chatty = `${good}\n\n---\n\nI left the attribution line out.\n`;
-  const sdk = fakeSdk([chatty, chatty]);
-  try {
-    const body = await composePrBody(task, issueOf(task));
-    assert.equal(sdk.state.prompts.length, 2);
-    assert.equal(body.trim(), good);
-  } finally { sdk.restore(); }
+test('composePrBody: what a project puts after the closing line is published, with no second call', async () => {
+  for (const tail of [
+    'Reviewed under the team policy.', '[docs]: https://example.com/docs', '[^1]: Measured on staging.',
+    '<!-- checklist: done -->', 'Depends on PR #5',
+  ]) {
+    const task = taskOf('suite');
+    const whole = `${GOOD_BODY}\nCloses #${task.issue}\n\n${tail}`;
+    const sdk = fakeSdk([whole]);
+    try {
+      const body = await composePrBody(task, issueOf(task));
+      assert.equal(sdk.state.prompts.length, 1, tail);
+      assert.equal(body.trim(), whole);
+    } finally { sdk.restore(); }
+  }
 });
 
 test('composePrBody: notes in the middle of the body, twice, give the usual body', async () => {

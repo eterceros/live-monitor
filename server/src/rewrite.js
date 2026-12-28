@@ -269,7 +269,10 @@ export async function runRewrite(task, { message, head, remoteSha = null, confir
     tellSiblings(task, null, `El tablero ha reescrito la rama \`${branch}\`: sus commits son ahora uno solo (\`${next.slice(0, 8)}\`) encima de \`origin/${base}\`. Los SHA anteriores ya no están en la rama; no los recuperes ni los mezcles.`);
     store.touch(task);
     return { head: next, backup };
-  }).finally(() => markRunning(key, false));
+  }).finally(() => {
+    markRunning(key, false);
+    store.touch(task);   // after the release: the card is locked while it runs
+  });
 
   if (result.resolve) {
     if (!startRewriteResolution(task, result.resolve, result.at.mainSha)) throw refuse('busy', 'the task is working');
