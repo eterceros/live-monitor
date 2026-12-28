@@ -79,7 +79,6 @@ export default function RewriteDialog({ task, onClose }) {
       onDismiss={working ? null : onClose}
       footer={(
         <>
-          <span className="modal-caption">{t.caption}</span>
           <span className="modal-spacer" />
           <button type="button" className="btn btn-ghost btn-md" onClick={onClose} disabled={working}>{facts ? t.cancel : t.close}</button>
           {facts && (
@@ -105,6 +104,7 @@ export default function RewriteDialog({ task, onClose }) {
             {facts.behind > 0 && <li>{fill(plural(facts.behind, t.behind), { base: facts.base })}</li>}
             {facts.conflicts?.length > 0 && <li className="rewrite-conflicts">{plural(facts.conflicts.length, t.conflicts)}</li>}
             {!facts.published && <li>{t.local}</li>}
+            <li>{t.caption}</li>
           </ul>
           <label className="pr-title-label" htmlFor={`rewrite-message-${task.issue}`}>{t.messageLabel}</label>
           <textarea
