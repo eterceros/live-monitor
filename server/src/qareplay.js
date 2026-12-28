@@ -1,7 +1,7 @@
 import { qaHelpers, qaRunMark } from './qa.js';
 import { ensureStackRunning, stackPids, stopStack } from './stack.js';
 import { openSide, closeSide } from './stack-side.js';
-import { forgetSide, rememberProcesses, rememberSide, sidesCleaned } from './qasides.js';
+import { forgetSide, rememberProcesses, rememberSide, freeFolder } from './qasides.js';
 import { removeWorktree } from './worktree.js';
 import { removeTaskDocker } from './taskdocker.js';
 import { taskTmpDir } from './taskenv.js';
@@ -261,9 +261,9 @@ async function replayBothSides(ctx, task) {
   if (sha === head) return { base, problem: { code: 'no_changes', detail: null } };
 
   const dir = machine.path.join(machine.worktreeRoot, `qa-compare-${task.issue}`);
-  await sidesCleaned();
   const { side, key } = openSide(task, { worktreePath: dir, label: 'before/after' });
   const out = { base };
+  let made = false;
   const stop = async () => {
     while (side.stack?.status === 'starting') await new Promise((r) => { setTimeout(r, 1000); });
     if (side.stack) await replayHooks.stopStack(key);
@@ -272,6 +272,8 @@ async function replayBothSides(ctx, task) {
     try {
       await stop().catch((e) => log(`⚠️ could not stop the second copy of the app: ${e.message}`));
       if (side.composeProjects) await removeTaskDocker(side, machine, dir, { projects: side.composeProjects[machine.name] ?? [], log }).catch(() => {});
+      // Not made: the folder is somebody else's, who took the name meanwhile.
+      if (!made) return;
       await replayHooks.removeWorktree(machine, dir);
       forgetSide(key);
       await machine.fs.rm(taskTmpDir(machine, dir), { retries: 3 });
@@ -282,9 +284,11 @@ async function replayBothSides(ctx, task) {
     }
   };
   try {
-    // Left by a board that stopped halfway.
-    await replayHooks.removeWorktree(machine, dir);
+    await freeFolder(key, machine, dir, log);
+    // Deleted by hand, git may still have it registered.
+    await git(machine, ['worktree', 'prune'], machine.repoPath);
     await git(machine, ['worktree', 'add', '--detach', dir, sha], machine.repoPath);
+    made = true;
     // Only what a crash leaves depends on it, so it stops nothing.
     const unwritten = (e) => log(`⚠️ a board crash would leave ${dir} behind: ${e.message}`);
     await rememberSide(key, side, machine).catch(unwritten);

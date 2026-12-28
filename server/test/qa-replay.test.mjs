@@ -194,7 +194,21 @@ test('before/after: base then task, each from a clean copy on the same second se
   assert.deepEqual(w.runs.map((x) => x.name), ['board-phone-light-before.config.ts', 'board-phone-light-after.config.ts']);
   assert.ok(w.runs.every((x) => x.url === 'http://127.0.0.1:2'));
   const order = w.calls.map((c) => c.split(' ')[0]);
-  assert.deepEqual(order, ['merge-base', 'remove', 'worktree', 'start', 'stop', 'checkout', 'clean', 'start', 'stop', 'remove']);
+  assert.deepEqual(order, ['merge-base', 'worktree', 'worktree', 'start', 'stop', 'checkout', 'clean', 'start', 'stop', 'remove']);
+});
+
+test('a folder of that name this board did not make stops the comparison and is not deleted', async () => {
+  const w = world({ git: { 'merge-base': 'base' } });
+  const dir = path.join(path.dirname(path.dirname(w.qaDir)), `qa-compare-${path.basename(w.qaDir)}`);
+  mkdirSync(dir);
+  writeFileSync(path.join(dir, 'theirs.txt'), 'x');
+  const r = await w.go({ compare: true });
+  assert.equal(r.problem.code, 'side_failed');
+  assert.match(r.problem.detail, /already there: nothing proves that this board made it/);
+  assert.ok(existsSync(path.join(dir, 'theirs.txt')));
+  assert.equal(w.calls.includes('remove'), false);
+  assert.deepEqual(r.variants[0].after, { status: 'ok' }, 'the task is still captured on its own servers');
+  assert.equal((await w.go({ compare: true })).problem.code, 'side_failed', 'and it is not left as «still closing»');
 });
 
 test('a base that does not start leaves the reason, and the task is still captured on its own servers', async () => {
