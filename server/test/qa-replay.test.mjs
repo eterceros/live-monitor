@@ -19,7 +19,7 @@ const { config } = await import('../src/config.js');
 const { saveProjects } = await import('../src/projects.js');
 const { localMachine } = await import('../src/machine.js');
 const { keyOf } = await import('../src/keys.js');
-const { gitBusyReason, qaHooks, qaInfo, qaPanelInfo, startPhoneReplay, stopQa, runBrowserQa, deleteWorktree } = await import('../src/pipeline.js');
+const { gitBusyReason, qaHooks, qaInfo, qaPanelInfo, startPhoneReplay, stopQa, runBrowserQa, deleteWorktree, bringMain } = await import('../src/pipeline.js');
 
 const DIR = tempDir('hfsmon-qa-replay-');
 const CHECKOUT = path.join(DIR, 'app');
@@ -31,6 +31,7 @@ before(() => {
   saveProjects([
     { id: 'hfs', name: 'hfs', repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot, repo: null, assignee: 'nobody', reviewer: null, overrides: {} },
     { id: 'app', name: 'app', repoPath: CHECKOUT, worktreeRoot: WT_ROOT, repo: 'acme/app', assignee: 'nobody', reviewer: null, overrides: { e2e: null, stack: null, qa: null } },
+    { id: 'suite', name: 'suite', repoPath: CHECKOUT, worktreeRoot: WT_ROOT, repo: 'acme/suite', assignee: 'nobody', reviewer: null, overrides: { e2e: { relativeCwd: 'web/e2e' }, stack: null, qa: null } },
   ]);
 });
 afterEach(() => {
@@ -101,9 +102,9 @@ const FAILS = '  1) board-phone.spec.ts:9:5 › q2+q3 — filter ───\n\n  
 
 let n = 9810;
 /** A task whose Browser QA passed; q1 was carried, so the last spec only has q2 and q3. `shots` is what each run captures. */
-function passed({ head = TESTED, shots = ['q2-list', 'q3-open'], result = { ok: true, stdout: '', stderr: '' } } = {}) {
+function passed({ project = 'app', head = TESTED, shots = ['q2-list', 'q3-open'], result = { ok: true, stdout: '', stderr: '' } } = {}) {
   n += 1;
-  const task = store.addTask({ number: n, title: 't', labels: [], url: `https://x/${n}`, closed: false }, 'app');
+  const task = store.addTask({ number: n, title: 't', labels: [], url: `https://x/${n}`, closed: false }, project);
   const qaDir = path.join(WT_ROOT, '.qa', String(n));
   mkdirSync(path.join(qaDir, 'results'), { recursive: true });
   writeFileSync(path.join(qaDir, 'qa.spec.ts'), "test('q2+q3 — filter', () => { evidence(page, 'q2-list'); page.goto('http://localhost:9001/'); });\n");
@@ -121,11 +122,14 @@ function passed({ head = TESTED, shots = ['q2-list', 'q3-open'], result = { ok: 
     },
   });
   mkdirSync(task.worktreePath, { recursive: true });
-  localMachine().exec = async (_file, args = []) => ({
-    ok: true, code: 0, stderr: '',
-    stdout: `${args.includes('--git-common-dir') ? path.join(CHECKOUT, '.git') : args.includes('HEAD') ? head : ''}\n`,
-  });
-  const w = { task, qaDir, shots, result, runs: [], started: 0 };
+  const w = { task, qaDir, shots, result, runs: [], started: 0, asked: 0 };
+  localMachine().exec = async (_file, args = []) => {
+    w.asked += 1;
+    return {
+      ok: true, code: 0, stderr: '',
+      stdout: `${args.includes('--git-common-dir') ? path.join(CHECKOUT, '.git') : args.includes('HEAD') ? head : ''}\n`,
+    };
+  };
   qaHooks.stackAvailability = async () => ({ state: 'yes', stack: {}, reason: null });
   qaHooks.ensureStackRunning = async () => { w.started += 1; return RUNNING; };
   replayHooks.resolve = async () => 'nm';
@@ -207,8 +211,29 @@ test('a run without captures keeps the last good ones; a good one takes their pl
 
 test('a browser that is not installed falls back to Chrome, then says so', async () => {
   const w = passed({ shots: [], result: { ok: false, stdout: "Error: browserType.launch: Executable doesn't exist at x", stderr: '' } });
+  w.during = () => new Promise((r) => { setTimeout(r, 30); });
   assert.equal((await w.go()).error.code, 'no_browser');
   assert.deepEqual(w.runs.map((r) => /channel: "chrome"/.test(r.text)), [false, true]);
+  const [first, second] = w.runs.map((r) => ({ killed: r.timeoutMs, own: Number(/globalTimeout: (\d+)/.exec(r.text)[1]) }));
+  assert.ok(first.killed <= 60 * 60_000 && second.killed < first.killed, 'the second try only has what the first left');
+  assert.ok(first.own < first.killed && second.own < second.killed, 'Playwright ends by itself before it is killed');
+});
+
+test('it runs where the session ran it: the folder of the suite', async () => {
+  const w = passed({ project: 'suite' });
+  await w.go();
+  assert.equal(w.runs[0].cwd, path.join(w.task.worktreePath, 'web', 'e2e'));
+});
+
+test('a pass from before its servers were recorded is played only when its spec writes no address down', async () => {
+  const w = passed();
+  delete w.task.qa.servers;
+  assert.deepEqual(await refusal(w.task), [409, 'qa_no_spec']);
+  const { phone } = await qaPanelInfo(w.task);
+  assert.deepEqual([phone.hasSpec, phone.blocked], [false, 'qa_no_spec']);
+  assert.deepEqual([w.started, w.runs.length], [0, 0]);
+  writeFileSync(path.join(w.qaDir, 'qa.spec.ts'), "test('q2+q3', () => { page.goto('/'); page.goto('https://example.com/a'); });\n");
+  assert.equal((await w.go()).result.status, 'complete');
 });
 
 test('«Stop» ends it, shows «stopping» meanwhile, and keeps the earlier captures', async () => {
@@ -251,15 +276,17 @@ test('refused, each with its code, without touching anything', async () => {
   assert.deepEqual(await refusal(w.task), [503, 'qa_stack_unknown']);
 });
 
-test('while it runs the worktree is not deleted and Browser QA does not start', async () => {
+test('while it runs the worktree is not deleted, main is not merged into it and Browser QA does not start', async () => {
   const w = passed();
   let seen;
   w.during = async () => {
     seen = await Promise.all([deleteWorktree(keyOf(w.task)), runBrowserQa(keyOf(w.task))].map((p) => p.then(() => 'ran', (e) => e.message)));
+    seen.push((await bringMain(w.task)).blocked);
   };
   await w.go();
   assert.match(seen[0], /Browser QA is running/);
   assert.match(seen[1], /phone captures are being taken/);
+  assert.equal(seen[2], 'Browser QA is running');
   assert.ok(existsSync(w.task.worktreePath));
 });
 
@@ -270,4 +297,25 @@ test('the panel knows before any run: the tested commit, whether the code moved 
   w.task.qa.passedAt = 'bbbb222';
   const { phone } = await qaPanelInfo(w.task);
   assert.deepEqual([phone.codeChanged, phone.appRunning], [false, true]);
+});
+
+test('polling does not ask the machine each time, and does not wait for a silent one', async () => {
+  const w = passed();
+  await qaPanelInfo(w.task);
+  const { asked } = w;
+  assert.ok(asked > 0);
+  for (let i = 0; i < 5; i += 1) assert.equal((await qaPanelInfo(w.task)).phone.head, TESTED);
+  assert.equal(w.asked, asked);
+
+  const silent = passed();
+  let answer;
+  localMachine().exec = () => new Promise((resolve) => { answer = () => resolve({ ok: true, code: 0, stdout: `${TESTED}\n`, stderr: '' }); });
+  const { phone } = await qaPanelInfo(silent.task);
+  assert.deepEqual([phone.head, phone.hasSpec, phone.codeChanged, phone.blocked], [null, null, null, null]);
+  const t0 = Date.now();
+  await qaPanelInfo(silent.task);
+  assert.ok(Date.now() - t0 < 500, 'the next poll does not wait again');
+  answer();
+  await new Promise((r) => { setImmediate(r); });
+  assert.deepEqual([(await qaPanelInfo(silent.task)).phone.head], [TESTED]);
 });

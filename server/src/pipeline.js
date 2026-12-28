@@ -7223,28 +7223,55 @@ function phoneRefusal(task) {
   return null;
 }
 
-/** Whether the spec of the last pass is still where that pass ran. After a move it is on the other machine. */
+/** An address with its server written down: on this machine, or any with a port. */
+const FIXED_SERVER = /https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|[^/\s'"`]+:\d)/i;
+
+/**
+ * Whether the spec of the last pass can be played again: it is still where that
+ * pass ran (after a move it is on the other machine), and it finds its servers. A
+ * pass from before `servers` was kept does not say whose an address in its spec
+ * was, and that port may be another task's by now.
+ */
 async function hasRecordedSpec(task, machine) {
-  const { dir, machine: recordedOn } = task.qa ?? {};
-  return Boolean(dir) && recordedOn === machine.name && machine.fs.exists(machine.path.join(dir, 'qa.spec.ts'));
+  const { dir, machine: recordedOn, servers } = task.qa ?? {};
+  if (!dir || recordedOn !== machine.name) return false;
+  const file = machine.path.join(dir, 'qa.spec.ts');
+  if (!(await machine.fs.exists(file))) return false;
+  return Boolean(servers) || !FIXED_SERVER.test(await machine.fs.readFile(file, 'utf8'));
+}
+
+// What the panel asks the machine, by task: the panel polls, and a poll must
+// neither start a git each time nor wait for a machine that went silent.
+const panelReads = new WeakMap();
+const PANEL_READ_MS = 10_000;
+const PANEL_WAIT_MS = 1500;
+const UNREAD = { head: null, hasSpec: null };
+
+/** `{ head, hasSpec }`, at most `PANEL_READ_MS` old, or the last known while the machine takes its time. */
+async function panelRead(task) {
+  const about = [task.machine, task.worktreePath, task.qa.runId, task.qa.passedAt].join(' ');
+  let read = panelReads.get(task);
+  if (read?.about !== about) panelReads.set(task, read = { about, value: UNREAD, at: 0, since: 0, pending: null });
+  if (!read.pending && Date.now() - read.at >= PANEL_READ_MS) {
+    read.since = Date.now();
+    read.pending = (async () => {
+      const machine = machineOf(task);
+      const [head, hasSpec] = await Promise.all([headCommit(machine, task.worktreePath).catch(() => null), hasRecordedSpec(task, machine)]);
+      return { head, hasSpec };
+    })().catch(() => UNREAD).then((value) => Object.assign(read, { value, at: Date.now(), pending: null }));
+  }
+  if (read.pending) await Promise.race([read.pending, sleep(read.since + PANEL_WAIT_MS - Date.now())]);
+  return read.value;
 }
 
 /**
  * `qaInfo` plus what the panel says of the phone captures before they are taken.
- * `head`, `codeChanged` and `hasSpec` are null when the machine did not answer.
+ * `head`, `codeChanged` and `hasSpec` are null when the machine did not answer (`panelRead`).
  */
 export async function qaPanelInfo(task) {
   const testedCommit = task.qa?.passedAt ?? null;
-  let head = null;
-  let hasSpec = false;
-  if (task.qa?.results?.verdict === 'pass' && task.worktreePath) {
-    try {
-      const machine = machineOf(task);
-      [head, hasSpec] = await Promise.all([headCommit(machine, task.worktreePath).catch(() => null), hasRecordedSpec(task, machine)]);
-    } catch {
-      hasSpec = null;
-    }
-  }
+  const { head, hasSpec } = task.qa?.results?.verdict === 'pass' && task.worktreePath
+    ? await panelRead(task) : { head: null, hasSpec: false };
   const blocked = phoneRefusal(task)?.[1] ?? (hasSpec === false ? 'qa_no_spec' : null);
   return {
     ...qaInfo(task),
@@ -7280,7 +7307,7 @@ export async function startPhoneReplay(issue) {
     const machine = machineOf(task);
     if (!(await isProjectWorktree(machine, task.worktreePath))) throw refused('This task has no worktree', 'qa_no_worktree');
     if (!(await hasRecordedSpec(task, machine))) {
-      throw refused(`The recorded steps of the last Browser QA are not on ${machine.name}: run Browser QA again`, 'qa_no_spec');
+      throw refused(`The recorded steps of the last Browser QA cannot be played again on ${machine.name}: run Browser QA again`, 'qa_no_spec');
     }
     const commit = await headCommit(machine, task.worktreePath);
     ended = runWithControl(ctl, () => replayOnPhone(task, {
