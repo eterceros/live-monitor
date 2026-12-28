@@ -10,10 +10,11 @@ import path from 'node:path';
  *
  * Never rejects. Besides the command's own exit code, `code` can be: -1 could
  * not run, -2 timed out, -3 the caller went away (`signal` aborted, e.g. the
- * board disconnected from the runner).
+ * board disconnected from the runner). `killTree`: on Windows too, a timeout or
+ * an abort also ends what the command started (elsewhere it always does).
  */
-export function run(file, args, { cwd, onLine, timeoutMs = 10 * 60 * 1000, env, signal } = {}) {
-  return throttled(file, args, cwd, () => execute(file, args, false, { cwd, onLine, timeoutMs, env, signal }));
+export function run(file, args, { cwd, onLine, timeoutMs = 10 * 60 * 1000, env, signal, killTree } = {}) {
+  return throttled(file, args, cwd, () => execute(file, args, false, { cwd, onLine, timeoutMs, env, signal, killTree }));
 }
 
 /**
@@ -93,8 +94,8 @@ function throttled(file, args, cwd, spawnIt) {
 }
 
 /** Run a fixed command string through the shell (needed for npm.cmd on Windows). */
-export function runShell(command, { cwd, onLine, timeoutMs = 10 * 60 * 1000, env, signal } = {}) {
-  return execute(command, [], true, { cwd, onLine, timeoutMs, env, signal });
+export function runShell(command, { cwd, onLine, timeoutMs = 10 * 60 * 1000, env, signal, killTree } = {}) {
+  return execute(command, [], true, { cwd, onLine, timeoutMs, env, signal, killTree });
 }
 
 /**
@@ -211,7 +212,7 @@ function gitBashMissing() {
     + 'Instala Git for Windows o define CLAUDE_CODE_GIT_BASH_PATH con la ruta completa de bash.exe.';
 }
 
-function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal }) {
+function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal, killTree = false }) {
   return new Promise((resolve) => {
     const posix = process.platform !== 'win32';
     // `env` is what the caller adds, over the environment of the machine the
@@ -230,7 +231,7 @@ function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal }
       stdio: ['ignore', 'pipe', 'pipe'],
       // Its own process group, so a kill reaches whatever the command itself
       // spawned (`sh -c '…; sleep'`, the `cargo test` under `opencode run`).
-      // Windows keeps killing the direct child only. Side effect: a runner
+      // Windows kills the direct child only, unless `killTree`. Side effect: a runner
       // started by hand from a terminal no longer forwards Ctrl-C to running
       // children (the systemd unit is unaffected).
       detached: posix,
@@ -240,6 +241,12 @@ function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal }
     let err = '';
     let ended = null; // 'timeout' | 'abort'
     const kill = () => {
+      if (killTree && !posix && child.pid) {
+        const tk = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        // Whatever it could not do, at least the child itself.
+        for (const ev of ['exit', 'error']) tk.on(ev, () => { child.kill('SIGKILL'); });
+        return;
+      }
       try { if (posix && child.pid) process.kill(-child.pid, 'SIGKILL'); else child.kill('SIGKILL'); }
       catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
     };

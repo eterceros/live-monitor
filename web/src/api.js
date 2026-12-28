@@ -249,6 +249,7 @@ export const api = {
   generateDemo: (project, issue) => send(`${T(project, issue)}/demo`),
   qa: (project, issue) => get(`${T(project, issue)}/qa`),
   runQa: (project, issue) => send(`${T(project, issue)}/qa/run`),
+  runQaPhone: (project, issue) => send(`${T(project, issue)}/qa/phone`),
   stopQa: (project, issue) => send(`${T(project, issue)}/qa/stop`),
   setBrowserQa: (project, issue, mode) => send(`${T(project, issue)}/browser-qa`, { mode }),
   // The demo phase, per task: 'auto' | 'on' | 'off'. `auto` follows the

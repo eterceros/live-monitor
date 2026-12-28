@@ -66,6 +66,14 @@ before(async () => {
   writeFileSync(path.join(dataDir, 'tasks.json'), JSON.stringify({ 5: task(5, 'en hfs') }));
   writeFileSync(path.join(dataDir, 'tasks.docs.json'), JSON.stringify({
     5: task(5, 'en docs'),
+    // A board that died while it took the phone captures of a Browser QA that passed.
+    7: {
+      ...task(7, 'phone'), state: 'done', worktreePath: path.join(dir, 'none'), qaBusy: true,
+      qa: {
+        ui: true, dir: path.join(dir, 'qa7'), machine: 'local', passedAt: 'abc', results: { verdict: 'pass', steps: [] },
+        replay: { running: { trigger: 'manual', commit: 'abc', testedCommit: 'abc', startedAt: 'x', stepsDone: 1, stepsTotal: 2 }, error: null, result: { status: 'complete', id: 'old' } },
+      },
+    },
     6: { ...task(6, 'waits'), state: 'local_ready', branch: 'fix/6-waits', worktreePath: path.join(dir, 'none'), localReady: { at: '2026-12-01T00:00:00.000Z', publish: false } },
   }));
   writeFileSync(path.join(dataDir, 'projects.json'), JSON.stringify([project('hfs', one), project('docs', two)]));
@@ -252,4 +260,26 @@ test('the publish and push routes refuse, with a code, what cannot go', async ()
   const waiting = body.tasks.find((t) => t.project === 'docs' && t.issue === 6);
   assert.equal(waiting.state, 'local_ready');
   assert.equal(waiting.localReady.publish, false);
+});
+
+test('phone captures: a restart ends the run it cut and keeps the earlier result; the routes answer with their codes', async () => {
+  const at = '/api/projects/docs/tasks/7/qa';
+  const { body } = await call('GET', at);
+  assert.deepEqual([body.busy, body.qa.runError, body.qa.results.verdict, body.qa.passedAt], [false, undefined, 'pass', 'abc']);
+  const { running, error, result } = body.qa.replay;
+  assert.deepEqual([running, error.code, error.trigger, result], [null, 'interrupted', 'manual', { status: 'complete', id: 'old' }]);
+  assert.equal(body.phone.blocked, 'qa_no_spec');
+  const refused = await call('POST', `${at}/phone`);
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.code, /^qa_no_/);
+  assert.equal((await call('POST', `${at}/stop`)).body.code, 'qa_not_running');
+});
+
+test('qaPhone: global, and a project says otherwise or follows again', async () => {
+  const get = async () => (await call('GET', '/api/settings')).body;
+  assert.equal((await get()).qaPhone, false);
+  await call('POST', '/api/projects/docs/settings', { qaPhone: true });
+  assert.deepEqual([(await get()).qaPhone, (await get()).projects.docs.qaPhone], [false, true]);
+  await call('POST', '/api/projects/docs/settings', { qaPhone: null });
+  assert.equal((await get()).projects?.docs?.qaPhone, undefined);
 });

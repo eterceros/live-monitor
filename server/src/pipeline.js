@@ -90,6 +90,7 @@ import {
   splitPlan, carryFor, manualQaRecord, qaRunMark, mergeQaResults, nextCarry, previousAttemptSection, scenariosOf, SUGGESTED_SCENARIOS,
   evidenceTakenAt, withTakenAt, isEvidenceFile,
 } from './qa.js';
+import { AUTO_MINUTES, replayQa } from './qareplay.js';
 import { withRun, newRunId } from './runs.js';
 import { opencodeMcpServers } from './opencode.js';
 import { BOARD_TOOL_NAMES, boardMcpServers } from './boardlogs.js';
@@ -2229,6 +2230,8 @@ export function gitBusyReason(task, { mine = false } = {}) {
   if (ACTIVE_STATES.includes(task.state) || (!mine && running.has(keyOf(task)))) return 'the task is working';
   if (isChatBusy(task)) return 'a chat turn is in progress';
   if (task.demoBusy) return 'the demo steps are being generated';
+  // Its marks name the commit it runs on, and its evidence is written in this worktree.
+  if (task.qaBusy) return 'Browser QA is running';
   if ((task.changeRequests ?? []).some((c) => crDrafting.has(c.reviewId) || c.draftReplies?.some((r) => r.rewriting))) {
     return 'review replies are being drafted';
   }
@@ -6420,7 +6423,9 @@ async function waitForManualQa(task) {
   if (!pending) return;
   // A run that will not do Browser QA has nothing to read from that pass.
   if (!qaWanted(task)) return;
-  store.addLog(task, 'qa', 'a Browser QA run started from the card is in progress on this task: waiting for it to end before deciding on this phase');
+  store.addLog(task, 'qa', manualStops.get(keyOf(task))?.phone
+    ? 'the phone captures of the last Browser QA are being taken: waiting for them to end before deciding on this phase'
+    : 'a Browser QA run started from the card is in progress on this task: waiting for it to end before deciding on this phase');
   // «Detener» ends the wait: the click's pass may take twenty-five minutes.
   const signal = runSignal(task);
   const stopped = () => (signal?.reason instanceof StoppedByUser ? signal.reason : new StoppedByUser());
@@ -6439,11 +6444,11 @@ async function waitForManualQa(task) {
   }
   // The click's pass was stopped: the person wants no more Browser QA now, so
   // this run stops too instead of starting a pass of its own.
-  if (click?.stopped && wouldRunQa(task, runStops.get(key))) {
+  if (click?.stopped && !click.phone && wouldRunQa(task, runStops.get(key))) {
     stopWaitingPipeline(task);
     throw new StoppedByUser();
   }
-  store.addLog(task, 'qa', 'the Browser QA run from the card ended; the pipeline goes on with what it left');
+  store.addLog(task, 'qa', `${click?.phone ? 'the phone captures' : 'the Browser QA run from the card'} ended; the pipeline goes on with what it left`);
 }
 
 // Where the `delegate` tool's OpenCode permission preset is written for a
@@ -6694,7 +6699,7 @@ export function forcedQaPlan(plan, initial) {
 
 /**
  * One full QA pass: stack up, refined plan, live exploration plus spec, videos
- * condensed, results stored. Returns `{ verdict, failing }`, or null when the
+ * condensed, results stored. Returns `{ verdict, failing, services }`, or null when the
  * issue turns out to have no UI side, no plan could be had, or there are no
  * usable servers (each logged as what it is) — or, with `manual` (the button),
  * throws why instead of that `null`. Throws in the pipeline when the task's
@@ -6705,7 +6710,7 @@ async function runQaOnce(task, issue, { manual = false, state = null, trigger = 
   // that is skipped or refused is in the history too; its id is the pass's
   // `runId` (evidence URLs, the session's run mark), and every log line the
   // pass writes is tagged with it.
-  return withRun(task, { kind: 'qa', trigger: trigger ?? (manual ? 'button' : 'pipeline'), id: newRunId(), machine: runMachineOf(task) },
+  const outcome = await withRun(task, { kind: 'qa', trigger: trigger ?? (manual ? 'button' : 'pipeline'), id: newRunId(), machine: runMachineOf(task) },
     async (record) => {
       const progress = { current: null };
       const ctl = controlOf(task);
@@ -6730,6 +6735,18 @@ async function runQaOnce(task, issue, { manual = false, state = null, trigger = 
       onChange: (t) => store.touch(t),
       onEnd: logRunEnd,
     });
+  // The same spec on a phone: no model, and the verdict does not depend on it.
+  // Waited for, because what comes next in the run (closing gaps, the merge of
+  // main) changes the code and the app it is looking at; so its time is short.
+  // Once the pass is closed and on disk: a board that dies meanwhile must not
+  // lose, and pay again for, a session that had ended.
+  if (outcome?.verdict === 'pass' && settings.qaPhoneFor(task.project) && !stopRequested(task)) {
+    store.flush();
+    await replayOnPhone(task, {
+      machine: machineOf(task), commit: task.qa.passedAt, trigger: 'auto', totalMinutes: AUTO_MINUTES, servers: async () => outcome.services,
+    });
+  }
+  return outcome;
 }
 
 /**
@@ -6758,6 +6775,18 @@ function failedRunVerdict(task, e) {
   if (cutByStop(e, controlOf(task))) return { outcome: 'stopped', code: 'stopped', message: e?.message ?? null };
   if (e instanceof PausedForMode) return { outcome: 'stopped', code: 'paused', message: e.message };
   return { outcome: 'error', code: e?.code ?? null, message: e?.message ?? String(e) };
+}
+
+/** Why the servers `stackAvailability` found cannot be tested, as `[line, code, status]`, or null. */
+function unusableServers(task, servers) {
+  if (servers.state === 'no') {
+    return [`this project defines no config.stack and there is no stack recipe on ${task.machine ?? 'local'}: Browser QA does not apply`, 'qa_no_stack', 409];
+  }
+  if (servers.state === 'unknown') {
+    return [`⚠️ could not check whether this project has servers to start (${servers.reason}): Browser QA could not run`, 'qa_stack_unknown', 503];
+  }
+  if (servers.invalid) return [`⚠️ invalid stack recipe: ${servers.invalid}: Browser QA is skipped until it is fixed`, 'qa_invalid_recipe', 409];
+  return null;
 }
 
 /** The pass itself; `record` is its open record in `task.runs` (`runQaOnce`). */
@@ -6789,17 +6818,10 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
   // it says — that a QA was paid for on this commit.
   const servers = manual ? await qaHooks.stackAvailability(task) : await qaServersOf(task);
   if (servers.stale) store.addLog(task, 'qa', `${servers.stale}; using the copy read from it before`);
-  if (servers.state === 'no') {
-    return skip(`this project defines no config.stack and there is no stack recipe on ${task.machine ?? 'local'}: Browser QA does not apply`, 'qa_no_stack');
-  }
   // Only the button gets here with «unknown» (the pipeline threw in
   // `qaServersOf`): it asked once, and says it could not check.
-  if (servers.state === 'unknown') {
-    return skip(`⚠️ could not check whether this project has servers to start (${servers.reason}): Browser QA could not run`, 'qa_stack_unknown', 503);
-  }
-  if (servers.invalid) {
-    return skip(`⚠️ invalid stack recipe: ${servers.invalid}: Browser QA is skipped until it is fixed`, 'qa_invalid_recipe');
-  }
+  const unusable = unusableServers(task, servers);
+  if (unusable) return skip(...unusable);
   const machine = machineOf(task);
   const qaDir = qaDirOf(machine, task);
   const onEvent = claudeLogger(task, 'qa');
@@ -6935,7 +6957,7 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
   }
 
   task.qa = {
-    ...(task.qa ?? {}), ui: true, plan, dir: qaDir, machine: machine.name, results: null, runId, runError: null,
+    ...(task.qa ?? {}), ui: true, plan, dir: qaDir, machine: machine.name, results: null, runId, runError: null, replay: null,
     evidence: withTakenAt(listEvidence(keep, { steps: plan.steps }), takenAt),
     videos: Object.fromEntries(Object.entries(task.qa?.videos ?? {}).filter(([p]) => keep.includes(p))),
     carry,
@@ -7049,6 +7071,8 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
     results: merged,
     evidence,
     videos,
+    // Where the spec may have written the app down: a later replay finds it elsewhere.
+    servers: Object.fromEntries(Object.entries(stack.services).map(([name, s]) => [name, { url: s.url, localUrl: s.localUrl }])),
     ranAt: new Date().toISOString(),
     // `passedAt` still means green; `ranAtHead` means paid for. See `qaMarks`.
     // Both against the commit the session actually verified, not against HEAD
@@ -7074,7 +7098,7 @@ async function qaPass(task, issue, { manual = false, state = null, progress }, r
   });
   const { passed, failed, unverified } = merged.counts;
   store.addLog(task, 'qa', `Browser QA: ${merged.verdict} · ${passed} pass, ${failed} fail, ${unverified} unverified · ${evidence.length} evidence item(s) · ${Math.max(1, Math.round((Date.now() - startedAt) / 60000))} min`);
-  return { verdict: merged.verdict, failing };
+  return { verdict: merged.verdict, failing, services: stack.services };
 }
 
 /**
@@ -7122,6 +7146,186 @@ async function clearForManualRun(task, machine, qaDir, runId, state) {
 }
 
 /**
+ * Holds the task and its QA folder for something started from the card: a pass,
+ * or a phone replay (`phone`). Called before the first await, so that two clicks
+ * in the same tick cannot both get past `qaBusy`; `release` whatever happens.
+ */
+function claimQa(task, { phone = false } = {}) {
+  const key = keyOf(task);
+  let ended;
+  const mine = new Promise((resolve) => { ended = resolve; });
+  // The run control, for «Stop» (`stopQa`): every session it opens registers there (stop.js).
+  const ctl = Object.assign(newRunControl(task), { phone });
+  task.qaBusy = true;
+  manualQaRuns.set(key, mine);
+  manualStops.set(key, ctl);
+  const release = () => {
+    task.qaBusy = false;
+    ctl.active = false;
+    // Only this one's entries: never those a later one put there.
+    if (manualStops.get(key) === ctl) manualStops.delete(key);
+    if (manualQaRuns.get(key) === mine) manualQaRuns.delete(key);
+    ended();
+    store.touch(task);
+  };
+  return { ctl, release };
+}
+
+/**
+ * Plays the recorded spec on a phone and keeps what came out in
+ * `task.qa.replay`: `running`, the `result` whose captures are on disk, and the
+ * `error` of the last try when it left none (the earlier `result` stays then).
+ * Never throws, and touches neither the verdict nor its marks.
+ */
+async function replayOnPhone(task, { machine, commit, trigger, servers, totalMinutes }) {
+  const cfg = cfgOf(task);
+  const { dir: qaDir, plan, passedAt, runId, evidence, servers: recordedServers } = task.qa;
+  const previous = task.qa.replay?.result ?? null;
+  const about = { trigger, commit, testedCommit: passedAt ?? null };
+  const save = (replay) => {
+    task.qa = { ...task.qa, replay: { running: null, error: null, result: previous, ...replay } };
+    store.touch(task);
+  };
+  const signal = runSignal(task);
+  const run = { ...about, startedAt: new Date().toISOString(), stepsDone: 0, stepsTotal: plan.steps.length };
+  save({ running: run });
+  store.addLog(task, 'qa', 'replaying the recorded steps on a phone, without a model');
+  let services = null;
+  let outcome;
+  try {
+    services = await servers();
+  } catch (e) {
+    outcome = { status: 'failed', code: signal?.aborted ? 'stopped' : 'stack_failed', detail: signal?.aborted ? null : e.message.slice(0, 300) };
+  }
+  outcome ??= await replayQa({
+    machine, qaDir, id: newRunId(), previousId: previous?.id ?? null, recordedMark: qaRunMark(runId), recordedServers, services,
+    steps: plan.steps, evidence, cwds: [machine.path.join(task.worktreePath, cfg.e2e?.relativeCwd ?? '.'), task.worktreePath, qaDir],
+    maxWaitMinutes: cfg.qa?.maxWaitMinutes ?? 45,
+    longWaitsPerTest: Math.max(1, ...scenariosOf(plan.steps).map((g) => g.steps.filter((s) => s.longWait).length)),
+    totalMinutes, signal, log: (l) => store.addLog(task, 'qa', l), onProgress: (steps) => save({ running: { ...run, ...steps } }),
+  });
+  const { status, ...rest } = outcome;
+  const ended = { ...about, at: new Date().toISOString() };
+  save(status === 'failed' ? { error: { ...ended, ...rest } } : { result: { ...ended, ...outcome } });
+  store.addLog(task, 'qa', `phone captures: ${status}${rest.stoppedAt ? ` at ${rest.stoppedAt}` : ''}${rest.code ? ` (${rest.code}${rest.detail ? `: ${rest.detail}` : ''})` : ''}`);
+  // Only now that nothing points at them.
+  if (status !== 'failed' && previous) await machine.fs.rm(machine.path.join(qaDir, 'replays', previous.id), { retries: 3 }).catch(() => {});
+}
+
+/** Why the phone replay cannot start, as `[message, code]`, or null: what the board knows without asking the machine. */
+function phoneRefusal(task) {
+  const moving = movingReason(task);
+  if (moving) return [moving, 'task_moving'];
+  if (task.qaBusy || task.state === 'browser_qa') return ['Browser QA is running', 'qa_busy'];
+  const busy = gitBusyReason(task);
+  if (busy) return [`The phone captures cannot be taken right now: ${busy}`, 'task_busy'];
+  if (task.qa?.results?.verdict !== 'pass') return ['The last Browser QA of this task did not pass', 'qa_not_passed'];
+  if (!task.worktreePath) return ['This task has no worktree', 'qa_no_worktree'];
+  return null;
+}
+
+/** An address with its server written down: on this machine, or any with a port. */
+const FIXED_SERVER = /https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|[^/\s'"`]+:\d)/i;
+
+/**
+ * Whether the spec of the last pass can be played again: it is still where that
+ * pass ran (after a move it is on the other machine), and it finds its servers. A
+ * pass from before `servers` was kept does not say whose an address in its spec
+ * was, and that port may be another task's by now.
+ */
+async function hasRecordedSpec(task, machine) {
+  const { dir, machine: recordedOn, servers } = task.qa ?? {};
+  if (!dir || recordedOn !== machine.name) return false;
+  const file = machine.path.join(dir, 'qa.spec.ts');
+  if (!(await machine.fs.exists(file))) return false;
+  return Boolean(servers) || !FIXED_SERVER.test(await machine.fs.readFile(file, 'utf8'));
+}
+
+// What the panel asks the machine, by task: the panel polls, and a poll must
+// neither start a git each time nor wait for a machine that went silent.
+const panelReads = new WeakMap();
+const PANEL_READ_MS = 10_000;
+const PANEL_WAIT_MS = 1500;
+const UNREAD = { head: null, hasSpec: null };
+
+/** `{ head, hasSpec }`, at most `PANEL_READ_MS` old, or the last known while the machine takes its time. */
+async function panelRead(task) {
+  const about = [task.machine, task.worktreePath, task.qa.runId, task.qa.passedAt].join(' ');
+  let read = panelReads.get(task);
+  if (read?.about !== about) panelReads.set(task, read = { about, value: UNREAD, at: 0, since: 0, pending: null });
+  if (!read.pending && Date.now() - read.at >= PANEL_READ_MS) {
+    read.since = Date.now();
+    read.pending = (async () => {
+      const machine = machineOf(task);
+      const [head, hasSpec] = await Promise.all([headCommit(machine, task.worktreePath).catch(() => null), hasRecordedSpec(task, machine)]);
+      return { head, hasSpec };
+    })().catch(() => UNREAD).then((value) => Object.assign(read, { value, at: Date.now(), pending: null }));
+  }
+  if (read.pending) await Promise.race([read.pending, sleep(read.since + PANEL_WAIT_MS - Date.now())]);
+  return read.value;
+}
+
+/**
+ * `qaInfo` plus what the panel says of the phone captures before they are taken.
+ * `head`, `codeChanged` and `hasSpec` are null when the machine did not answer (`panelRead`).
+ */
+export async function qaPanelInfo(task) {
+  const testedCommit = task.qa?.passedAt ?? null;
+  const { head, hasSpec } = task.qa?.results?.verdict === 'pass' && task.worktreePath
+    ? await panelRead(task) : { head: null, hasSpec: false };
+  const blocked = phoneRefusal(task)?.[1] ?? (hasSpec === false ? 'qa_no_spec' : null);
+  return {
+    ...qaInfo(task),
+    phone: {
+      auto: settings.qaPhoneFor(task.project), blocked, hasSpec, testedCommit, head,
+      codeChanged: head && testedCommit ? head !== testedCommit : null,
+      // Not a reason to refuse: the replay starts the app, as Browser QA does.
+      appRunning: task.stack?.status === 'running',
+    },
+  };
+}
+
+/**
+ * The panel's button: only the phone replay, of the last Browser QA if it
+ * passed. It spends no tokens, so neither the setting nor the quota matter.
+ * Refuses by throwing; otherwise answers once it is started, with `ended`.
+ */
+export async function startPhoneReplay(issue) {
+  assertNoUpgradeRunning();
+  const refused = (message, code, status = 409) => Object.assign(new Error(message), { status, code });
+  const task = store.get(issue);
+  if (!task) throw refused(`Unknown task #${issue}`, 'unknown_task', 404);
+  const blocked = phoneRefusal(task);
+  if (blocked) throw refused(...blocked);
+
+  const { ctl, release } = claimQa(task, { phone: true });
+  let ended;
+  try {
+    store.touch(task);
+    const servers = await qaHooks.stackAvailability(task);
+    const unusable = unusableServers(task, servers);
+    if (unusable) throw refused(...unusable);
+    const machine = machineOf(task);
+    if (!(await isProjectWorktree(machine, task.worktreePath))) throw refused('This task has no worktree', 'qa_no_worktree');
+    if (!(await hasRecordedSpec(task, machine))) {
+      throw refused(`The recorded steps of the last Browser QA cannot be played again on ${machine.name}: run Browser QA again`, 'qa_no_spec');
+    }
+    const commit = await headCommit(machine, task.worktreePath);
+    ended = runWithControl(ctl, () => replayOnPhone(task, {
+      machine, commit, trigger: 'manual',
+      servers: async () => (await withInfraRetries(task, 'qa', 'the stack', () => {
+        throwIfStopped(task);
+        return qaHooks.ensureStackRunning(keyOf(task), { signal: runSignal(task) });
+      })).services,
+    })).catch((e) => store.addLog(task, 'qa', `⚠️ the phone captures failed: ${e.message}`)).finally(release);
+  } catch (e) {
+    release();
+    throw e;
+  }
+  return { ended };
+}
+
+/**
  * The button: one QA pass on demand, outside the pipeline. Reports and stops;
  * the repair loop is the pipeline's, not a click's.
  */
@@ -7133,19 +7337,9 @@ export async function runBrowserQa(issue) {
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
   assertNotMoving(task);
-  if (task.qaBusy) throw new Error('A Browser QA run is already in progress');
+  if (task.qaBusy) throw new Error(task.qa?.replay?.running ? 'The phone captures are being taken; wait for them or stop them' : 'A Browser QA run is already in progress');
   if (ACTIVE_STATES.includes(task.state) || running.has(keyOf(task))) throw new Error('The task is working; wait for it to finish');
-  // Taken before the first await: two clicks in the same tick must not both
-  // get past `qaBusy`. Released in the `finally`, however the pass ends.
-  task.qaBusy = true;
-  const key = keyOf(task);
-  let ended;
-  const mine = new Promise((resolve) => { ended = resolve; });
-  manualQaRuns.set(key, mine);
-  // The run control of this pass, for «Stop» (`stopQa`): every session it
-  // opens registers there (stop.js).
-  const ctl = newRunControl(task);
-  manualStops.set(key, ctl);
+  const { ctl, release } = claimQa(task);
   // Whether the pass already cleared the earlier results: from then on a
   // failure is kept on `task.qa` (it survives a reload; the next pass clears
   // it), since the panel has nothing else left to show.
@@ -7172,13 +7366,7 @@ export async function runBrowserQa(issue) {
     }
     throw e;
   } finally {
-    task.qaBusy = false;
-    ctl.active = false;
-    if (manualStops.get(key) === ctl) manualStops.delete(key);
-    // Only this pass's entry: never one a later pass put there.
-    if (manualQaRuns.get(key) === mine) manualQaRuns.delete(key);
-    ended();
-    store.touch(task);
+    release();
   }
   return task.qa;
 }
@@ -7213,7 +7401,7 @@ export function stopQa(issue) {
       // The click's pass first: whatever happens with the pipeline, it spends no more.
       click.stopped = true;
       click.cut = true;
-      store.addLog(task, 'qa', '⏹ stop requested by you: the Browser QA run started from the card is cut');
+      store.addLog(task, 'qa', `⏹ stop requested by you: ${click.phone ? 'the phone replay' : 'the Browser QA run started from the card'} is cut`);
       click.abort.abort(new StoppedByUser());
       for (const cut of [...click.sessions]) {
         try { cut(); } catch { /* a session already gone */ }
@@ -7224,7 +7412,8 @@ export function stopQa(issue) {
       // its end is not, so a waiting one is stopped before it could go on.
       // Marked even when it is predicted to skip Browser QA: the mark is read
       // only where a pass is really about to run (the commit may have changed).
-      const behind = runStops.get(key);
+      // Stopping the phone captures says nothing about the pipeline's own pass.
+      const behind = click.phone ? null : runStops.get(key);
       if (behind) {
         behind.stopAtQa = true;
         if (waitingOnManualQa.has(key) && wouldRunQa(task, behind)) stopWaitingPipeline(task);
@@ -7277,7 +7466,7 @@ export function qaInfo(task) {
   const key = coerceKey(task.issue, task.project);
   const click = manualStops.get(key);
   const run = task.state === 'browser_qa' ? runStops.get(key) : null;
-  const behind = click ? runStops.get(key) : null;
+  const behind = click && !click.phone ? runStops.get(key) : null;
   // A pipeline rerun keeps the earlier pass's record until its own plan is in
   // (the carry is read from it): its verdict is not this pass's.
   const passId = progressRunId(task);
@@ -7293,7 +7482,7 @@ export function qaInfo(task) {
     wanted: qaWanted(task),
     globalOn: settings.browserQaFor(task.project),
     busy: Boolean(task.qaBusy) || task.state === 'browser_qa',
-    qa: earlier ? { ...task.qa, results: null, runError: null } : task.qa,
+    qa: earlier ? { ...task.qa, results: null, runError: null, replay: null } : task.qa,
     triageCouldTell: triageCouldTell(task),
   };
 }
