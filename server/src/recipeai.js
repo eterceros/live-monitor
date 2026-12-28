@@ -244,10 +244,13 @@ function record(projectId, entry) {
   writeDurableSync(FILE, `${JSON.stringify(all)}\n`);
 }
 const KEPT = ['state', 'attempt', 'stack', 'warnings', 'changed', 'reason', 'code', 'startedAt', 'endedAt', 'dir'];
-function to(loop, state, fields = {}) {
-  Object.assign(loop, { state, ...fields });
+function keep(loop) {
   if (loop.gone) return;
   try { record(loop.project, Object.fromEntries(KEPT.map((k) => [k, loop[k]]))); } catch (e) { console.error(`[start-ai] ${loop.project}: ${e.message}`); }
+}
+function to(loop, state, fields = {}) {
+  Object.assign(loop, { state, ...fields });
+  keep(loop);
 }
 
 // ---- the loop
@@ -328,6 +331,7 @@ async function copyFixed(loop, stack, valuesIn) {
 }
 
 async function run(loop, prompt) {
+  let end;
   try {
     await copyCommit(loop, loop.machine);
     let badForms = 0;   // in a row
@@ -359,20 +363,24 @@ async function run(loop, prompt) {
         if (ok || cancelled || loop.ctl.stopped || cuts || !NETWORK.test(error) || !CUT.test(error)) break;
       }
       if (loop.ctl.stopped || loop.trial.cancelled) throw fail(null, 'cancelled');
-      if (loop.trial.ok) { to(loop, 'done', { endedAt: new Date().toISOString() }); return; }
+      if (loop.trial.ok) { end = { state: 'done' }; return; }
       // A port somebody else holds, a missing value or a running task is not the recipe's fault: another one would not help.
       if (loop.attempt >= ATTEMPTS || NOT_ITS_FAULT.includes(loop.trial.errorCode)) throw fail('trial', loop.trial.error);
       prompt = againPrompt('trial', trialText(loop.trial));
     }
   } catch (e) {
     const stopped = loop.ctl.stopped || isStoppedByUser(e) || e.aiCode === null;
-    to(loop, stopped ? 'cancelled' : 'failed', { endedAt: new Date().toISOString(), code: stopped ? null : e.aiCode ?? e.code ?? 'error', reason: stopped ? null : e.message });
+    end = { state: stopped ? 'cancelled' : 'failed', code: stopped ? null : e.aiCode ?? e.code ?? 'error', reason: stopped ? null : e.message };
   } finally {
     loop.ctl.active = false;
+    end.endedAt = new Date().toISOString();
+    // The file has the end first, so a board that dies here loses nothing; whoever looks is told once the copy is gone.
+    keep({ ...loop, ...end });
     try {
       await removeCopy(loop.dir);
-      to(loop, loop.state, { dir: null });
-    } catch (e) { console.error(`[start-ai] ${loop.dir} could not be deleted: ${e.message}`); }
+      end.dir = null;
+    } catch (e) { console.error(`[start-ai] ${loop.dir} could not be deleted: ${e.message}`); }   // `dir` stays in the file: the next start tries again
+    to(loop, end.state, end);
     if (loop.gone) record(loop.project, null);
   }
 }

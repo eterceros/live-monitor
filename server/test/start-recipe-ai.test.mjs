@@ -99,7 +99,10 @@ test('a wrong recipe, then a right one: asked once, asked again when the command
   assert.equal(asked[1].resume, 's1', 'the same session: it does not read everything again');
   assert.ok(!asked[1].prompt.includes(secret), 'the value never reaches the model');
   acceptAi('loop', ai.hash);
-  ai = await state('loop', 'done', 'failed');
+  // Without a pause between looks: «done» one step before the copy is deleted would be seen.
+  while (!['done', 'failed'].includes(aiOf('loop').state)) await new Promise((r) => { setImmediate(r); });
+  assert.equal(existsSync(asked[0].cwd), false, 'the copy it read is gone');
+  ai = aiOf('loop');
   assert.deepEqual([ai.state, ai.attempt, ai.trial?.ok, ai.reason], ['done', 2, true, null]);
   assert.ok(ai.trial.services[0].log.includes('token •••'), 'the program got it, and the log hides it');
   assert.ok(!JSON.stringify([ai, trialOf('loop')]).includes(JSON.stringify(secret).slice(1, -1)));
@@ -107,7 +110,6 @@ test('a wrong recipe, then a right one: asked once, asked again when the command
   assert.deepEqual(aiRecipe('loop', ai.hash).services.web.env, token.env);
   assert.throws(() => aiRecipe('loop', 'another'), { code: 'recipe_changed' });
   rmSync(path.join(DIR, 'loop', 'mine.txt'));
-  await until(() => !existsSync(asked[0].cwd), 'the copy to go');
   nothingLeft('loop', asked);
 });
 
@@ -120,7 +122,6 @@ test('the same commands are not asked about again, and three failures are the en
   assert.deepEqual([ai.state, ai.code, ai.attempt, asked.length], ['failed', 'trial', 3, 3]);
   assert.match(ai.reason, /web exited \(code 2\)/);
   assert.throws(() => aiRecipe('three', ai.hash), { code: 'recipe_changed' }, 'a recipe that failed is not saved');
-  await until(() => !existsSync(asked[0].cwd), 'the copy to go');
   nothingLeft('three', asked);
 
   const mixed = model({ resultText: 'hm' }, says(bad), { resultText: 'hm' }, says(bad), says(bad));
@@ -223,12 +224,13 @@ test('cancelled while writing, in review and while trying: all undone; a removed
 
 test('a board that died meanwhile: cancelled with its code and the copy deleted; a finished one is still there', async () => {
   const dir = path.join(DIR, 'lm-recipe-x1');
-  mkdirSync(dir);
+  const left = path.join(DIR, 'lm-recipe-x2');
+  for (const d of [dir, left]) mkdirSync(d);
   const mine = path.join(DIR, 'other-x1');
   mkdirSync(mine);
-  writeFileSync(path.join(DATA_DIR, 'start-ai.json'), JSON.stringify({ dead: { state: 'review', attempt: 2, stack: recipe(), dir }, odd: { state: 'writing', attempt: 1, stack: null, dir: mine }, good: { state: 'done', attempt: 1, stack: recipe(), dir: null } }));
+  writeFileSync(path.join(DATA_DIR, 'start-ai.json'), JSON.stringify({ dead: { state: 'review', attempt: 2, stack: recipe(), dir }, odd: { state: 'writing', attempt: 1, stack: null, dir: mine }, good: { state: 'done', attempt: 1, stack: recipe(), dir: left } }));
   await recoverAi();
-  assert.deepEqual([aiOf('dead').state, aiOf('dead').code, existsSync(dir)], ['cancelled', 'board_stopped', false]);
+  assert.deepEqual([aiOf('dead').state, aiOf('dead').code, existsSync(dir), existsSync(left)], ['cancelled', 'board_stopped', false, false]);
   assert.equal(existsSync(mine), true, 'only a folder it made is deleted');
   assert.deepEqual(aiRecipe('good', aiOf('good').hash), recipe());
 });

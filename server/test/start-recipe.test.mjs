@@ -333,7 +333,8 @@ test('the AI writes it, the board tries it: a wrong recipe, a value the person g
   const asked = readFileSync(`${answers}.asked`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(asked.length, 2);
   assert.match(asked[1].prompt, /no such flag/);
-  assert.ok(asked.every(({ prompt, cwd }) => !prompt.includes('plaza-secret') && !existsSync(cwd)));
+  assert.ok(asked.every(({ prompt }) => !prompt.includes('plaza-secret')), 'the value never reached the model');
+  assert.deepEqual(asked.map(({ cwd }) => cwd).filter((cwd) => existsSync(cwd)), [], 'the copy it read is gone once the loop is over');
   assert.equal(git('worktree', 'list').trim().split('\n').length, 1);
   assert.equal(git('status', '--porcelain'), '');
   for (const f of readdirSync(board.dataDir, { recursive: true, withFileTypes: true })) if (f.isFile()) assert.ok(!readFileSync(path.join(f.parentPath, f.name)).includes('plaza-secret'), `no value in ${f.name}`);
