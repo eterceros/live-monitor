@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import Dialog from './Dialog.jsx';
 import Icon from './Icon.jsx';
 import Pill from './ui/Pill.jsx';
@@ -9,16 +10,12 @@ import { useStrings } from '../i18n/useStrings.js';
 import { fill, plural } from '../i18n/index.js';
 import { formatDateTime } from '../i18n/format.js';
 import {
-  aiMessage, appText, commandsOf, compareRecipes, envToText, groupUnknown, initialRecipe, recipeFile, recipeNoteText,
-  recipeState, rulingRecipe, sameRecipe, serviceTitle, textToEnv, withField, withService,
+  aiMessage, appText, commandsOf, compareRecipes, envToText, groupUnknown, initialRecipe, onlyCode, recipeFile, recipeNoteText,
+  recipeState, rulingRecipe, sameRecipe, serviceTitle, TEAM_FILE, textToEnv, trialError, withField, withService,
 } from '../startRecipe.js';
 
 const POLL_MS = 1500;
 const PHASES = ['preparing', 'installing', 'building', 'starting', 'cleaning'];
-const PILLS = {
-  board: ['ok', 'check-circle'], file: ['ok', 'check-circle'], complete: ['ok', 'check-circle'],
-  partial: ['warn', 'alert-triangle'], unknown: ['warn', 'help-circle'], none: ['idle', 'info'],
-};
 
 /** A label over an input; `lines` makes it a text area. */
 function Field({ label, value, onChange, lines = 0 }) {
@@ -38,12 +35,12 @@ function EnvField({ label, env, onChange }) {
   return <Field label={label} value={text} lines={Math.max(2, text.split('\n').length)} onChange={(v) => { setText(v); onChange(textToEnv(v)); }} />;
 }
 
-/** The recipe as a form. Enter in a field is not an answer to the dialog around it. */
+/** The recipe as a form. */
 function RecipeForm({ s, stack, onEdit }) {
   return (
-    <div className="import-fields" onKeyDown={(e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.preventDefault(); /* i18n-ok: a key name */ }}>
+    <div className="import-fields">
       <Field label={s.install} value={stack.installCommand} onChange={(v) => onEdit(withField(stack, 'installCommand', v))} />
-      <Field label={s.buildOptional} value={stack.buildCommand} onChange={(v) => onEdit(withField(stack, 'buildCommand', v))} />
+      <Field label={s.build} value={stack.buildCommand} onChange={(v) => onEdit(withField(stack, 'buildCommand', v))} />
       {Object.entries(stack.services ?? {}).map(([name, svc]) => {
         const field = (key, label) => <Field label={label} value={svc[key]} onChange={(v) => onEdit(withService(stack, name, key, v))} />;
         return (
@@ -97,9 +94,9 @@ function Findings({ t, s, proposal, choosing }) {
         <div className="start-recipe-found is-unknown">
           <h3><Icon name="help-circle" /> {s.notUnderstood}</h3>
           <dl>
-            {groupUnknown(proposal.unknown).map(({ kind, items }) => (
-              <div key={kind}>
-                <dt>{s.kinds[kind] ?? kind}</dt>
+            {groupUnknown(s, proposal.unknown).map(({ label, items }) => (
+              <div key={label}>
+                <dt>{label}</dt>
                 <dd>
                   <Fold s={s} items={items} limit={3} render={(u, i) => (
                     <div key={i} className="start-recipe-thing">
@@ -146,15 +143,15 @@ function Fronts({ s, proposal, picked, busy, onPick }) {
   );
 }
 
-/** The commands to read before allowing them. */
-function Commands({ s, stack }) {
+/** The commands to read before allowing them; `names` shows their variables without the values. */
+function Commands({ s, stack, names = false }) {
   return (
     <ol className="start-recipe-commands">
       {commandsOf(stack).map((c) => (
         <li key={c.key}>
           <span>{c.service ?? s[c.key]}{c.dir && <> · <code>{c.dir}</code></>}</span>
           <code className="start-recipe-command">{c.command}</code>
-          {c.env && <code className="start-recipe-env">{c.env}</code>}
+          {c.env && <code className="start-recipe-env">{names ? fill(s.envNames, { list: Object.keys(c.env).join(', ') }) : envToText(c.env)}</code>}
         </li>
       ))}
     </ol>
@@ -164,7 +161,7 @@ function Commands({ s, stack }) {
 const Log = ({ label, lines }) => <pre className="start-recipe-log" tabIndex={0} role="region" aria-label={label}>{lines.join('\n')}</pre>;
 
 /** One trial: where it is, or how each service answered. */
-function Trial({ s, trial, builds, notice, stopping, onStop }) {
+function Trial({ s, trial, builds, stopping, onStop }) {
   const box = React.useRef(null);
   React.useEffect(() => { box.current?.scrollIntoView({ block: 'nearest' }); }, [trial.state === 'done']);
   const x = s.try;
@@ -179,7 +176,7 @@ function Trial({ s, trial, builds, notice, stopping, onStop }) {
       <p className="start-recipe-now" role="status">
         {done
           ? <Pill tone={trial.ok ? 'ok' : trial.cancelled ? 'idle' : 'danger'} icon={trial.ok ? 'check-circle' : trial.cancelled ? 'ban' : 'x-circle'}>{trial.ok ? x.ok : trial.cancelled ? x.cancelled : x.failed}</Pill>
-          : <><LiveDot /> <span>{stopping ? x.stopping : x.now[trial.state]}</span></>}
+          : <><LiveDot /> <span>{x.now[trial.state]}</span></>}
       </p>
       {!done && (
         <ol className="start-recipe-phases">
@@ -188,13 +185,12 @@ function Trial({ s, trial, builds, notice, stopping, onStop }) {
           ))}
         </ol>
       )}
-      {notice && <p className="import-hint">{notice}</p>}
-      {done && trial.error && <p className="import-error">{trial.error}</p>}
+      {done && trialError(s, trial) && <p className="import-error">{trialError(s, trial)}</p>}
       {asked.length > 0 && (
         <ul className="start-recipe-answers">
           {asked.map((v) => {
             const name = serviceTitle(v.name, v.label);
-            const text = v.ok === null ? x.waiting : !v.ok ? x.silent : Number.isFinite(v.seconds) ? x.answered : x.up;
+            const text = v.ok === null ? x.waiting : v.ok ? x.answered : x.silent;
             return (
               <li key={v.name} className={v.ok === null ? '' : v.ok ? 'is-ok' : 'is-failed'}>
                 <span><Icon name={v.ok === null ? 'hourglass' : v.ok ? 'check-circle' : 'x-circle'} /> {fill(text, { name, n: Math.round(v.seconds) })}</span>
@@ -224,7 +220,7 @@ function Compare({ s, now, next, mine }) {
       {rows.map((r) => (
         <li key={`${r.service}:${r.field}:${r.variable}`}>
           <h4>
-            {r.service && <>{fill(c.service, { name: r.service })} · </>}
+            {r.service && <>{r.service} · </>}
             {r.variable ? fill(c.variable, { name: r.variable }) : labels[r.field] ?? <code>{r.field}</code>}
           </h4>
           {r.hidden ? <p>{c.hidden}</p> : (
@@ -239,32 +235,6 @@ function Compare({ s, now, next, mine }) {
   );
 }
 
-/** The last trial of a project, followed while it runs. */
-function useTrial(project, first) {
-  const [trial, setTrial] = React.useState(first ?? null);
-  // The recipe tried from here, and its mark once every service answered.
-  const [mark, setMark] = React.useState(null);
-  const running = Boolean(trial) && trial.state !== 'done';
-  const take = ({ trial: next, tried }) => {
-    setTrial(next);
-    if (next?.state === 'done') setMark((m) => m && { ...m, tried: next.ok ? tried : null });
-  };
-  React.useEffect(() => {
-    if (!running) return undefined;
-    let timer = null;
-    let alive = true;
-    const look = async () => {
-      const answer = await api.startTrial(project).catch(() => null);
-      if (!alive) return;
-      if (answer) take(answer);
-      if (!answer || (answer.trial && answer.trial.state !== 'done')) timer = setTimeout(look, POLL_MS);
-    };
-    timer = setTimeout(look, POLL_MS);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [project, running]);
-  return { trial, setTrial, running, take, mark, setMark };
-}
-
 /**
  * How the board starts a project's app: what was understood and what was not,
  * the commands, and what a person can do with them (try them once, correct
@@ -274,10 +244,12 @@ function useTrial(project, first) {
  * @param {string} props.project
  * @param {string} props.name
  * @param {object} props.recipe the server's answer (`startRecipeOf` in index.js).
- * @param {(recipe: object) => void} props.onChange
+ * @param {React.Dispatch} props.onChange a state setter: takes the new recipe or `(recipe) => recipe`
+ * @param {Element|null} props.foot the dialog's footer: the main action has to be in view, however long the rest is
+ * @param {() => void} props.onClose
  * @param {(text: string) => Promise<void>} [props.onAskAi] opens the project's chat with this text in its box
  */
-export default function StartRecipe({ project, name, recipe, onChange, onAskAi = null }) {
+export default function StartRecipe({ project, name, recipe, onChange, foot, onClose, onAskAi = null }) {
   const t = useStrings();
   const s = t.topbar.startRecipe;
   const { ask } = useDialog();
@@ -290,22 +262,41 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
-  const [stopping, setStopping] = React.useState(false);
-  const { trial, setTrial, running, take, mark, setMark } = useTrial(project, recipe.trial);
-  const [trialNotice, setTrialNotice] = React.useState(null);
+  const said = React.useRef(null);
+  React.useEffect(() => { if (error || notice) said.current?.scrollIntoView({ block: 'nearest' }); }, [error, notice]);
 
-  const { proposal, source } = recipe;
+  const { proposal, source, trial } = recipe;
   const state = recipeState(recipe);
-  const inUse = source !== null && source !== undefined;
+  const inUse = Boolean(source);
   const editable = !inUse || source === 'board';
   const choosing = proposal.fronts?.length > 1;
   const changed = !sameRecipe(stack, initialRecipe(recipe));
-  const tried = mark && sameRecipe(mark.stack, stack) ? mark.tried ?? null : changed ? null : inUse ? recipe.tried : recipe.proposalTried;
+  const tried = !changed && (inUse ? recipe.tried : recipe.proposalTried);
+  const running = Boolean(trial) && trial.state !== 'done';
   const lead = state === 'partial' && !stack ? (choosing && !proposal.front ? 'choose' : 'noCommands')
-    : state === 'board' && recipe.team?.exists ? 'boardOver' : state;
+    : state === 'board' && recipe.team?.exists ? 'boardOver' : state === 'unknown' && onlyCode(proposal.unknown) ? 'code' : state;
 
   const show = (answer) => { onChange(answer); setStack(initialRecipe(answer)); };
-  /** Runs one action: its error is shown, unless `refused(e)` takes it. */
+  const follow = (answer) => onChange((r) => ({ ...r, trial: answer.trial }));
+  React.useEffect(() => {
+    if (!running) return undefined;
+    let alive = true;
+    const timer = setInterval(() => { api.startTrial(project).then((answer) => { if (alive) follow(answer); }, () => {}); }, POLL_MS);
+    return () => { alive = false; clearInterval(timer); };
+  }, [project, running]);
+  // A trial that ends may have marked the recipe as tried: the server says. What is being edited stays.
+  const wasRunning = React.useRef(running);
+  React.useEffect(() => {
+    if (wasRunning.current && !running) {
+      api.startRecipe(project, { last: 1 }).then((answer) => {
+        onChange(answer);
+        setStack((now) => (answer.source === source && !sameRecipe(now, initialRecipe(recipe)) ? now : initialRecipe(answer)));
+      }, () => {});
+    }
+    wasRunning.current = running;
+  }, [running]);
+
+  /** Runs one action: its error is shown, unless `refused(code, e)` takes it. */
   const run = async (action, refused = () => false) => {
     setBusy(true);
     setError(null);
@@ -314,7 +305,10 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
       await action();
     } catch (e) {
       try {
-        if (!(await refused(e))) setError(e.message);
+        if (e.data?.code === 'recipe_changed') {
+          show(await api.startRecipe(project, { last: 1 }));
+          setError(s.changed);
+        } else if (!(await refused(e.data?.code, e))) setError(e.message);
       } catch (e2) {
         setError(e2.message);
       }
@@ -323,9 +317,11 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
     }
   };
 
+  // What is tried or written for the team: the form, or the recipe in force as it was shown.
+  const what = editable ? { stack } : { hash: recipe.hash };
   const pickFront = async (front) => {
     setPicked(front);
-    await run(async () => show(await api.startRecipe(project, front)));
+    await run(async () => show(await api.startRecipe(project, { front })));
     setPicked(null);
   };
   const save = (value, replace) => run(async () => {
@@ -333,91 +329,82 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
     setCompare(null);
     setEditing(false);
     if (value) setNotice(s.saved);
-  }, async (e) => {
-    if (e.data?.code !== 'recipe_exists') return false;
-    show(await api.startRecipe(project, proposal.front));
+  }, async (code) => {
+    if (code !== 'recipe_exists') return false;
+    show(await api.startRecipe(project, { last: 1 }));
     setEditing(false);
     setCompare({ next: value });
     return true;
   });
   const remove = async () => {
-    const ok = await ask({ title: s.remove.title, icon: 'trash', text: s.remove.text, options: [{ value: true, label: s.remove.confirm, tone: 'danger' }] });
-    if (ok) save(null, true);
+    if (await ask({ title: s.remove.button, icon: 'trash', text: s.remove.text, options: [{ value: true, label: s.remove.button, tone: 'danger' }] })) save(null, true);
   };
   const tryOnce = async () => {
     const ok = await ask({
-      title: s.try.title, icon: 'play',
-      text: (
-        <>
-          {s.try.text}
-          {commandsOf(stack).map((c) => <code key={c.key} className="start-recipe-command">{c.command}</code>)}
-          {s.try.where}
-        </>
-      ),
+      title: s.try.button, icon: 'play', passive: true,
+      text: <div className="start-recipe"><p>{s.try.text}</p><Commands s={s} stack={stack} names /><p>{s.try.where}</p></div>,
       options: [{ value: true, label: s.try.accept }],
     });
     if (!ok) return;
-    setTrialNotice(null);
-    run(async () => {
-      setTrial(await api.tryStartRecipe(project, editable ? stack : undefined));
-      setMark({ stack });
-    }, async (e) => {
-      if (e.data?.code === 'trial_no_commit') { setError(s.try.noCommit); return true; }
-      if (e.data?.code !== 'trial_running') return false;
-      take(await api.startTrial(project));
-      setTrialNotice(s.try.running);
+    run(async () => follow({ trial: await api.tryStartRecipe(project, what) }), async (code) => {
+      if (code === 'trial_no_commit') { setError(s.try.noCommit); return true; }
+      if (code !== 'trial_running') return false;
+      follow(await api.startTrial(project));
+      setNotice(s.try.running);
       return true;
     });
   };
-  const stopTrial = async () => {
-    setStopping(true);
-    await run(async () => take(await api.cancelStartTrial(project)));
-    setStopping(false);
-  };
   const saveForTeam = async () => {
-    const { file, exists } = recipe.team;
-    const overwrite = () => ask({ title: s.team.existsTitle, icon: 'alert-triangle', text: fill(s.team.exists, { file }), options: [{ value: true, label: s.team.overwrite, tone: 'warn' }] });
-    const first = exists ? await overwrite()
-      : await ask({ title: s.team.title, icon: 'folder-git', text: fill(s.team.text, { file }), options: [{ value: true, label: s.team.confirm }] });
-    if (!first) return;
+    const file = { file: TEAM_FILE };
+    const overwrite = () => ask({ title: s.team.overwrite, icon: 'alert-triangle', text: fill(s.team.exists, file), options: [{ value: true, label: s.team.overwrite, tone: 'warn' }] });
+    const { exists } = recipe.team;
+    if (!(await (exists ? overwrite()
+      : ask({ title: s.team.button, icon: 'folder-git', text: fill(s.team.text, file), options: [{ value: true, label: s.team.confirm }] })))) return;
     const write = async (replace) => {
-      const answer = await api.saveTeamRecipe(project, editable ? stack : undefined, replace);
+      const answer = await api.saveTeamRecipe(project, what, replace);
       onChange(answer);
       if (answer.source !== 'board') setStack(initialRecipe(answer));
-      setNotice(`${fill(s.team.saved, { file })} ${fill(s.team.ruled[answer.source] ?? '', { file: answer.file })}`);
+      setNotice(`${fill(s.team.saved, file)} ${fill(s.team.ruled[answer.source] ?? '', { file: recipeFile(s, answer) })}`);
     };
-    run(() => write(exists === true), async (e) => {
-      if (e.data?.code === 'team_secrets') { setError(fill(s.team.secrets, { list: (e.data.names ?? []).join(', ') })); return true; }
-      if (e.data?.code !== 'team_exists') return false;
+    run(() => write(exists), async (code, e) => {
+      const names = { team_secrets: s.team.secrets, team_hidden: s.team.hidden }[code];
+      if (names) { setError(fill(names, { list: (e.data.names ?? []).join(', ') })); return true; }
+      if (code !== 'team_exists') return false;
       if (await overwrite()) await write(true);
       return true;
     });
   };
-  const askAi = () => run(() => onAskAi(aiMessage(t, { name, recipe, stack, trial })));
+  // The text is kept in this browser as a draft: no secret goes in it.
+  const askAi = () => run(async () => {
+    const draft = inUse ? recipe.current : stack && (await api.maskRecipe(project, stack)).stack;
+    await onAskAi(aiMessage(t, { name, recipe, draft }));
+  });
 
-  const [tone, icon] = PILLS[state];
   const next = compare?.next ?? proposal.stack;
-  // One solid button: confirming what is complete, else (or when its trial failed) getting it finished.
-  // What was not understood has that button right under it.
-  const aiFirst = onAskAi && !inUse && (state === 'partial' || state === 'unknown') && lead !== 'choose';
-  const aiMain = aiFirst || (trial?.state === 'done' && trial.ok === false && !trial.cancelled);
-  const aiButton = onAskAi && state !== 'none' && (
-    <button type="button" className={`btn btn-md${aiMain ? ' btn-primary' : ''}`} disabled={busy} title={s.ai.hint} onClick={askAi}><Icon name="bot" /> {s.ai.button}</button>
-  );
   const front = choosing && <Fronts s={s} proposal={proposal} picked={picked} busy={busy} onPick={pickFront} />;
+  // One solid button, in the footer: confirming what is complete, else (or when its trial failed) getting it finished.
+  const canAsk = onAskAi && state !== 'none' && !(inUse && tried);
+  const askFirst = canAsk && ((!inUse && state !== 'complete' && lead !== 'choose') || (trial?.state === 'done' && trial.ok === false && !trial.cancelled));
+  const action = (label, onClick, icon = null, main = false) => (
+    <button type="button" className={`btn btn-md${main ? ' btn-primary' : ''}`} disabled={busy} onClick={onClick}>{icon && <Icon name={icon} />} {label}</button>
+  );
+  const askButton = canAsk && action(s.ai.button, askAi, 'bot', askFirst);
+  const saveButton = !inUse && stack ? action(s.confirm, () => save(stack, false), null, !askFirst)
+    : source === 'board' && changed && action(s.save, () => save(stack, true), null, !askFirst);
 
   return (
     <section className="start-recipe" aria-label={s.title} aria-busy={busy}>
       <div className="start-recipe-state">
-        <Pill tone={tone} icon={icon}>{s.pill[inUse ? 'inUse' : state]}</Pill>
-        {stack && (tried
-          ? <Pill tone="ok" icon="flask">{fill(s.tried, { date: formatDateTime(tried.at) })}</Pill>
-          : <Pill tone="idle" icon="flask">{s.untried}</Pill>)}
+        <Pill tone={inUse || state === 'complete' ? 'ok' : state === 'none' ? 'idle' : 'warn'} icon={inUse || state === 'complete' ? 'check-circle' : stack ? 'alert-triangle' : 'help-circle'}>
+          {s.pill[inUse ? 'inUse' : stack ? state : 'none']}
+        </Pill>
+        {stack && <Pill tone={tried ? 'ok' : 'idle'} icon="flask">{tried ? fill(s.tried, { date: formatDateTime(tried.at) }) : s.untried}</Pill>}
       </div>
-      <p className="start-recipe-lead">{fill(s.lead[lead], { file: source === 'board' ? recipe.team?.file : recipeFile(s, recipe) })}</p>
+      <p className="start-recipe-lead">{fill(s.lead[lead], { file: source === 'board' ? TEAM_FILE : recipeFile(s, recipe) })}</p>
       {!inUse && <Findings t={t} s={s} proposal={proposal} choosing={choosing} />}
       {!inUse && front}
-      {aiFirst && <div className="start-recipe-ai">{aiButton}<p className="import-hint">{s.ai.hint}</p></div>}
+      {askFirst && <p className="import-hint">{s.ai.hint}</p>}
+      {!inUse && stack && <p className="start-recipe-consent">{s.consent}</p>}
 
       {stack && (
         <div className="start-recipe-block">
@@ -425,7 +412,7 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
             <h3>{s.commands}</h3>
             {editable && (
               <button type="button" className="btn btn-ghost btn-sm" aria-expanded={editing} onClick={() => setEditing(!editing)}>
-                <Icon name={editing ? 'chevron-down' : 'pencil'} /> {editing ? s.editClose : s.edit}
+                <Icon name={editing ? 'chevron-down' : 'pencil'} /> {s.edit}
               </button>
             )}
           </div>
@@ -435,7 +422,7 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
         </div>
       )}
 
-      {trial && <Trial s={s} trial={trial} builds={Boolean(stack?.buildCommand)} notice={trialNotice} stopping={stopping} onStop={stopTrial} />}
+      {trial && <Trial s={s} trial={trial} builds={Boolean(stack?.buildCommand)} stopping={busy} onStop={() => run(async () => follow(await api.cancelStartTrial(project)))} />}
 
       {inUse && compare && (
         <div className="start-recipe-block start-recipe-compare">
@@ -451,23 +438,31 @@ export default function StartRecipe({ project, name, recipe, onChange, onAskAi =
         </div>
       )}
 
-      {notice && <p className="start-recipe-saved" role="status"><Icon name="check-circle" /> <span>{notice}</span></p>}
-      {error && <p className="import-error" role="alert">{error}</p>}
-      {!inUse && stack && <p className="start-recipe-consent">{s.consent}</p>}
+      <div ref={said}>
+        {notice && <p className="start-recipe-saved" role="status"><Icon name="check-circle" /> <span>{notice}</span></p>}
+        {error && <p className="import-error" role="alert">{error}</p>}
+      </div>
       <div className="start-recipe-actions">
-        {!inUse && stack && <button type="button" className={`btn btn-md${onAskAi && aiMain ? '' : ' btn-primary'}`} disabled={busy} onClick={() => save(stack, false)}>{s.confirm}</button>}
-        {source === 'board' && changed && <button type="button" className="btn btn-primary btn-md" disabled={busy} onClick={() => save(stack, true)}>{s.save}</button>}
-        {stack && !running && <button type="button" className="btn btn-md" disabled={busy} onClick={tryOnce}><Icon name="play" /> {trial ? s.try.again : s.try.button}</button>}
-        {!aiFirst && aiButton}
+        {askFirst && saveButton}
+        {stack && !running && action(trial ? s.try.again : s.try.button, tryOnce, 'play')}
+        {!askFirst && askButton}
         {inUse && proposal.status !== 'none' && (
-          <button type="button" className="btn btn-md" aria-expanded={Boolean(compare)} disabled={busy} onClick={() => setCompare(compare ? null : {})}>{compare ? s.compare.close : s.compare.button}</button>
+          <button type="button" className="btn btn-md" aria-expanded={Boolean(compare)} disabled={busy} onClick={() => setCompare(compare ? null : {})}>{s.compare.button}</button>
         )}
       </div>
-      {((stack && source !== 'repo') || source === 'board') && (
+      {stack && source !== 'repo' && (
         <div className="start-recipe-actions is-quiet">
-          {stack && recipe.team && source !== 'repo' && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={saveForTeam}><Icon name="folder-git" /> {s.team.button}</button>}
+          <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={saveForTeam}><Icon name="folder-git" /> {s.team.button}</button>
           {source === 'board' && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={remove}><Icon name="trash" /> {s.remove.button}</button>}
         </div>
+      )}
+      {/* None of these is the one Enter presses from anywhere (`data-primary`): the commands come first. */}
+      {foot && createPortal(
+        <>
+          <span className="modal-caption">{!inUse && stack ? fill(s.later, { menu: t.topbar.manage.title, open: s.open }) : null}</span>
+          <button type="button" className="btn btn-ghost btn-md" onClick={onClose}>{!inUse && stack ? s.notNow : t.topbar.manage.close}</button>
+          {askFirst ? askButton : saveButton}
+        </>, foot,
       )}
     </section>
   );
@@ -478,6 +473,7 @@ export function StartRecipeDialog({ project, name, onClose, onAskAi }) {
   const t = useStrings();
   const [recipe, setRecipe] = React.useState(null);
   const [error, setError] = React.useState(null);
+  const [foot, setFoot] = React.useState(null);
   React.useEffect(() => {
     let alive = true;
     api.startRecipe(project).then((r) => { if (alive) setRecipe(r); }, (e) => { if (alive) setError(e.message); });
@@ -486,11 +482,11 @@ export function StartRecipeDialog({ project, name, onClose, onAskAi }) {
   return (
     <Dialog
       title={`${t.topbar.startRecipe.title}: ${name}`} icon="folder-git" className="import-project" onDismiss={onClose}
-      footer={<><span className="modal-spacer" /><button type="button" className="btn btn-ghost btn-md" data-primary onClick={onClose}>{t.topbar.manage.close}</button></>}
+      footer={<div className="start-recipe-foot" ref={setFoot} />}
     >
       {error && <p className="import-error" role="alert">{error}</p>}
       {!recipe && !error && <p className="start-recipe-loading" role="status"><span className="spinner" aria-hidden="true" /> {t.topbar.startRecipe.loading}</p>}
-      {recipe && <StartRecipe project={project} name={name} recipe={recipe} onChange={setRecipe} onAskAi={onAskAi} />}
+      {recipe && <StartRecipe project={project} name={name} recipe={recipe} onChange={setRecipe} foot={foot} onClose={onClose} onAskAi={onAskAi} />}
     </Dialog>
   );
 }

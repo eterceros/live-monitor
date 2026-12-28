@@ -21,7 +21,7 @@ const FRONT = { role: 'front', label: 'Vite', dir: 'frontend' };
 const BACK = { role: 'back', label: 'NestJS', dir: 'backend' };
 const COMPLETE = { status: 'complete', stack: STACK, apps: [FRONT, BACK], fronts: [{ dir: 'frontend', label: 'Vite' }], front: 'frontend', notes: [], unknown: [], cut: null };
 const recipe = (o = {}, proposal = {}) => ({
-  source: null, file: null, stack: null, current: null, tried: null, proposalTried: null, trial: null,
+  source: null, file: null, hash: null, stack: null, current: null, tried: null, proposalTried: null, trial: null,
   team: { file: 'C:/src/tienda/.board/stack.json', exists: false },
   machineFile: '~/.config/live-monitor/stacks/ana/tienda.json', guide: 'C:/tools/live-monitor/docs/project-stack.md',
   ...o, proposal: { ...COMPLETE, ...proposal },
@@ -74,6 +74,15 @@ async function open(page, { get = recipe(), answers = {}, query = '' } = {}) {
   await page.goto(`/test/browser/startRecipe.html${query}`);
   return { sent, of: (key) => sent.filter((x) => x.key === key) };
 }
+/** The footer, and that its main action is on screen before any scrolling, on a phone too. */
+const foot = (page) => page.locator('.start-recipe-foot');
+async function inView(page, name) {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await page.locator('.modal').evaluate((n) => { for (const x of [n, ...n.querySelectorAll('*')]) x.scrollTop = 0; });
+    await expect(foot(page).getByRole('button', { name })).toBeInViewport({ ratio: 1 });
+  }
+}
 const dialog = (page) => page.getByRole('dialog').last();
 const press = (page, name) => dialog(page).getByRole('button', { name, exact: true }).click();
 
@@ -102,13 +111,18 @@ test('reading, then complete: what was understood, the commands, and saving says
   } });
   await expect(dialog(page).getByRole('status')).toHaveText('Analizando el proyecto…');
   release();
-  await expect(dialog(page)).toContainText('Completa');
+  await expect(dialog(page)).toContainText('Propuesta completa');
   await expect(dialog(page)).toContainText('frontend Vite en frontend');
   await expect(dialog(page)).toContainText('backend NestJS en backend');
   await expect(dialog(page)).not.toContainText('No entendí');
   await expect(dialog(page).getByRole('textbox')).toHaveCount(0);
   await expect(dialog(page)).toContainText('npm --prefix frontend ci && npm --prefix backend ci');
   await shots(page, 'complete');
+  await inView(page, 'Confirmar y permitir');
+  await expect(foot(page)).toContainText('Puedes hacerlo luego en Gestionar proyectos → Arranque de la app…');
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Enter');
+  expect(of('POST /'), 'a stray Enter confirms nothing').toEqual([]);
   await press(page, 'Editar a mano');
   await page.getByLabel('Comando').first().fill('npm run other');
   await page.getByLabel('Comando').first().press('Enter');
@@ -117,13 +131,15 @@ test('reading, then complete: what was understood, the commands, and saving says
   await press(page, 'Confirmar y permitir');
   await expect(dialog(page)).toContainText('Guardado en tu tablero');
   await expect(dialog(page)).toContainText('Ya tiene arranque');
+  await expect(foot(page).getByRole('button')).toHaveText(['Cerrar']);
+  await expect(foot(page)).not.toContainText('Sin confirmar');
   expect(of('POST /')[0].body.stack.services.web.command).toBe('npm run other');
   expect(of('POST /')[0].body.replace).toBe(false);
 });
 
 test('partial: what was not understood by kind, with files, folded names and what is missing first', async ({ page }) => {
   await open(page, { get: recipe({}, PARTIAL) });
-  await expect(dialog(page)).toContainText('Parcial');
+  await expect(dialog(page)).toContainText('Propuesta parcial');
   await expect(dialog(page)).toContainText('No entendí');
   await expect(dialog(page)).toContainText('docker-compose.yml');
   await expect(dialog(page)).toContainText('Django');
@@ -133,11 +149,22 @@ test('partial: what was not understood by kind, with files, folded names and wha
   await expect(dialog(page)).toContainText('SENTRY_DSN');
   await expect(dialog(page).locator('.start-recipe-notes li').first()).toContainText('Falta:');
   await expect(dialog(page).locator('.btn-primary')).toHaveText(/Terminar con IA/);
+  await inView(page, 'Terminar con IA');
+  await expect(page.locator('.modal-body').getByRole('button', { name: 'Confirmar y permitir' })).toBeVisible();
+});
+
+test('only code that may be a library: it says nothing may be needed, and names the language alone', async ({ page }) => {
+  await open(page, { get: recipe({}, { ...UNKNOWN, cut: null, unknown: [{ kind: 'python', file: 'pyproject.toml' }, { kind: 'go', file: 'tools/go.mod' }] }) });
+  await expect(dialog(page)).toContainText('Si es una librería, no hace falta nada: cierra.');
+  await expect(dialog(page).locator('dt')).toHaveText(['Python', 'Go']);
+  await shots(page, 'only-code');
+  await press(page, 'Cerrar');
+  await expect(page.locator('#closed')).toBeVisible();
 });
 
 test('not understood and cut short: no commands, no trial, only what is known', async ({ page }) => {
   await open(page, { get: recipe({}, UNKNOWN) });
-  await expect(dialog(page)).toContainText('No entendida');
+  await expect(dialog(page)).toContainText('Sin propuesta');
   await expect(dialog(page)).toContainText('el análisis se detuvo antes de terminar');
   await expect(dialog(page)).toContainText('PostgreSQL');
   await expect(dialog(page).getByRole('button', { name: 'Probar una vez' })).toHaveCount(0);
@@ -162,11 +189,15 @@ test('several front ends: none is chosen; choosing one asks again with it', asyn
 test('trying once: accepted first, followed by phase, and each service answers for itself', async ({ page }) => {
   let now = trial();
   const { of } = await open(page, { answers: {
+    'GET /': () => ({ json: recipe({ trial: now === FAILED ? FAILED : null }) }),
     'POST /try': () => ({ status: 202, json: now }), 'GET /try': () => ({ json: { trial: now, tried: null } }),
   } });
   await press(page, 'Probar una vez');
   await expect(dialog(page)).toContainText('copia temporal del último commit');
   await expect(dialog(page)).toContainText('npm run start');
+  await expect(dialog(page).locator('li').nth(1)).toContainText('frontend');
+  await expect(dialog(page)).toContainText('Variables: API_PORT');
+  await expect(dialog(page)).not.toContainText('{port:api}');
   await shots(page, 'trial-consent');
   await press(page, 'Cancelar');
   expect(of('POST /try')).toEqual([]);
@@ -179,22 +210,25 @@ test('trying once: accepted first, followed by phase, and each service answers f
   expect(of('POST /try')[0].body).toMatchObject({ accept: true, stack: { services: { api: { command: 'npm run start:dev' } } } });
   now = trial({ state: 'starting', services: [{ name: 'web', label: 'Vite', ok: true, seconds: 9, log: [] }, { name: 'api', label: 'NestJS', ok: null, log: [] }] });
   await expect(dialog(page).locator('[aria-current="step"]')).toHaveText('Arrancar');
-  await press(page, 'Cerrar la edición');
+  await press(page, 'Editar a mano');
   await shots(page, 'trial-running', page.locator('.start-recipe-trial'));
   now = FAILED;
   await expect(dialog(page)).toContainText('web · Vite respondió en 9 s');
   await expect(dialog(page)).toContainText('api · NestJS no respondió');
   await expect(page.getByRole('region', { name: 'Últimas líneas de api · NestJS' })).toContainText('ECONNREFUSED');
   await shots(page, 'trial-result', page.locator('.start-recipe-trial'));
+  await expect(foot(page).locator('.btn-primary')).toHaveText(/Terminar con IA/);
   const polls = of('GET /try').length;
   await page.waitForTimeout(1800);
   expect(of('GET /try').length, 'a finished trial is not asked about again').toBe(polls);
 });
 
 test('a running trial is picked up and can be cancelled; what could not be cleaned is said', async ({ page }) => {
-  await open(page, { get: recipe({ trial: trial({ state: 'building' }) }), answers: {
+  let now = trial({ state: 'building' });
+  await open(page, { answers: {
+    'GET /': () => ({ json: recipe({ trial: now }) }),
     'GET /try': { json: { trial: trial({ state: 'building' }), tried: null } },
-    'DELETE /try': { json: { trial: trial({ state: 'done', cancelled: true, cleanupError: 'EBUSY: _prueba' }), tried: null } },
+    'DELETE /try': () => { now = trial({ state: 'done', cancelled: true, cleanupError: 'EBUSY: _prueba' }); return { json: { trial: now, tried: null } }; },
   } });
   await expect(dialog(page)).toContainText('Compilando…');
   await expect(dialog(page).getByRole('button', { name: 'Probar una vez' })).toHaveCount(0);
@@ -203,16 +237,42 @@ test('a running trial is picked up and can be cancelled; what could not be clean
   await expect(dialog(page)).toContainText('EBUSY: _prueba');
 });
 
+for (const [errorCode, errorInfo, text] of [['trial_too_long', { n: 15 }, 'La prueba se cortó: tardó más de 15 min.'], ['trial_board_stopped', null, 'El tablero se detuvo durante la prueba.'], [null, null, 'raw']]) {
+  test(`why a trial failed: ${errorCode ?? 'as the process said it'}`, async ({ page }) => {
+    await open(page, { get: recipe({ trial: trial({ state: 'done', ok: false, error: 'raw', errorCode, errorInfo, services: [] }) }) });
+    await expect(dialog(page).locator('.start-recipe-trial .import-error')).toHaveText(text);
+  });
+}
+
+test('a recipe that changed since it was shown is not run nor written: the new one is shown, and accepted again', async ({ page }) => {
+  let get = recipe({ source: 'repo', hash: 'h1', current: OWN });
+  const changed = { status: 409, json: { error: 'raw', code: 'recipe_changed' } };
+  const { of } = await open(page, { answers: { 'GET /': () => ({ json: get }), 'POST /try': (b) => (b.hash === 'h2' ? { status: 202, json: trial() } : changed), 'POST /team': changed, 'GET /try': { json: { trial: trial(), tried: null } } } });
+  await expect(dialog(page)).toContainText('npm run setup');
+  get = recipe({ source: 'repo', hash: 'h2', current: { ...OWN, installCommand: 'npm run other-setup' } });
+  await press(page, 'Probar una vez');
+  await press(page, 'Aceptar y probar');
+  await expect(dialog(page).getByRole('alert')).toContainText('No se ejecutó ni se escribió nada');
+  await expect(dialog(page)).toContainText('npm run other-setup');
+  await shots(page, 'changed');
+  await press(page, 'Probar una vez');
+  await press(page, 'Aceptar y probar');
+  await expect(dialog(page)).toContainText('Instalando dependencias…');
+  expect(of('POST /try').map((x) => x.body)).toEqual([{ hash: 'h1', accept: true }, { hash: 'h2', accept: true }]);
+  expect(of('GET /').at(-1).search).toBe('?last=1');
+});
+
 test('a good trial marks what was tried, and editing it takes the mark away', async ({ page }) => {
+  let get = recipe();
   const good = trial({ state: 'done', ok: true, services: [{ name: 'web', ok: true, seconds: 9, log: [] }] });
-  await open(page, { answers: { 'POST /try': { status: 202, json: trial() }, 'GET /try': { json: { trial: good, tried: TRIED } } } });
+  await open(page, { answers: { 'GET /': () => ({ json: get }), 'POST /try': () => { get = recipe({ trial: good, proposalTried: TRIED }); return { status: 202, json: trial() }; }, 'GET /try': { json: { trial: good, tried: TRIED } } } });
   await expect(dialog(page)).toContainText('Sin probar');
   await press(page, 'Probar una vez');
   await press(page, 'Aceptar y probar');
   await expect(dialog(page)).toContainText('Todo respondió');
   await expect(dialog(page)).toContainText('Probada el 12 feb 2027');
   await press(page, 'Editar a mano');
-  await page.getByLabel('Compilar (opcional)').fill('npm run build');
+  await page.getByLabel('Compilar').fill('npm run build');
   await expect(dialog(page)).toContainText('Sin probar');
 });
 
@@ -225,7 +285,7 @@ test('an existing recipe: which one rules, the differences, and replacing only f
   await expect(dialog(page)).toContainText(file);
   await expect(dialog(page)).toContainText('Probada el 12 feb 2027');
   await expect(dialog(page).getByRole('button', { name: 'Editar a mano' })).toHaveCount(0);
-  await expect(dialog(page).getByRole('button', { name: /Reemplazar/ })).toHaveCount(0);
+  await expect(dialog(page).getByRole('button', { name: /Reemplazar|Terminar con IA/ })).toHaveCount(0);
   await shots(page, 'has-recipe');
   await press(page, 'Ver diferencias con la propuesta');
   const rows = page.locator('.start-recipe-diff > li');
@@ -246,7 +306,7 @@ test('saving over a recipe that appeared meanwhile shows the comparison instead'
     'GET /': () => ({ json: get }),
     'POST /': (body) => (body.replace ? { json: recipe({ source: 'board', stack: body.stack }) } : { status: 409, json: { error: 'raw', code: 'recipe_exists' } }),
   } });
-  await expect(dialog(page)).toContainText('Completa');
+  await expect(dialog(page)).toContainText('Propuesta completa');
   get = recipe({ source: 'repo', file: '.board/stack.json', current: OWN });
   await press(page, 'Confirmar y permitir');
   await expect(dialog(page)).toContainText('No se guardó: este proyecto ya tiene un arranque');
@@ -261,12 +321,12 @@ test('the board\'s own recipe: edits are saved over it, and removing it asks', a
   const { of } = await open(page, { get: own, answers: { 'POST /': (body) => ({ json: body.stack ? recipe({ source: 'board', stack: body.stack }) : recipe() }) } });
   await expect(dialog(page).getByRole('button', { name: 'Guardar cambios' })).toHaveCount(0);
   await press(page, 'Editar a mano');
-  await page.getByLabel('Compilar (opcional)').fill('npm run build');
+  await page.getByLabel('Compilar').fill('npm run build');
   await press(page, 'Guardar cambios');
   await expect(dialog(page)).toContainText('Guardado en tu tablero');
   await press(page, 'Quitar el arranque');
-  await press(page, 'Quitar');
-  await expect(dialog(page)).toContainText('Completa');
+  await press(page, 'Quitar el arranque');
+  await expect(dialog(page)).toContainText('Propuesta completa');
   expect(of('POST /').map((x) => [x.body.stack?.buildCommand ?? null, x.body.replace])).toEqual([['npm run build', true], [null, true]]);
 });
 
@@ -288,6 +348,11 @@ test('for the team: explained, asks before overwriting, names the secrets, and s
   await press(page, 'Guardar para el equipo');
   await press(page, 'Reemplazar el archivo');
   await expect(dialog(page).getByRole('alert')).toContainText('web.env.MAPS_KEY');
+  refuse = { status: 400, json: { error: 'raw', code: 'team_hidden', names: ['api.env.DB_PASS'] } };
+  await press(page, 'Guardar para el equipo');
+  await press(page, 'Reemplazar el archivo');
+  await expect(dialog(page).getByRole('alert')).toContainText('no los escribe: api.env.DB_PASS');
+  await expect(dialog(page)).not.toContainText('C:/src');
 });
 
 test('importing: the path gives way to how the app starts', async ({ page }) => {
@@ -299,7 +364,8 @@ test('importing: the path gives way to how the app starts', async ({ page }) => 
   await expect(page.getByLabel('Ruta del checkout local')).toHaveCount(0);
   await expect(dialog(page)).toContainText('No entendí');
   await shots(page, 'import');
-  await press(page, 'Entendido');
+  await inView(page, 'Terminar con IA');
+  await press(page, 'Ahora no');
   await expect(page.locator('#closed')).toBeVisible();
 });
 
@@ -317,6 +383,7 @@ async function board(page, { drafts = {}, projects = ['demo', 'tienda'] } = {}) 
     const { pathname } = new URL(r.request().url());
     if (pathname === '/api/version') return r.fulfill({ status: 404, json: {} });
     if (pathname === '/api/projects' && r.request().method() === 'POST') return r.fulfill({ status: 201, json: { id: 'tienda', name: 'Tienda', startRecipe: recipe({}, PARTIAL) } });
+    if (pathname.endsWith('/start-recipe/mask')) return r.fulfill({ json: { stack: { ...r.request().postDataJSON().stack, masked: '•••' } } });
     if (pathname.endsWith('/start-recipe')) return r.fulfill({ json: recipe({}, PARTIAL) });
     const chat = /project-chats\/local(\/chat)?$/.test(pathname) && holder(pathname.split('/')[3]);
     if (chat) return r.fulfill({ json: pathname.endsWith('/chat') ? { chatId: chat.chats[1].id, chat: [], busy: false } : chat });
@@ -341,7 +408,7 @@ async function fromManager(page, project) {
 const expectMessage = async (page) => {
   await expect(composer(page)).toHaveValue(/Ayúdame a completar la receta de arranque/);
   const text = await composer(page).inputValue();
-  for (const part of ['Contenedores (Docker Compose): docker-compose.yml', 'SENTRY_DSN', 'frontend/src/api.ts:12', '"installCommand": "npm --prefix frontend ci"',
+  for (const part of ['Contenedores (Docker Compose): docker-compose.yml', 'SENTRY_DSN', 'frontend/src/api.ts:12', '"installCommand": "npm --prefix frontend ci"', '"masked": "•••"',
     'C:/tools/live-monitor/docs/project-stack.md', '~/.config/live-monitor/stacks/ana/tienda.json', 'No modifiques el código', 'espera mi visto bueno', 'contraseñas']) expect(text).toContain(part);
   return text;
 };

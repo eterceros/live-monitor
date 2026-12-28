@@ -93,7 +93,7 @@ function AskDialog({ title, icon = 'help-circle', text = null, options = [], can
           ))}
         </>
       )}>
-      {text && <p className="modal-text">{text}</p>}
+      {text && typeof text === 'string' ? <p className="modal-text">{text}</p> : text}
       {options.some((o) => o.description) && (
         <ul className="modal-options">
           {options.map((o) => (

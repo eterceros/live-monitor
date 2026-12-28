@@ -152,7 +152,7 @@
 
 /* How the board starts the app: also shown from the projects dialog. */
 .start-recipe { display: flex; flex-direction: column; gap: 12px; }
-.import-done + .start-recipe, .import-problems + .start-recipe { margin-top: 12px; }
+.modal-body > * + .start-recipe { margin-top: 12px; }
 .modal-body .start-recipe :is(p, li) { text-align: left; hyphens: manual; }
 .start-recipe :is(p, ul, ol, dl, dd, h3, h4) { margin: 0; }
 .start-recipe :is(ul, ol) { padding: 0; list-style: none; }
@@ -198,9 +198,6 @@
 .start-recipe-commands li { display: grid; gap: 3px; min-width: 0; }
 .start-recipe-command { display: block; font-family: var(--font-mono); overflow-wrap: anywhere; padding: 6px 10px; border-radius: var(--r-sm); background: var(--surface-3); color: var(--text); font-size: var(--fs-sm); white-space: pre-wrap; }
 .start-recipe .start-recipe-command { font-size: var(--fs-sm); }
-.modal-text .start-recipe-command { margin: 6px 0; }
-.modal-text .start-recipe-command:last-of-type { margin-bottom: 12px; }
-.modal-text .start-recipe-command:first-of-type { margin-top: 10px; }
 .start-recipe-env { padding-left: 10px; white-space: pre-wrap; }
 .start-recipe-service { display: flex; flex-direction: column; gap: 6px; }
 .start-recipe textarea { font-family: var(--font-mono); font-size: var(--fs-sm); resize: vertical; }
@@ -234,14 +231,18 @@
 .start-recipe-saved { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .start-recipe-saved svg { margin-top: 2px; }
 .start-recipe-consent { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
-.start-recipe-ai { display: flex; align-items: center; gap: 6px 12px; }
+.start-recipe-foot { display: flex; flex: 1; align-items: center; gap: 8px; }
+.start-recipe-foot .modal-caption { flex: 1; max-width: none; }
 .start-recipe-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .start-recipe-actions.is-quiet { gap: 4px; margin: -4px 0 0 -8px; }
 @media (max-width: 480px) {
   .start-recipe-found dl > div, .start-recipe-diff dl { grid-template-columns: minmax(0, 1fr); }
   .start-recipe .btn:not(.start-recipe-more) { --btn-h: 44px; }
   .start-recipe-actions .btn { flex: 1 1 100%; }
-  .start-recipe-ai { flex-direction: column; align-items: stretch; }
+  .modal-foot .start-recipe-foot { flex-wrap: wrap; }
+  .start-recipe-foot .modal-caption { flex: 1 1 100%; }
+  .start-recipe-foot .modal-caption:empty { display: none; }
+  .modal-foot .start-recipe-foot .btn { --btn-h: 44px; flex: 1 1 auto; width: auto; }
   .start-recipe-actions.is-quiet { margin-left: 0; }
   .start-recipe-fronts label { min-height: 44px; }
   .start-recipe-more { --btn-h: var(--h-touch); }

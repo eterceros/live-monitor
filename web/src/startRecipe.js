@@ -36,11 +36,20 @@ export function recipeState(recipe) {
   return recipe?.proposal?.status ?? 'none';
 }
 
-/** The things not understood, together by kind, in the order they came. */
-export function groupUnknown(unknown) {
-  const kinds = new Map();
-  for (const u of unknown ?? []) kinds.set(u.kind, [...(kinds.get(u.kind) ?? []), u]);
-  return [...kinds].map(([kind, items]) => ({ kind, items }));
+// For these the server only says «a server» by naming its framework (`tool`).
+const LANGUAGES = { python: 'Python', node_server: 'JavaScript', go: 'Go', java: 'Java', php: 'PHP', ruby: 'Ruby', rust: 'Rust', dotnet: '.NET' }; // i18n-ok: proper names
+
+/** What a thing not understood is, in words. */
+export const kindText = (s, { kind, tool }) => (LANGUAGES[kind] && tool ? fill(s.backendIn, { language: LANGUAGES[kind] }) : LANGUAGES[kind] ?? s.kinds[kind] ?? kind);
+
+/** Only code that may as well be a library: no framework says it serves anything. */
+export const onlyCode = (unknown) => unknown?.length > 0 && unknown.every((u) => LANGUAGES[u.kind] && !u.tool);
+
+/** The things not understood, together by what they are, in the order they came. */
+export function groupUnknown(s, unknown) {
+  const groups = new Map();
+  for (const u of unknown ?? []) groups.set(kindText(s, u), [...(groups.get(kindText(s, u)) ?? []), u]);
+  return [...groups].map(([label, items]) => ({ label, items }));
 }
 
 /** A service's own name, and what it is when that says more: `web · Vite`. */
@@ -52,7 +61,7 @@ export function commandsOf(stack) {
   return [
     ...(stack?.installCommand ? [{ key: 'install', command: stack.installCommand }] : []),
     ...(stack?.buildCommand ? [{ key: 'build', command: stack.buildCommand }] : []),
-    ...services.map(([key, svc]) => ({ key, service: serviceTitle(key, svc.label), command: svc.command ?? svc.binName ?? '', dir: svc.cwd, env: envToText(svc.env) })),
+    ...services.map(([key, svc]) => ({ key, service: serviceTitle(key, svc.label), command: svc.command ?? svc.binName ?? '', dir: svc.cwd, env: svc.env })),
   ];
 }
 
@@ -102,34 +111,48 @@ export function recipeNoteText(t, n) {
 /** An app that was understood, in words. */
 export const appText = (s, a) => fill(a.role === 'front' ? s.front : s.back, { label: a.label, dir: a.dir === '.' ? s.root : a.dir });
 
+/** The team's file, as a person finds it in the repository. */
+export const TEAM_FILE = '.board/stack.json';
+
 /** The file a recipe in force comes from. */
-export const recipeFile = (s, recipe) => recipe.file ?? s.boardConfig;
+export const recipeFile = (s, recipe) => (recipe.source === 'repo' ? TEAM_FILE : recipe.file ?? s.boardConfig);
+
+/** A text of the repository on one line: no control or invisible characters, and capped. */
+const oneLine = (text, max = 200) => {
+  const line = String(text).replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/\p{Cf}/gu, '').trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+};
+const cleaned = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? oneLine(v) : v]));
 
 /**
- * The message «Terminar con IA» leaves in the chat's box: what the board knows,
- * the draft, and what the agent may and may not do.
- * @param {object} what `{ name, recipe, stack, trial }`; `stack` is the draft on screen
+ * The message «Terminar con IA» leaves in the chat's box. All that comes from
+ * the repository goes in one fenced block it cannot close, announced as data.
+ * @param {object} what `{ name, recipe, draft }`; `draft` is a recipe with its secrets already hidden
  */
-export function aiMessage(t, { name, recipe, stack, trial }) {
+export function aiMessage(t, { name, recipe, draft }) {
   const s = t.topbar.startRecipe;
-  const { proposal } = recipe;
-  const list = (items) => items.map((x) => `- ${x}`).join('\n');
-  const unknown = (proposal.unknown ?? []).map((u) => `${s.kinds[u.kind] ?? u.kind}: ${[u.tool, u.file].filter(Boolean).join(' · ')}${u.names?.length ? ` (${u.names.join(', ')})` : ''}`);
-  const silent = trial?.state === 'done' && trial.ok === false && !trial.cancelled
-    ? [trial.error, ...(trial.services ?? []).filter((x) => !x.ok).map((x) => fill(s.try.silent, { name: serviceTitle(x.name, x.label) }))].filter(Boolean) : [];
-  const tail = silent.length ? (trial.services?.find((x) => !x.ok && x.log?.length)?.log ?? trial.log ?? []).slice(-12) : [];
-  // The board's own recipe is whole here; what goes to a chat is the copy with its secrets hidden.
-  const draft = recipe.source ? recipe.current ?? null : stack;
+  const { proposal, trial } = recipe;
+  const part = (title, items) => items.length > 0 && `${title}:\n${items.map((x) => `- ${x}`).join('\n')}`;
+  const failed = trial?.state === 'done' && trial.ok === false && !trial.cancelled;
+  const silent = failed ? (trial.services ?? []).filter((x) => !x.ok) : [];
+  const log = failed ? (silent.find((x) => x.log?.length)?.log ?? trial.log ?? []).slice(-12).map((l) => oneLine(l)) : [];
+  const data = [
+    part(s.understood, proposal.apps.length ? proposal.apps.map((a) => appText(s, cleaned(a))) : [s.ai.nothing]),
+    part(s.notUnderstood, (proposal.unknown ?? []).map((u) => `${oneLine(kindText(s, u))}: ${[u.tool, u.file].filter(Boolean).map((x) => oneLine(x)).join(' · ')}${u.names?.length ? ` (${u.names.map((n) => oneLine(n)).join(', ')})` : ''}`)),
+    part(s.ai.notes, proposal.notes.map((n) => recipeNoteText(t, n.code === 'several_fronts' ? { ...n, list: proposal.fronts.map((f) => oneLine(f.dir)).join(', ') } : cleaned(n)))),
+    draft && `${s.ai.draft}\n${JSON.stringify(draft, null, 2).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, '')}`,
+    failed && part(s.try.failed, [trialError(s, trial), ...silent.map((x) => fill(s.try.silent, { name: serviceTitle(x.name, x.label) }))].filter(Boolean).map((x) => oneLine(x))),
+    log.length > 0 && log.join('\n'),
+  ].filter(Boolean).join('\n\n');
+  const fence = '`'.repeat(Math.max(3, ...[...data.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return [
-    fill(s.ai.intro, { name }),
-    `${s.understood}:\n${list(proposal.apps.length ? proposal.apps.map((a) => appText(s, a)) : [s.ai.nothing])}`,
-    unknown.length && `${s.notUnderstood}:\n${list(unknown)}`,
-    proposal.notes.length && `${s.ai.notes}:\n${list(proposal.notes.map((n) => recipeNoteText(t, n)))}`,
+    fill(s.ai.intro, { name: oneLine(name) }),
     proposal.cut && s.cut[proposal.cut],
     recipe.source && (recipe.source === 'board' ? s.ai.boardRules : fill(s.ai.rules, { file: recipeFile(s, recipe) })),
-    draft && `${s.ai.draft}\n\`\`\`json\n${JSON.stringify(draft, null, 2)}\n\`\`\``,
-    silent.length && `${s.ai.failed}\n${list(silent)}`,
-    tail.length && `\`\`\`\n${tail.join('\n')}\n\`\`\``,
+    `${s.ai.data}\n${fence}\n${data}\n${fence}`,
     fill(s.ai.ask, { guide: recipe.guide, machineFile: recipe.machineFile }),
   ].filter(Boolean).join('\n\n');
 }
+
+/** Why a trial failed: the board's reasons in the reader's language, else as the process said it. */
+export const trialError = (s, trial) => (s.try.errors[trial.errorCode] ? fill(s.try.errors[trial.errorCode], trial.errorInfo ?? {}) : trial.error);

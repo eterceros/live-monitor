@@ -171,12 +171,15 @@ export const api = {
   removeProject: (id) => send(`/api/projects/${encodeURIComponent(id)}`, undefined, 'DELETE'),
   // How the board starts a project's app: the recipe in force and the one its
   // files suggest. `stack: null` removes the project's own.
-  // `front` picks one of several front ends; `replace` allows writing over another recipe.
-  startRecipe: (id, front = null) => get(`${SR(id)}${front ? `?front=${encodeURIComponent(front)}` : ''}`),
+  // `query`: `front` picks one of several front ends, `last` answers with the last look at the
+  // files. `replace` allows writing over another recipe. `what` is a recipe (`{ stack }`), or
+  // the one in force by the `{ hash }` it was shown with.
+  startRecipe: (id, query = {}) => get(`${SR(id)}?${new URLSearchParams(query)}`),
   saveStartRecipe: (id, stack, replace = false) => send(SR(id), { stack, replace }),
-  saveTeamRecipe: (id, stack, replace = false) => send(`${SR(id)}/team`, { stack, replace }),
-  // One trial of a recipe (without `stack`, the one in force), asked for only after the person accepted it.
-  tryStartRecipe: (id, stack) => send(`${SR(id)}/try`, { stack, accept: true }),
+  saveTeamRecipe: (id, what, replace = false) => send(`${SR(id)}/team`, { ...what, replace }),
+  maskRecipe: (id, stack) => send(`${SR(id)}/mask`, { stack }),
+  // One trial, asked for only after the person accepted it.
+  tryStartRecipe: (id, what) => send(`${SR(id)}/try`, { ...what, accept: true }),
   startTrial: (id) => get(`${SR(id)}/try`),
   cancelStartTrial: (id) => send(`${SR(id)}/try`, undefined, 'DELETE'),
   // The GitHub accounts `gh` has a session for, and the one a project works

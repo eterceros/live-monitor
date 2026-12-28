@@ -66,6 +66,7 @@ export default function ImportProjectDialog({ onClose, onImported, onAskAi = nul
   const [imported, setImported] = useState(null);
   // How the board will start its app, shown before closing so it can be corrected.
   const [recipe, setRecipe] = useState(null);
+  const [foot, setFoot] = useState(null);
   // The folder browser, offered only where the board itself runs. `here` is
   // the listing being shown: `{ path, parent, entries, truncated }`.
   const [canBrowse, setCanBrowse] = useState(false);
@@ -188,6 +189,29 @@ export default function ImportProjectDialog({ onClose, onImported, onAskAi = nul
   // With a board default, the hint says what an empty field will use.
   const hintOf = (field, hint) => (field === 'assignee' && defaultAssignee ? t.topbar.importProject.assigneeDefault : hint);
 
+  const trouble = problems.length > 0 && (
+    <>
+      {imported && <p className="import-error" aria-live="polite">{t.topbar.importProject.warnings}</p>}
+      <ul className="import-problems">
+        {problems.map((p, i) => <li key={i}>{p}</li>)}
+      </ul>
+    </>
+  );
+
+  // Imported: what is left to decide is how its app starts.
+  if (recipe) {
+    const done = () => onImported(imported);
+    const name = imported.name || imported.id;
+    return (
+      <Dialog title={t.topbar.more.importProject} icon="plus" className="import-project" onDismiss={done} footer={<div className="start-recipe-foot" ref={setFoot} />}>
+        <p className="import-done"><Icon name="check-circle"/> <span>{fill(t.topbar.importProject.imported, { name })}</span></p>
+        {trouble}
+        <StartRecipe project={imported.id} name={name} recipe={recipe} onChange={setRecipe} foot={foot} onClose={done}
+          onAskAi={onAskAi && (async (text) => { await onAskAi(imported, text); onClose(); })} />
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog
       title={t.topbar.more.importProject} icon="plus" className="import-project"
@@ -195,10 +219,10 @@ export default function ImportProjectDialog({ onClose, onImported, onAskAi = nul
       onDismiss={dismissOf({ busy, imported, onClose, onImported })}
       footer={(
         <>
-          {!recipe && <span className="modal-caption">{t.topbar.importProject.footerNote}</span>}
+          <span className="modal-caption">{t.topbar.importProject.footerNote}</span>
           <span className="modal-spacer" />
           {imported ? (
-            <button className={`btn btn-md ${recipe ? 'btn-ghost' : 'btn-primary'}`} data-primary onClick={() => onImported(imported)}>{t.topbar.importProject.understood}</button>
+            <button className="btn btn-primary btn-md" data-primary onClick={() => onImported(imported)}>{t.topbar.importProject.understood}</button>
           ) : (
             <>
               <button className="btn btn-ghost btn-md" onClick={onClose} disabled={busy}>{t.topbar.importProject.leave}</button>
@@ -210,120 +234,104 @@ export default function ImportProjectDialog({ onClose, onImported, onAskAi = nul
         </>
       )}
     >
-      {/* Once imported, what is left to decide is how its app starts. */}
-      {recipe ? (
-        <p className="import-done"><Icon name="check-circle"/> <span>{fill(t.topbar.importProject.imported, { name: imported.name || imported.id })}</span></p>
-      ) : (
-        <>
-          <label className="import-label" htmlFor="import-repo-path">{t.topbar.importProject.pathLabel}</label>
-          <input
-            id="import-repo-path"
-            className="import-input"
-            autoFocus spellCheck={false}
-            value={repoPath}
-            onChange={(e) => setRepoPath(e.target.value)}
-            placeholder={t.topbar.importProject.pathPlaceholder}
-          />
-          <p className="import-hint">{t.topbar.importProject.pathHint}</p>
+      <label className="import-label" htmlFor="import-repo-path">{t.topbar.importProject.pathLabel}</label>
+      <input
+        id="import-repo-path"
+        className="import-input"
+        autoFocus spellCheck={false}
+        value={repoPath}
+        onChange={(e) => setRepoPath(e.target.value)}
+        placeholder={t.topbar.importProject.pathPlaceholder}
+      />
+      <p className="import-hint">{t.topbar.importProject.pathHint}</p>
 
-          {canBrowse && (
+      {canBrowse && (
+        <button
+          className="btn btn-sm dlg-a-browse-toggle" aria-expanded={browsing}
+          onClick={() => setBrowsing((b) => !b)}
+        >
+          <Icon name="folder"/> {browsing ? t.topbar.importProject.closeBrowser : t.topbar.importProject.findFolder}
+        </button>
+      )}
+      {canBrowse && browsing && (
+        <div className="browse-panel">
+          <div className="browse-bar">
             <button
-              className="btn btn-sm dlg-a-browse-toggle" aria-expanded={browsing}
-              onClick={() => setBrowsing((b) => !b)}
-            >
-              <Icon name="folder"/> {browsing ? t.topbar.importProject.closeBrowser : t.topbar.importProject.findFolder}
-            </button>
-          )}
-          {canBrowse && browsing && (
-            <div className="browse-panel">
-              <div className="browse-bar">
+              className="btn btn-ghost btn-sm btn-icon dlg-a-browse-up"
+              disabled={walking || !here || here.parent === null}
+              title={t.topbar.importProject.up} aria-label={t.topbar.importProject.up}
+              onClick={() => walk(here.parent)}
+            ><Icon name="arrow-up"/></button>
+            <span className="browse-where" title={here?.path ?? ''}>
+              {here?.path ?? t.topbar.importProject.drives}
+            </span>
+          </div>
+
+          <ul className="browse-list">
+            {(here?.entries ?? []).map((entry) => (
+              <li key={entry.path}>
                 <button
-                  className="btn btn-ghost btn-sm btn-icon dlg-a-browse-up"
-                  disabled={walking || !here || here.parent === null}
-                  title={t.topbar.importProject.up} aria-label={t.topbar.importProject.up}
-                  onClick={() => walk(here.parent)}
-                ><Icon name="arrow-up"/></button>
-                <span className="browse-where" title={here?.path ?? ''}>
-                  {here?.path ?? t.topbar.importProject.drives}
-                </span>
-              </div>
-
-              <ul className="browse-list">
-                {(here?.entries ?? []).map((entry) => (
-                  <li key={entry.path}>
-                    <button
-                      className={`browse-entry ${entry.isGit ? 'is-git' : ''}`}
-                      disabled={walking}
-                      onClick={() => walk(entry.path)}
-                      title={entry.path}
-                    >
-                      <span className="browse-entry-icon" aria-hidden="true">{entry.isGit ? <Icon name="folder-git"/> : <Icon name="folder"/>}</span>
-                      <span className="browse-entry-name">{entry.name}</span>
-                      {entry.isGit && <span className="browse-git" title={t.topbar.importProject.isGit}>git{/* i18n-ok: the tool's name */}</span>}
-                    </button>
-                  </li>
-                ))}
-                {here && (here.entries ?? []).length === 0 && !walking && (
-                  <li className="browse-empty">{t.topbar.importProject.noFolders}</li>
-                )}
-              </ul>
-
-              {here?.truncated && (
-                <p className="browse-note">{t.topbar.importProject.truncated}</p>
-              )}
-              {browseError && <p className="browse-error" aria-live="polite">{browseError}</p>}
-
-              <div className="browse-foot">
-                <button className="btn btn-primary btn-md dlg-a-browse-pick" disabled={walking || !here?.path} onClick={choose}>
-                  {t.topbar.importProject.pick}
+                  className={`browse-entry ${entry.isGit ? 'is-git' : ''}`}
+                  disabled={walking}
+                  onClick={() => walk(entry.path)}
+                  title={entry.path}
+                >
+                  <span className="browse-entry-icon" aria-hidden="true">{entry.isGit ? <Icon name="folder-git"/> : <Icon name="folder"/>}</span>
+                  <span className="browse-entry-name">{entry.name}</span>
+                  {entry.isGit && <span className="browse-git" title={t.topbar.importProject.isGit}>git{/* i18n-ok: the tool's name */}</span>}
                 </button>
-              </div>
-            </div>
-          )}
+              </li>
+            ))}
+            {here && (here.entries ?? []).length === 0 && !walking && (
+              <li className="browse-empty">{t.topbar.importProject.noFolders}</li>
+            )}
+          </ul>
 
-          <button className="btn btn-ghost btn-sm dlg-a-more" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-            {open ? <Icon name="chevron-down"/> : <Icon name="chevron-right"/>} {t.topbar.importProject.deduced}
-          </button>
-          {open && (
-            <div className="import-fields">
-              {rows.map(([field, label, hint]) => (
-                <label key={field} className="import-field">
-                  <span className="import-field-label">
-                    {label}{field === 'assignee' && assigneeRequired ? ` (${t.topbar.importProject.required})` : ''}
-                  </span>
-                  <input
-                    className={`import-input ${askedFields.includes(field) || (field === 'assignee' && assigneeRequired) ? 'is-asked' : ''}`}
-                    spellCheck={false}
-                    list={field === 'ghUser' && accounts.length ? 'import-gh-accounts' : undefined}
-                    value={answers[field] ?? ''}
-                    onChange={(e) => set(field, e.target.value)}
-                    aria-required={field === 'assignee' && assigneeRequired ? true : undefined}
-                    placeholder={placeholderOf(field)}
-                  />
-                  {hintOf(field, hint) && <span className="import-field-hint">{hintOf(field, hint)}</span>}
-                </label>
-              ))}
-              {accounts.length > 0 && (
-                <datalist id="import-gh-accounts">
-                  {accounts.map((a) => <option key={a.login} value={a.login} label={accountLabel(t, a)} />)}
-                </datalist>
-              )}
-            </div>
+          {here?.truncated && (
+            <p className="browse-note">{t.topbar.importProject.truncated}</p>
           )}
-        </>
+          {browseError && <p className="browse-error" aria-live="polite">{browseError}</p>}
+
+          <div className="browse-foot">
+            <button className="btn btn-primary btn-md dlg-a-browse-pick" disabled={walking || !here?.path} onClick={choose}>
+              {t.topbar.importProject.pick}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <button className="btn btn-ghost btn-sm dlg-a-more" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        {open ? <Icon name="chevron-down"/> : <Icon name="chevron-right"/>} {t.topbar.importProject.deduced}
+      </button>
+      {open && (
+        <div className="import-fields">
+          {rows.map(([field, label, hint]) => (
+            <label key={field} className="import-field">
+              <span className="import-field-label">
+                {label}{field === 'assignee' && assigneeRequired ? ` (${t.topbar.importProject.required})` : ''}
+              </span>
+              <input
+                className={`import-input ${askedFields.includes(field) || (field === 'assignee' && assigneeRequired) ? 'is-asked' : ''}`}
+                spellCheck={false}
+                list={field === 'ghUser' && accounts.length ? 'import-gh-accounts' : undefined}
+                value={answers[field] ?? ''}
+                onChange={(e) => set(field, e.target.value)}
+                aria-required={field === 'assignee' && assigneeRequired ? true : undefined}
+                placeholder={placeholderOf(field)}
+              />
+              {hintOf(field, hint) && <span className="import-field-hint">{hintOf(field, hint)}</span>}
+            </label>
+          ))}
+          {accounts.length > 0 && (
+            <datalist id="import-gh-accounts">
+              {accounts.map((a) => <option key={a.login} value={a.login} label={accountLabel(t, a)} />)}
+            </datalist>
+          )}
+        </div>
       )}
 
       {error && <p className="import-error" aria-live="polite">{error}</p>}
-      {imported && problems.length > 0 && <p className="import-error" aria-live="polite">{t.topbar.importProject.warnings}</p>}
-      {problems.length > 0 && (
-        <ul className="import-problems">
-          {problems.map((p, i) => <li key={i}>{p}</li>)}
-        </ul>
-      )}
-      {imported && recipe && (
-        <StartRecipe project={imported.id} name={imported.name || imported.id} recipe={recipe} onChange={setRecipe}
-          onAskAi={onAskAi && (async (text) => { await onAskAi(imported, text); onClose(); })} />
-      )}
+      {trouble}
     </Dialog>
   );
 }
