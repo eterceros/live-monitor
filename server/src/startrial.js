@@ -8,6 +8,7 @@ import { machineFor, localMachine } from './machine.js';
 import { projectOf } from './projects.js';
 import { startStack, stopStack, stackProblem } from './stack.js';
 import { store } from './store.js';
+import { redact } from './secrets.js';
 import { removeTaskDocker } from './taskdocker.js';
 import { taskTmpDir } from './taskenv.js';
 import { isProjectWorktree, removeWorktree, RO } from './worktree.js';
@@ -62,13 +63,10 @@ const canon = (v) => {
 };
 
 /** The same recipe gives the same text. The services keep their order: it is the order they start in. */
-function recipeHash({ portRange, services, ...rest }) {
+export function recipeHash({ portRange, services, ...rest }) {
   const text = JSON.stringify([canon(rest), Object.entries(services ?? {}).map(([name, spec]) => [name, canon(spec)])]);
   return createHash('sha256').update(text).digest('hex');
 }
-
-/** Whether two recipes start the same things in the same way. */
-export const sameRecipe = (a, b) => recipeHash(a) === recipeHash(b);
 
 /** When the project's last good trial was, if it was of this same recipe. */
 export function triedMark(projectId, stack) {
@@ -94,7 +92,7 @@ function trialTask(projectId, machineView, fields) {
 
 function newTrial(task, fields = {}) {
   const t = {
-    task, ctl: new AbortController(), state: 'preparing', ok: null, cancelled: false, error: null, cleanupError: null,
+    task, ctl: new AbortController(), state: 'preparing', ok: null, cancelled: false, error: null, errorCode: null, errorInfo: null, cleanupError: null,
     startedAt: new Date().toISOString(), endedAt: null, dirty: null, commit: null, services: null,
     recorded: null, docker: false, settled: null, step: null, done: null, ...fields,
   };
@@ -154,16 +152,22 @@ async function undo(t, { again = false } = {}) {
     }
   }
   // On Windows this moves it aside and it is deleted in the background, as a task's is.
-  await removeWorktree(machine, wt, { onLine: log });
-  await machine.fs.rm(taskTmpDir(machine, wt), { retries: 3 });
-  let left = [];
+  const left = [];
   try {
-    left = await removeTaskDocker(task, machine, wt, { projects: [task.env.COMPOSE_PROJECT_NAME, ...(task.composeProjects?.local ?? [])], log });
+    await removeWorktree(machine, wt, { onLine: log });
+    await machine.fs.rm(taskTmpDir(machine, wt), { retries: 3 });
+  } catch (e) {
+    // Its containers go all the same: they may be what holds the folder.
+    left.push(e.message);
+  }
+  try {
+    const docker = await removeTaskDocker(task, machine, wt, { projects: [task.env.COMPOSE_PROJECT_NAME, ...(task.composeProjects?.local ?? [])], log });
+    left.push(...docker.map((line) => `docker: ${line}`));
   } catch (e) {
     // No docker to ask: that matters only to a recipe that uses it.
-    if (t.docker) left = [e.message];
+    if (t.docker) left.push(`docker: ${e.message}`);
   }
-  if (left.length) throw new Error(`docker: ${left.join('; ')}`);
+  if (left.length) throw new Error(left.join('; '));
   t.recorded = null;
   writeEntry('pending', task.project, null);
 }
@@ -225,7 +229,7 @@ async function run(t, stack) {
     startStack(task);
     const minutes = (stack.installCommand ? stack.installTimeoutMinutes ?? 10 : 0)
       + (stack.buildCommand ? stack.buildTimeoutMinutes ?? 90 : 0) + (stack.healthTimeoutMinutes ?? 5);
-    limit = setTimeout(() => ctl.abort(new Error(`the trial was cut: it took longer than its ${minutes} min`)), minutes * 60_000 + trialHooks.slackMs);
+    limit = setTimeout(() => ctl.abort(Object.assign(new Error(`the trial was cut: it took longer than its ${minutes} min`), { trialCode: 'trial_too_long', info: { n: minutes } })), minutes * 60_000 + trialHooks.slackMs);
     await settled;
     ctl.signal.throwIfAborted();
 
@@ -234,7 +238,7 @@ async function run(t, stack) {
     if (!t.ok) t.error = task.stack.error;
     else writeEntry('tried', task.project, { hash: recipeHash(stack), at: new Date().toISOString(), seconds: Object.fromEntries(t.services.map((s) => [s.name, s.seconds])) });
   } catch (e) {
-    if (!t.cancelled) { t.ok = false; t.error = e.message; }
+    if (!t.cancelled) Object.assign(t, { ok: false, error: e.message, errorCode: e.trialCode ?? null, errorInfo: e.info ?? null });
   } finally {
     clearTimeout(limit);
     await finish(t);
@@ -242,9 +246,9 @@ async function run(t, stack) {
 }
 
 const view = (t) => {
-  const lines = (keep, n) => t.task.log.filter(keep).slice(-n).map((l) => l.line);
+  const lines = (keep, n) => t.task.log.filter(keep).slice(-n).map((l) => redact(l.line));
   return {
-    state: t.state, ok: t.ok, cancelled: t.cancelled, error: t.error, cleanupError: t.cleanupError,
+    state: t.state, ok: t.ok, cancelled: t.cancelled, error: t.error && redact(t.error), errorCode: t.errorCode, errorInfo: t.errorInfo, cleanupError: t.cleanupError,
     startedAt: t.startedAt, endedAt: t.endedAt, dirty: t.dirty, commit: t.commit,
     services: (t.services ?? serviceRows(t)).map((s) => ({ ...s, log: lines((l) => l.phase === `service:${s.name}`, SERVICE_LINES) })),
     log: lines((l) => !l.phase.startsWith('service:'), LOG_LINES),
@@ -312,7 +316,7 @@ export async function cancelTrial(projectId) {
 export async function recoverTrials() {
   await Promise.all(Object.entries(readFile().pending).map(([projectId, entry]) => {
     const t = restored(projectId, entry);
-    Object.assign(t, { ok: false, error: 'the board stopped during the trial' });
+    Object.assign(t, { ok: false, error: 'the board stopped during the trial', errorCode: 'trial_board_stopped' });
     trials.set(projectId, t);
     t.done = finish(t);
     return t.done;

@@ -210,8 +210,34 @@ test('the file of the team: written without a commit, never over another or with
   assert.deepEqual([again.status, again.body.code], [409, 'team_exists']);
   assert.equal((await route(board, 'team', secret)).body.code, 'recipe_exists', 'a file that rules is a recipe too');
   assert.equal((await route(board, 'team', secret, { replace: true })).body.source, 'board');
+  assert.equal((await route(board, 'team', secret, { path: '/mask' })).body.stack.services.api.env.DB_PASSWORD, '•••');
   const over = await team(startRecipe.proposal.stack, { replace: true });
   assert.equal(over.body.source, 'board', 'the board\'s own goes on ruling over the file');
+});
+
+test('a recipe the person saw masked: tried or shared only as it was shown, and never a value it hides', async () => {
+  const board = await startBoard({ stack: null });
+  await importFiles(board, 'filed', app());
+  const own = path.join(board.dir, 'stacks', 'filed.json');
+  const write = (env) => { mkdirSync(path.dirname(own), { recursive: true }); writeFileSync(own, JSON.stringify({ services: { web: { command: 'node a.js', env } } })); };
+  const post = (sub, body) => route(board, 'filed', null, { path: sub, ...body });
+  write({ REGION: 'plaza-9' });
+  const shown = (await route(board, 'filed')).body;
+  assert.equal(shown.source, 'machine');
+  assert.equal(shown.current.services.web.env.REGION, '•••');
+  const hidden = await post('/team', { hash: shown.hash });
+  assert.deepEqual([hidden.status, hidden.body.code, hidden.body.names], [400, 'team_hidden', ['services.web.env.REGION']]);
+  assert.doesNotMatch(JSON.stringify([shown, hidden.body]), /plaza-9/);
+
+  write({ CI: 'true' });
+  for (const [sub, body] of [['/try', { accept: true, hash: shown.hash }], ['/try', { accept: true }], ['/team', { hash: shown.hash }]]) {
+    const r = await post(sub, body);
+    assert.deepEqual([r.status, r.body.code], [409, 'recipe_changed'], sub);
+  }
+  assert.equal((await route(board, 'filed', undefined, { path: '/try' })).body.trial, null, 'nothing ran');
+  const now = (await route(board, 'filed', undefined, { path: '?last=1' })).body;
+  assert.notEqual(now.hash, shown.hash);
+  assert.equal((await post('/team', { hash: now.hash })).status, 200);
 });
 
 test('a recipe is tried only when accepted, and leaves its mark until it changes', async () => {

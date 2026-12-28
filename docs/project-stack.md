@@ -61,7 +61,8 @@ success; changing it clears that.
 found, the draft and this guide. Nothing is sent until you send it.
 
 **Guardar para el equipo** writes `.board/stack.json` without committing it: review it
-and commit it yourself. It refuses values that look like secrets. While the board or
+and commit it yourself. It refuses values that look like secrets. From a recipe that
+is in a file it also refuses any value the board does not show. While the board or
 the machine's own file has a recipe, that one still wins over the team's.
 
 A recipe looks like this:

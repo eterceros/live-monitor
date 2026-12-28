@@ -15,12 +15,13 @@ import { removeTreeReported } from './teardown.mjs';
  * a worktree each time. After every trial nothing may be left of it. Run with
  * `--child <project> <recipe>`, this file is the board that dies halfway.
  */
-const { startTrial, trialOf, cancelTrial, recoverTrials, triedMark } = await import('../src/startrial.js');
+const { startTrial, trialOf, cancelTrial, recoverTrials, triedMark, trialHooks } = await import('../src/startrial.js');
 const { stackHooks } = await import('../src/stack.js');
 const { saveProjects, removeProject, listProjects } = await import('../src/projects.js');
 const { DATA_DIR } = await import('../src/config.js');
 const { localMachine } = await import('../src/machine.js');
 const { taskTmpDir } = await import('../src/taskenv.js');
+const { dockerHooks } = await import('../src/taskdocker.js');
 const { trashHooks } = await import('../src/trash.js');
 Object.assign(stackHooks, { pollMs: 50, trialPollMs: 50, trialRestMs: 6000, stopGraceMs: 500 });
 
@@ -238,6 +239,30 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
     await p.nothingLeft();
   });
 
+  test('a trial over its time is cut with a code; a folder that cannot be deleted does not spare its containers', async () => {
+    const p = project('slow');
+    const slack = trialHooks.slackMs;
+    const { exec } = dockerHooks;
+    const asked = [];
+    dockerHooks.exec = async (_m, args) => { asked.push(args[0]); return { ok: true, stdout: '', stderr: '' }; };
+    trialHooks.slackMs = 0;
+    try {
+      const stack = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 0.05 });
+      await startTrial('slow', stack);
+      // A repository of its own in there is not ours to delete: `removeWorktree` refuses.
+      await until(() => p.pids().length, 'the service');
+      rmSync(path.join(p.wt, '.git'));
+      git(p.wt, 'init', '-q');
+      const t = await p.finished();
+      assert.deepEqual([t.ok, t.errorCode, t.errorInfo], [false, 'trial_too_long', { n: 0.05 }]);
+      assert.match(t.cleanupError, /belongs to another repository/);
+      assert.ok(asked.includes('ps'), 'docker was asked all the same');
+    } finally {
+      trialHooks.slackMs = slack;
+      dockerHooks.exec = exec;
+    }
+  });
+
   test('a board that dies during a trial: the next one stops and deletes what is left', async () => {
     thorough();
     for (const [id, more] of [['crash-start', {}], ['crash-install', { installCommand: 'node hang.cjs' }]]) {
@@ -253,6 +278,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
       const t = trialOf(id);
       assert.deepEqual([t.state, t.ok, t.cleanupError], ['done', false, null]);
       assert.match(t.error, /board stopped/);
+      assert.equal(t.errorCode, 'trial_board_stopped');
       await p.nothingLeft();
       rmSync(p.pidFile);
     }

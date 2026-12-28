@@ -47,7 +47,7 @@ import { listProjects, projectOf, saveProjects, configFor, setReviewerChoice, se
 import { ghTokenFor, identityIssues, ghAccounts, defaultGhLogin } from './gh-account.js';
 import { overridesOf, detectDefaultBranch, isProfileId } from './profiles.js';
 import { scanProfile, scanStart } from './startscan.js';
-import { cancelTrial, recoverTrials, sameRecipe, startTrial, trialOf, triedMark } from './startrial.js';
+import { cancelTrial, recipeHash, recoverTrials, startTrial, trialOf, triedMark } from './startrial.js';
 import { maskRecipe, saveTeamRecipe, teamFile } from './recipefile.js';
 import { tuningSnapshot, setTuning } from './tuning.js';
 import { publicWorkPlan } from './publicplan.js';
@@ -804,6 +804,7 @@ async function startRecipeOf(projectId, scan = null) {
     file: from?.found.file ?? null,
     stack: own,
     current: maskRecipe(current),
+    hash: current && recipeHash(current),
     proposal,
     tried: triedMark(projectId, current),
     proposalTried: triedMark(projectId, proposal.stack),
@@ -832,7 +833,7 @@ function saveStartRecipe(projectId, stack, replace) {
   if (!replace) {
     let current;
     try { current = stackConfig(projectId); } catch { current = {}; }
-    if (current && !sameRecipe(current, stack)) throw Object.assign(new Error('this project already has another start recipe'), { status: 409, code: 'recipe_exists' });
+    if (current && recipeHash(current) !== recipeHash(stack)) throw Object.assign(new Error('this project already has another start recipe'), { status: 409, code: 'recipe_exists' });
   }
   // Its own ports, like a recipe file gets: two boards on one machine keep apart.
   const range = config.stack?.portRange;
@@ -868,10 +869,11 @@ const recipeRoute = (handler) => async (req, res) => {
 };
 const SR = '/api/projects/:project/start-recipe';
 
-// `?front=<folder>`: which front end, when there are several.
+// `?front=<folder>`: which front end, when there are several. `?last=1`: with the last analysis.
 app.get(SR, recipeRoute(async (id, req, res) => {
-  const { front } = req.query;
-  return res.json(await startRecipeOf(id, typeof front === 'string' && front ? { front } : {}));
+  const { front, last } = req.query;
+  const scan = typeof front === 'string' && front ? { front } : {};
+  return res.json(await startRecipeOf(id, last ? null : scan));
 }));
 
 // `{ stack, replace }`: the recipe the board starts this project's tasks with, or
@@ -884,11 +886,16 @@ app.post(SR, recipeRoute(async (id, req, res) => {
   return res.json(await startRecipeOf(id));
 }));
 
-/** The recipe a request names, or the one in force: a file's is never sent to the browser whole. */
+/**
+ * The recipe a request brings, or the one in force: a file's is never sent to the
+ * browser whole. What the person accepted is then named by its `hash`, and one that
+ * changed since is refused.
+ */
 function recipeAsked(id, body) {
   if (body?.stack) return checkRecipe(body.stack);
   const stack = stackConfig(id);
   if (!stack) throw new Error('this project has no start recipe');
+  if (body?.hash !== recipeHash(stack)) throw Object.assign(new Error('the start recipe changed since it was shown'), { status: 409, code: 'recipe_changed' });
   return stack;
 }
 const trialAnswer = (trial) => ({
@@ -904,9 +911,12 @@ app.post(`${SR}/try`, recipeRoute(async (id, req, res) => {
 app.get(`${SR}/try`, recipeRoute((id, req, res) => res.json(trialAnswer(trialOf(id)))));
 app.delete(`${SR}/try`, recipeRoute(async (id, req, res) => res.json(trialAnswer(await cancelTrial(id)))));
 
+// A recipe with its secrets hidden: what goes into a chat's draft.
+app.post(`${SR}/mask`, recipeRoute((id, req, res) => res.json({ stack: maskRecipe(checkRecipe(req.body?.stack)) })));
+
 // Writes `.board/stack.json` in the checkout, for the person to review and commit.
 app.post(`${SR}/team`, recipeRoute(async (id, req, res) => {
-  await saveTeamRecipe(id, recipeAsked(id, req.body), { replace: req.body?.replace === true });
+  await saveTeamRecipe(id, recipeAsked(id, req.body), { replace: req.body?.replace === true, unseen: !req.body?.stack });
   return res.json(await startRecipeOf(id));
 }));
 
