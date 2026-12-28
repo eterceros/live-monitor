@@ -129,11 +129,68 @@ export const chatById = (task, id) =>
 /** True while any conversation of this task is mid-turn. */
 export const isChatBusy = (task) => chatsOf(task).some((c) => c.busy);
 
+const LIVE = new Set(['running', 'stopping']);
+
+/**
+ * Whether a row is a subagent's: the call that launched it, or a live row of
+ * its task. A finished subagent resumed with a message is the second kind, a
+ * `SendMessage` tool row. Mirrored in web/src/backgroundRows.js.
+ */
+const isAgentRow = (item) => item.kind === 'agent'
+  || (item.taskType === 'local_agent' && Boolean(item.background) && LIVE.has(item.status));
+
+/** One task is one agent, however many rows it has. */
+const agentKey = (item) => item.taskId ?? item.id;
+
+/**
+ * The subagents at work in a chat, wherever their row hangs: task → row. With
+ * several rows open it is the agent's own, else the newest.
+ */
+export function liveAgents(chat) {
+  const live = new Map();
+  const walk = (items) => {
+    for (const item of items ?? []) {
+      if (isAgentRow(item) && LIVE.has(item.status) && live.get(agentKey(item))?.kind !== 'agent') {
+        live.set(agentKey(item), item);
+      }
+      walk(item.children);
+    }
+  };
+  for (const message of chat?.messages ?? []) if (message.role === 'activity') walk(message.items);
+  return live;
+}
+
+/**
+ * A text field of a tool call, read from its row's summary: the call's JSON,
+ * cut at 120 characters with «…». Null when the field is not there.
+ */
+function callField(json, key) {
+  const m = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\(?:u[0-9a-fA-F]{4}|["\\\\/bfnrt]))*)(")?`).exec(json);
+  if (!m) return null;
+  let text;
+  try { text = JSON.parse(`"${m[1]}"`); } catch { return null; }
+  // No closing quote: the cut fell inside the text, maybe inside an escape.
+  if (!m[2]) {
+    text = text.replace(/…$/, '').replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+    if (text) text += '…';
+  }
+  return text.trim() || null;
+}
+
+/** What to call an agent's row. A resumed one is named by the message it got. */
+export function agentRowName(item) {
+  const summary = String(item.summary ?? '').trim();
+  if (!summary.startsWith('{')) return summary || item.name;
+  return callField(summary, 'summary') ?? callField(summary, 'to') ?? item.name;
+}
+
 /**
  * What is actually moving in a chat right now, small enough to ride on every
  * projection: how many subagents of the waves still running are done, how many
  * finite commands are in the background, how many servers are up, and how long
  * the slowest wave still has.
+ *
+ * An agent counts once, and one that was resumed is running, not done.
  *
  * Only a wave with someone still in it counts. A turn from yesterday that
  * launched twelve agents and finished them all would otherwise read as
@@ -143,7 +200,8 @@ export const isChatBusy = (task) => chatsOf(task).some((c) => c.busy);
  * the projection should weigh nothing.
  */
 export function chatRunning(chat, now = Date.now()) {
-  const agents = { total: 0, done: 0, running: 0 };
+  const live = liveAgents(chat);
+  const all = new Set(live.keys());
   let commands = 0;
   let servers = 0;
   let estimateMs = null;
@@ -153,16 +211,14 @@ export function chatRunning(chat, now = Date.now()) {
 
     const group = groupProgress(message, now);
     if (group.running) {
-      agents.total += group.total;
-      agents.done += group.done;
-      agents.running += group.running;
+      for (const item of message.items) if (item.kind === 'agent') all.add(agentKey(item));
       // Waves run side by side too: the one that ends last is the wait.
       if (group.remainingMs != null) estimateMs = Math.max(estimateMs ?? 0, group.remainingMs);
     }
 
     const walk = (items) => {
       for (const item of items ?? []) {
-        if (item.kind === 'bash' && item.background && ['running', 'stopping'].includes(item.status)) {
+        if (item.kind === 'bash' && item.background && LIVE.has(item.status)) {
           if (isServerLike(item, now)) servers += 1; else commands += 1;
         }
         walk(item.children);
@@ -171,6 +227,7 @@ export function chatRunning(chat, now = Date.now()) {
     walk(message.items);
   }
 
+  const agents = { total: all.size, done: all.size - live.size, running: live.size };
   if (!agents.total && !commands && !servers) return null;
   return { agents, commands, servers, estimateMs };
 }

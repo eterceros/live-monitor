@@ -854,6 +854,94 @@ test('events (review 7): the session event path warms a cold item before applyin
   assert.equal(m.items[0].children[1].output, 'late report', 'and the event landed on it');
 });
 
+test('the session event path closes every open row of a task, across turns, and publishes each one', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m: old } = pushTurn(h, chat);
+  old.items[0].taskId = 'bg-shared';
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(old.items[0].cold, true);
+  const coldBefore = JSON.stringify(old.items[0]);
+
+  const open = (id, startedAt, over = {}) => ({ id, kind: 'tool', name: 'SendMessage', summary: id, status: 'running', background: true, taskId: 'bg-shared', startedAt: iso(startedAt), ...over });
+  const first = store.pushChat(h, chat, { role: 'activity', id: uid('m'), ts: iso(NOW), dropped: 0, items: [
+    { id: 'boss', kind: 'agent', name: 'Agent', summary: 'boss', status: 'done', startedAt: iso(NOW), endedAt: iso(NOW), text: '', children: [open('sm-nested', NOW)] },
+  ] });
+  const second = store.pushChat(h, chat, { role: 'activity', id: uid('m'), ts: iso(NOW), dropped: 0, items: [
+    open('sm-top', NOW + 1000),
+    open('bash-shared', NOW, { kind: 'bash', name: 'Bash', command: 'x', outputFile: '/tmp/none' }),
+  ] });
+
+  const stopped = [];
+  const live = { activity: null, tails: new Map([['bash-shared', () => stopped.push('bash-shared')], ['unrelated', () => stopped.push('unrelated')]]) };
+  const updates = [];
+  const on = (_issue, _chatId, change) => updates.push([change.messageId, change.item.id, change.parentId, change.item.status]);
+  store.on('chat-update', on);
+  try {
+    pipeline._chatTestSeams.onChatEvent(h, chat, live, { kind: 'task_done', taskId: 'bg-shared', toolUseId: null, status: 'completed', summary: 'the report' });
+  } finally {
+    store.off('chat-update', on);
+  }
+  assert.deepEqual(updates.sort((a, b) => a[1].localeCompare(b[1])), [
+    [second.id, 'bash-shared', null, 'done'],
+    [first.id, 'sm-nested', 'boss', 'done'],
+    [second.id, 'sm-top', null, 'done'],
+  ]);
+  assert.equal(second.items[0].output, 'the report', 'the newest open row gets it');
+  assert.deepEqual(stopped, ['bash-shared']);
+  assert.deepEqual([...live.tails.keys()], ['unrelated']);
+  assert.equal(JSON.stringify(old.items[0]), coldBefore, 'the cold finished row is not touched');
+});
+
+test('the session event path warms and reopens a cold agent that runs again, even with a hot row of its task', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m: old } = pushTurn(h, chat);
+  const agent = old.items[0];
+  Object.assign(agent, { taskId: 'bg-again', runId: 'r1' });
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(agent.cold, true);
+  const hot = store.pushChat(h, chat, { role: 'activity', id: uid('m'), ts: iso(NOW), dropped: 0, items: [
+    { id: uid('sm'), kind: 'tool', name: 'SendMessage', summary: '', status: 'done', background: true, taskId: 'bg-again', runId: 'r2', output: 'report 2', startedAt: iso(NOW), endedAt: iso(NOW) },
+  ] });
+  const live = { activity: null, tails: new Map() };
+  const send = (ev) => pipeline._chatTestSeams.onChatEvent(h, chat, live, { taskId: 'bg-again', toolUseId: agent.id, runId: 'r3', ...ev });
+  const updates = [];
+  const on = (_issue, _chatId, change) => updates.push([change.messageId, change.item.id, change.item.status]);
+  store.on('chat-update', on);
+  try {
+    send({ kind: 'task_started', background: true, taskType: 'local_agent' });
+  } finally {
+    store.off('chat-update', on);
+  }
+  assert.equal(agent.cold, undefined);
+  assert.equal(agent.status, 'running');
+  assert.deepEqual(updates.at(-1), [old.id, agent.id, 'running'], 'the reopened row is published');
+  await pc.coolProjectChats({ now: NOW + 3 * DAY });
+  assert.equal(agent.cold, undefined, 'and does not cool while it works');
+
+  send({ kind: 'task_done', status: 'completed', summary: 'again' });
+  assert.equal(agent.status, 'done');
+  assert.equal(agent.output, 'the agent report\n\n---\n\nagain');
+  assert.equal(hot.items[0].status, 'done');
+});
+
+test('progress of a finished task neither warms its cold row nor changes it', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  m.items[0].taskId = 'bg-late-progress';
+  await pc.coolProjectChats({ now: NOW });
+  const before = JSON.stringify(m.items[0]);
+  assert.equal(m.items[0].cold, true);
+  for (const toolUseId of [m.items[0].id, null]) {
+    pipeline._chatTestSeams.onChatEvent(h, chat, { activity: null, tails: new Map() }, {
+      kind: 'task_progress', taskId: 'bg-late-progress', toolUseId, description: 'late',
+    });
+  }
+  assert.equal(JSON.stringify(m.items[0]), before);
+});
+
 /* --------------------------------------------------- the real board */
 
 let dir;

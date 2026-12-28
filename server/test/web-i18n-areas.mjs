@@ -42,6 +42,7 @@ export const AREAS = {
     'components/LeftoversDialog.jsx', 'components/RepliesDialog.jsx', 'components/ViewSwitch.jsx',
     'components/GithubText.jsx', 'components/DecideDialog.jsx', 'replies.js'],
   viewer: ['viewer/'],
+  a11y: ['components/A11yDialog.jsx', 'a11yView.js'],
 };
 
 const rel = (file) => path.relative(WEB_SRC, file).split(path.sep).join('/');

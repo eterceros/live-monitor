@@ -6,7 +6,7 @@ import { coerceKey, keyOf } from './keys.js';
 import { machines, machineViewFor, machineHostsProject } from './machine.js';
 import { runClaude } from './claude.js';
 import { renderPrompt } from './prompts.js';
-import { chatsOf, openChats, chatById, chatRunning } from './chats.js';
+import { chatsOf, openChats, chatById, chatRunning, liveAgents, agentRowName } from './chats.js';
 import { isServerLike } from './activity.js';
 import { projectSlug } from './subagents.js';
 import { stopStack, pendingStops } from './stack.js';
@@ -398,11 +398,15 @@ function cachedSize(machine, dir) {
 }
 
 /** Background commands, subagents and servers still running in the task's chats. */
-function runningItems(task, now = Date.now()) {
+export function runningItems(task, now = Date.now()) {
   const servers = [];
   const background = [];
   for (const chat of chatsOf(task)) {
     if (!chatRunning(chat, now)) continue;
+    for (const item of liveAgents(chat).values()) {
+      const name = item.kind === 'agent' ? item.summary || item.subagentType || 'subagente' : agentRowName(item);
+      background.push({ chatId: chat.id, itemId: item.id, name, taskId: item.taskId ?? null });
+    }
     const walk = (items) => {
       for (const item of items ?? []) {
         const running = ['running', 'stopping'].includes(item.status);
@@ -412,8 +416,6 @@ function runningItems(task, now = Date.now()) {
             port: item.port ?? null, taskId: item.taskId ?? null,
           };
           (isServerLike(item, now) ? servers : background).push(entry);
-        } else if (item.kind === 'agent' && item.status === 'running') {
-          background.push({ chatId: chat.id, itemId: item.id, name: item.summary || item.subagentType || 'subagente', taskId: item.taskId ?? null });
         }
         walk(item.children);
       }
@@ -1223,6 +1225,10 @@ async function removePlaceNow(task, machineName) {
     await machine.fs.rm(task.qa.dir, { retries: 3 }).catch((e) => store.addLog(task, 'qa', `⚠️ could not delete the evidence: ${e.message}`));
     // The carry cites files under `dir`, which just got deleted.
     task.qa = { ...task.qa, dir: null, evidence: [], videos: {}, carry: null };
+  }
+  if (task.a11y?.dir && task.a11y.machine === machineName) {
+    await machine.fs.rm(task.a11y.dir, { retries: 3 }).catch((e) => store.addLog(task, 'a11y', `⚠️ could not delete the accessibility reports: ${e.message}`));
+    delete task.a11y;
   }
   task.places[machineName].worktreePath = null;
   if (active) task.worktreePath = null;

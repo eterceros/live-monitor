@@ -9,5 +9,6 @@ import kpi from './de/kpi.js';
 import ops from './de/ops.js';
 import dialogs from './de/dialogs.js';
 import viewer from './de/viewer.js';
+import a11y from './de/a11y.js';
 
-export default { common, app, shared, topbar, board, card, chat, kpi, ops, dialogs, viewer };
+export default { common, app, shared, topbar, board, card, chat, kpi, ops, dialogs, viewer, a11y };

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 
 import { projectSlug, transcriptCandidates, parseAgentTranscript } from '../src/subagents.js';
-import { newActivity, applyEvent, treeFor, mergeAgentCalls, MAX_AGENT_CHILDREN } from '../src/activity.js';
+import { newActivity, applyEvent, applyToTrees, treeFor, mergeAgentCalls, MAX_AGENT_CHILDREN } from '../src/activity.js';
 
 // Lines shaped like the real transcript of #937's agent (2026-09-13), trimmed.
 const line = (o) => JSON.stringify({ isSidechain: true, agentId: 'a597', sessionId: 's1', ...o });
@@ -63,6 +63,64 @@ test('una llamada de un subagente va al árbol que tiene a su agente, aunque ese
   assert.equal(treeFor(later, [launch, later], { kind: 'tool', id: 'main2', name: 'Bash', parentId: null }), later);
   // The agent's narration too.
   assert.equal(treeFor(null, [launch, later], { kind: 'text', text: 'leyendo', parentId: 'ag' }), launch);
+});
+
+test('a subagent resumed from another turn: its task events reach the row that resumed it, and its end closes them all', () => {
+  const started = (toolUseId) => ({ kind: 'task_started', taskId: 'A', toolUseId, background: true });
+  const done = (toolUseId, summary) => ({ kind: 'task_done', taskId: 'A', toolUseId, status: 'completed', summary });
+  const send = (id, parentId = null) => ({ kind: 'tool', id, name: 'SendMessage', parentId, input: '', args: {} });
+  const [t1, t2, t3] = ['t1', 't2', 't3'].map((id) => newActivity(id));
+  const trees = [t1, t2, t3];
+  applyEvent(t1, { kind: 'tool', id: 'boss', name: 'Agent', parentId: null, input: '', args: {} });
+  applyEvent(t2, { kind: 'tool', id: 'ag', name: 'Agent', parentId: null, input: '', args: {} });
+  applyEvent(t2, started('ag'));
+  applyToTrees(t2, trees, done('ag', 'first'));
+
+  // The sender lives in an older turn than the agent: the call named wins over the task id.
+  applyToTrees(t3, trees, send('sm1', 'boss'));
+  assert.equal(treeFor(t3, trees, started('sm1')), t1);
+  applyToTrees(t3, trees, started('sm1'));
+  applyToTrees(t3, trees, send('sm2'));
+  applyToTrees(t3, trees, started('sm2'));
+  assert.equal(t2.items.length, 1, 'no spare row where the agent was');
+
+  const changes = applyToTrees(t3, trees, done('sm1', 'second'));
+  assert.deepEqual(changes.map((c) => [c.activity.id, c.item.id, c.parentId, c.item.status]), [['t1', 'sm1', 'boss', 'done'], ['t3', 'sm2', null, 'done']]);
+  assert.equal(changes[0].item.output, 'second');
+  assert.equal(t2.items[0].output, 'first');
+
+  // Nothing open: a late word still lands on the finished row it names.
+  assert.deepEqual(applyToTrees(null, trees, done('ag', 'late')).map((c) => c.item.id), ['ag']);
+  assert.equal(t2.items[0].output, 'late');
+  assert.deepEqual(applyToTrees(null, trees, { ...done(null, 'x'), taskId: 'unknown' }), []);
+});
+
+test('a second run of an agent from an older turn reopens it there, and is a change to publish', () => {
+  const start = (toolUseId, runId) => ({ kind: 'task_started', taskId: 'A', toolUseId, runId, background: true, taskType: 'local_agent' });
+  const done = (toolUseId, runId, summary) => ({ kind: 'task_done', taskId: 'A', toolUseId, runId, status: 'completed', summary });
+  for (const named of ['ag', null]) {
+    const [t1, t2] = [newActivity('t1'), newActivity('t2')];
+    const trees = [t1, t2];
+    applyEvent(t1, { kind: 'tool', id: 'ag', name: 'Agent', parentId: null, input: '', args: {} });
+    applyToTrees(t1, trees, start('ag', 'r1'));
+    applyToTrees(t2, trees, done('ag', 'r1', 'first'));
+    assert.deepEqual(applyToTrees(t2, trees, { kind: 'task_progress', taskId: 'A', toolUseId: 'ag', runId: 'r1', description: 'late' }), []);
+
+    const reopened = applyToTrees(t2, trees, start(named, 'r2'));
+    assert.deepEqual(reopened.map((c) => [c.activity.id, c.item.id, c.item.status]), [['t1', 'ag', 'running']]);
+    assert.equal(t2.items.length, 0);
+    assert.deepEqual(applyToTrees(null, trees, done(named, 'r2', 'second')).map((c) => [c.item.id, c.item.status]), [['ag', 'done']]);
+    assert.equal(t1.items[0].output, 'first\n\n---\n\nsecond');
+  }
+});
+
+test('a cold row is not reopened: its detail is not there to write on', () => {
+  for (const toolUseId of ['ag', null]) {
+    const cold = { id: 'ag', kind: 'agent', name: 'Agent', status: 'done', taskId: 'A', runId: 'r1', cold: true, startedAt: 'x', endedAt: 'y' };
+    const tree = { ...newActivity('t1'), items: [{ ...cold }] };
+    assert.deepEqual(applyToTrees(null, [tree], { kind: 'task_started', taskId: 'A', toolUseId, runId: 'r2', background: true }), []);
+    assert.deepEqual(tree.items, [cold]);
+  }
 });
 
 test('cada agente guarda sus últimas llamadas y cuenta las que salen, sin tocar el tope del turno', () => {
