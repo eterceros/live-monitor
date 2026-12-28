@@ -124,10 +124,41 @@ test('the same commands are not asked about again, and three failures are the en
   await until(() => !existsSync(asked[0].cwd), 'the copy to go');
   nothingLeft('three', asked);
 
+  const mixed = model({ resultText: 'hm' }, says(bad), { resultText: 'hm' }, says(bad), says(bad));
+  await startAi('three', { accepted: bad });
+  await until(() => aiOf('three').state === 'failed' && mixed.length === 5, 'the end');
+  assert.equal(aiOf('three').attempt, 3, 'a bad form uses no attempt up');
+  assert.match(mixed[1].prompt, /form of that answer is wrong[\s\S]*has no <recipe>/);
+
   const next = model(says({ impossible: 'no' }));
   await startAi('three', { draft: recipe('node old.cjs') });
   await state('three', 'failed');
   assert.match(next[0].prompt, /srv\.cjs \{port\} --bad[\s\S]*did not start[\s\S]*bad flag --bad/, 'the next loop begins where that one ended');
+});
+
+test('a password the compose file writes is copied by the board, from there only; warnings are short plain text', async () => {
+  const up = 'docker compose -p {task} -f c.yaml up -d db && node srv.cjs {port}';
+  project('fix', {
+    'c.yaml': 'services:\n  db:\n    image: x\n    environment:\n      POSTGRES_PASSWORD: "local-pass-9" # only here\n      TWO: a\n      VAR: ${VAR:-b}\n  other:\n    image: x\n    environment: \n      - TWO=c\n',
+    'other.yaml': 'KEY: from-elsewhere-9\n',
+  });
+  const env = Object.fromEntries(['A', 'B', 'C', 'D', 'E'].map((n) => [n, `{value:${n}}`]));
+  const at = (file, key) => ({ file, key });
+  const asked = model(says({ ...recipe(up, { stopCommand: 'docker compose -p {task} -f c.yaml down', env }),
+    valuesIn: { A: at('c.yaml', 'POSTGRES_PASSWORD'), B: at('other.yaml', 'KEY'), C: at('c.yaml', 'TWO'), D: at('c.yaml', 'VAR'), E: at('../x', 'KEY'), Z: at('c.yaml', 'POSTGRES_PASSWORD') },
+    warnings: ['Log in as\nadmin with local-pass-9\u202e', 7, '', 'x'.repeat(300), 'c', 'd', 'e', 'f'] }));
+  recipeAiHooks.exec = async () => ({ ok: true, code: 0, stderr: '', stdout: JSON.stringify({ services: { db: { image: 'x' } } }) });
+  try {
+    await startAi('fix');
+    const ai = await state('fix', 'review', 'failed');
+    assert.deepEqual(ai.values, [{ name: 'A', filled: true, file: 'c.yaml', fixed: true }, { name: 'B', filled: false, file: 'other.yaml', fixed: true },
+      { name: 'C', filled: false, file: 'c.yaml', fixed: true }, { name: 'D', filled: false, file: 'c.yaml', fixed: true }, { name: 'E', filled: false }], ai.reason);
+    assert.deepEqual(readValues('fix'), { A: 'local-pass-9' });
+    assert.deepEqual(ai.warnings.map((w) => w.length), [24, 200, 1, 1, 1]);
+    assert.equal(ai.warnings[0], 'Log in as admin with •••');
+    assert.ok(!JSON.stringify(ai).includes('local-pass-9'));
+    assert.match(asked[0].prompt, /in Spanish/);
+  } finally { recipeAiHooks.exec = undefined; await cancelAi('fix'); }
 });
 
 test('an install the network cut is tried once more, with no model and nothing to accept', async () => {
@@ -143,8 +174,8 @@ test('an install the network cut is tried once more, with no model and nothing t
 test('answers nobody can use, giving up, no answer and the quota: each with its code, and nothing runs', async () => {
   project('bad');
   const end = async (...answers) => { const asked = model(...answers); await startAi('bad'); const ai = await state('bad', 'failed', 'review'); return [ai.code, asked.length, ai.reason]; };
-  const [code, times, reason] = await end({ resultText: 'no idea' }, says({ services: {} }), says({ ...recipe(), binName: 'x' }));
-  assert.deepEqual([code, times], ['invalid_recipe', 3]);
+  const [code, times, reason] = await end({ resultText: 'no idea' }, says({ services: {} }), says(recipe('docker rm x')), says({ ...recipe(), binName: 'x' }));
+  assert.deepEqual([code, times], ['invalid_recipe', 4], 'the first bad form is asked again for free, those after it in a row count');
   assert.match(reason, /«binName» is not a key/);
   assert.deepEqual(await end(says({ impossible: 'it needs the login server' })), ['gave_up', 1, 'it needs the login server']);
   assert.equal((await end({ resultText: '', error: 'broke' }))[0], 'no_answer');
