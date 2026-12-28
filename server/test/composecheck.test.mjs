@@ -1,11 +1,11 @@
 import './isolate.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { removeTreeReported } from './teardown.mjs';
+import { removeTreeReported, tempDir } from './teardown.mjs';
 import { asksOf, checkStart, joinsFiles } from '../src/composecheck.js';
 import { composeRecipe, readCompose } from '../src/composestart.js';
 import { run, runShell } from '../src/exec.js';
@@ -15,7 +15,7 @@ import { run, runShell } from '../src/exec.js';
  * models written by hand said `bind` where docker says `volume`. It only reads:
  * nothing starts, and it needs no docker running.
  */
-const DIR = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'hfsmon-composecheck-')));
+const DIR = realpathSync.native(tempDir('hfsmon-composecheck-'));
 after(() => removeTreeReported('composecheck', DIR));
 const skip = spawnSync('docker', ['compose', 'version']).status === 0 ? false : 'there is no docker compose here';
 const OUTSIDE = DIR.replaceAll('\\', '/');

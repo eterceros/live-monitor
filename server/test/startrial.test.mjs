@@ -3,12 +3,11 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { removeTreeReported } from './teardown.mjs';
+import { removeTreeReported, tempDir } from './teardown.mjs';
 
 /**
  * Trying a start recipe once, for real: a small git repository, node servers and
@@ -29,7 +28,7 @@ if (process.argv[2] === '--child') {
   await startTrial(process.argv[3], JSON.parse(process.argv[4]));
   setInterval(() => {}, 1000);
 } else {
-  const DIR = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'trial-')));
+  const DIR = realpathSync.native(tempDir('trial-'));
   const PORTS = { from: 18400, to: 18490 };
   const SERVER = `
 const mode = process.argv[3];

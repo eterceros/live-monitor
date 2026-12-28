@@ -1,13 +1,13 @@
 import './isolate.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { tempDir } from './teardown.mjs';
 import { dockerProblem, guardRecipe, withoutImages } from '../src/composeguard.js';
 
 /** What a recipe written by a model may ask of docker. Docker's reading of the files is faked: each test says what it resolved. */
-const DIR = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'lmtest-guard-')));
+const DIR = realpathSync.native(tempDir('lmtest-guard-'));
 after(() => rmSync(DIR, { recursive: true, force: true }));
 const put = (file, text) => { mkdirSync(path.dirname(path.join(DIR, file)), { recursive: true }); writeFileSync(path.join(DIR, file), text); };
 put('c.yaml', 'services: {}\n');

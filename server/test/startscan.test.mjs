@@ -1,3 +1,4 @@
+import './isolate.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';

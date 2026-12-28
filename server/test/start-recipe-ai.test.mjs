@@ -2,13 +2,12 @@ import './isolate.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { removeTreeReported } from './teardown.mjs';
+import { removeTreeReported, tempDir } from './teardown.mjs';
 
 /** The AI's closed loop with a fake model, and the values only the person knows. The trials are real: a node server in a worktree. */
-const DIR = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'lmtest-s3-')));
+const DIR = realpathSync.native(tempDir('lmtest-s3-'));
 process.env.HFSMON_STACKS_DIR = path.join(DIR, 'stacks');
 const { acceptAi, aiOf, aiRecipe, cancelAi, changesOf, readAnswer, recipeAiHooks, recipeProblem, recoverAi, startAi } = await import('../src/recipeai.js');
 const { maskValues, readValues, saveValues, valueNames, valuesFile } = await import('../src/recipevalues.js');
@@ -223,8 +222,10 @@ test('cancelled while writing, in review and while trying: all undone; a removed
 });
 
 test('a board that died meanwhile: cancelled with its code and the copy deleted; a finished one is still there', async () => {
-  const dir = mkdtempSync(path.join(DIR, 'lm-recipe-'));
-  const mine = mkdtempSync(path.join(DIR, 'other-'));
+  const dir = path.join(DIR, 'lm-recipe-x1');
+  mkdirSync(dir);
+  const mine = path.join(DIR, 'other-x1');
+  mkdirSync(mine);
   writeFileSync(path.join(DATA_DIR, 'start-ai.json'), JSON.stringify({ dead: { state: 'review', attempt: 2, stack: recipe(), dir }, odd: { state: 'writing', attempt: 1, stack: null, dir: mine }, good: { state: 'done', attempt: 1, stack: recipe(), dir: null } }));
   await recoverAi();
   assert.deepEqual([aiOf('dead').state, aiOf('dead').code, existsSync(dir)], ['cancelled', 'board_stopped', false]);

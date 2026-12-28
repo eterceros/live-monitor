@@ -1,12 +1,11 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { removeTreeReported } from './teardown.mjs';
+import { removeTreeReported, tempDir } from './teardown.mjs';
 
 /** Docker is never run: each file's model is what `docker compose config` would answer. */
-const DIR = mkdtempSync(path.join(tmpdir(), 'hfsmon-compose-'));
+const DIR = tempDir('hfsmon-compose-');
 process.env.HFSMON_DATA_DIR = path.join(DIR, 'data');
 const { readCompose, composeRecipe } = await import('../src/composestart.js');
 const { pointsAway } = await import('../src/composecheck.js');
