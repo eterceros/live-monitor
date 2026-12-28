@@ -499,11 +499,14 @@ test('sessions cannot push it or open its PR; other commands and other projects 
     assert.equal(await ask(task, 'fix', command), 'deny', command);
   }
   assert.equal(await ask(task, 'chat', 'git status'), null);
-  // On its way there: the phases are held already, the person's chat is not.
+  // On its way there, held already; a chat only while origin has no such branch.
   const going = taskOf({ state: 'fixing' });
   assert.equal(await ask(going, 'fix', 'git push'), 'deny');
+  assert.equal(await ask(going, 'chat', 'git push'), 'deny');
+  assert.equal(await ask(going, 'chat', 'gh pr create --draft'), 'deny');
+  going.branchStatus = { unpushed: 1 };
   assert.equal(await ask(going, 'chat', 'git push'), null);
-  assert.equal(await ask(taskOf({ state: 'fixing' }, Q), 'fix', 'git push'), null);
+  for (const stage of ['fix', 'chat']) assert.equal(await ask(taskOf({ state: 'fixing' }, Q), stage, 'git push'), null);
 });
 
 // --- Conflicts ------------------------------------------------------------------------------

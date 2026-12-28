@@ -1862,6 +1862,12 @@ export const localReadyWanted = (task) => settings.localReadyFor(task.project);
 /** Whether nobody has said «publish» for work that has to wait for it. */
 const waitsForPublish = (task) => task.kind !== 'project' && !task.prNumber && !task.localReady?.publish
   && (Boolean(task.localReady) || localReadyWanted(task));
+/**
+ * The same for a chat, the person's own session: a branch that is already on
+ * origin (`unpushed` is null only without one) counts as published, so its chat
+ * goes on pushing until the task comes to rest here.
+ */
+const chatStaysLocal = (task) => isHeldLocal(task) || (waitsForPublish(task) && (task.branchStatus?.unpushed ?? null) === null);
 
 /** Seams for tests of `publishLocal`. `bringMain` brings the base in (a rebase on an unpublished branch). */
 export const publishHooks = {
@@ -7746,7 +7752,7 @@ export function chatSessionHooks(task, chat, live) {
       exec: (...args) => machineOf(task).exec(...args),
       log: (line) => store.addLog(task, 'chat', line),
       baseBranch: baseBranchOf(task.project),
-      keepLocal: () => waitsForPublish(task),
+      keepLocal: () => chatStaysLocal(task),
     }),
   );
 }
@@ -8952,12 +8958,11 @@ export function ghGateHooks(task, phase, ctx = null) {
     && (t.changeRequests ?? []).some((c) => c.auto?.status === 'running')
     && /\bgit\b[^\n;&|]*\bpush\b/.test(String(input?.command ?? ''))
     ? 'No hagas push: el tablero publica la rama cuando la verificación pasa.' : null);
-  // Nothing of an unpublished task leaves the machine from a session either. A
-  // chat is only held once the task rests there: before that it is the person's.
+  // Nothing of an unpublished task leaves the machine from a session either.
   const localPushDenial = (t, stage, name, input) => {
-    if (name !== 'Bash' || !(stage === 'chat' ? isHeldLocal(t) : waitsForPublish(t)) || !publishesWork(input?.command)) return null;
+    if (name !== 'Bash' || !(stage === 'chat' ? chatStaysLocal(t) : waitsForPublish(t)) || !publishesWork(input?.command)) return null;
     store.addLog(t, stage, '⛔ denied: this task is not published yet; only «Publish PR» pushes it');
-    return 'No hagas push ni abras un PR: esta tarea está lista en local y solo se publica con el botón «Publicar PR» del tablero. Deja los commits en la rama.';
+    return 'No hagas push ni abras un PR: en este proyecto la tarea no se publica sola, solo con el botón «Publicar PR» del tablero. Deja los commits en la rama.';
   };
   const gate = {
     PreToolUse: [{
