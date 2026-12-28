@@ -1,8 +1,8 @@
 import './isolate.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tempDir } from './teardown.mjs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 
@@ -23,7 +23,7 @@ const git = (args, cwd) => execFileSync('git', ['-c', 'commit.gpgsign=false', ..
 const LONG_AGO = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
 
 function world(t) {
-  const root = mkdtempSync(path.join(tmpdir(), 'hfsmon-stale-lock-'));
+  const root = tempDir('hfsmon-stale-lock-');
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const origin = path.join(root, 'origin.git');
   const repo = path.join(root, 'clone');
