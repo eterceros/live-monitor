@@ -305,11 +305,14 @@ export function applyEvent(activity, ev, now = Date.now()) {
     }
 
     case 'task_started': {
-      const item = byId(items, ev.toolUseId);
+      const named = byId(items, ev.toolUseId);
+      // No call named, or one we never saw: the task may have a row already.
+      const item = named ?? taskRows([activity], { taskId: ev.taskId }).target?.item;
       if (item) {
-        item.taskId = ev.taskId;
-        if (ev.runId) item.runId = ev.runId;
-        if (ev.background) goesBackground(item);
+        // A cold row has no report here to add to: the board warms it first.
+        if (item.cold) return null;
+        if (ev.runId && item.runId && ev.runId < item.runId) return null;
+        startRun(item, ev, Boolean(named));
         return { item, parentId: parentOf(items, item) };
       }
       if (countItems(items) >= MAX_ITEMS) { activity.dropped += 1; return null; }
@@ -324,6 +327,7 @@ export function applyEvent(activity, ev, now = Date.now()) {
         startedAt: new Date(now).toISOString(),
       };
       if (ev.runId) fresh.runId = ev.runId;
+      if (ev.taskType) fresh.taskType = ev.taskType;
       items.push(fresh);
       return { item: fresh, parentId: null };
     }
@@ -341,6 +345,34 @@ export function applyEvent(activity, ev, now = Date.now()) {
 const isOpen = (item) => item.status === 'running' || item.status === 'stopping';
 
 /**
+ * A task starts on a row. The row may be finished: a message queued for an
+ * agent that ends before reading it starts a second run, which names the
+ * agent's first call again. Then the row reopens, and what it reported stays:
+ * `addReport` makes the next report go after it.
+ *
+ * The same start can arrive twice, so a named row reopens only for a newer run.
+ * With no call named and no run ids to compare, a start is taken at its word.
+ */
+function startRun(item, ev, named) {
+  const known = Boolean(ev.runId && item.runId);
+  if (!isOpen(item) && item.taskId === ev.taskId && ev.runId !== item.runId) item.addReport = true;
+  if (!isOpen(item) && (known ? ev.runId > item.runId : !named)) {
+    item.addReport = true;
+    item.status = 'running';
+    item.progress = null;
+    delete item.endedAt;
+    delete item.stopRequestedAt;
+    // The board follows a background row's file while it runs; an agent's is
+    // its raw transcript, which would replace the report.
+    if (item.kind !== 'agent') delete item.outputFile;
+  }
+  item.taskId = ev.taskId;
+  if (ev.runId) item.runId = ev.runId;
+  if (ev.taskType) item.taskType = ev.taskType;
+  if (ev.background) goesBackground(item);
+}
+
+/**
  * The rows an event about a task is for, in the order of `trees` (oldest
  * first). `open`: those still going. `target`: the one that takes what the
  * event says.
@@ -348,7 +380,8 @@ const isOpen = (item) => item.status === 'running' || item.status === 'stopping'
  * One task can have several rows, in several trees: a subagent resumed with a
  * message keeps its task id, and the call that sent the message becomes a row
  * of it. So the event is for an open row before a finished one: the row it
- * names, else the newest. With none open it is a late word on a finished row.
+ * names, else the one of its run, else the newest. With none open it is a late
+ * word on a finished row.
  *
  * Each run of a task has an id, and they sort in the order the runs opened: a
  * row of a newer run than the event's is not its business.
@@ -365,11 +398,11 @@ function taskRows(trees, ev) {
   };
   for (const tree of trees) walk(tree, tree.items ?? [], null);
 
-  const named = (list) => list.find((r) => ev.toolUseId && r.item.id === ev.toolUseId);
   const open = rows.filter((r) => isOpen(r.item));
-  const target = open.length
-    ? named(open) ?? open.reduce((a, b) => (String(b.item.startedAt) >= String(a.item.startedAt) ? b : a))
-    : named(rows) ?? rows.find((r) => r.activity === rows[rows.length - 1].activity);
+  const among = open.length ? open : rows;
+  const target = among.find((r) => ev.toolUseId && r.item.id === ev.toolUseId)
+    ?? among.find((r) => ev.runId && r.item.runId === ev.runId)
+    ?? among.reduce((a, b) => (a && String(a.item.startedAt) > String(b.item.startedAt) ? a : b), undefined);
   return { open, target };
 }
 
@@ -383,25 +416,42 @@ function applyTaskEvent(trees, ev, now) {
   if (!target) return [];
   const { item } = target;
   if (ev.kind === 'task_progress') {
+    // A late one, about a run that is over: there is nothing in progress.
+    if (!open.length) return [];
     item.progress = ev.summary || ev.description || ev.lastTool || null;
     return [target];
   }
   if (item.cold) return [];
-  if (item.kind === 'agent') {
-    // The subagent's final report, which is the thing worth reading.
-    item.output = tail(ev.summary ?? '');
-  } else if (ev.summary && (!item.output || item.name === 'SendMessage')) {
-    // A message that resumed an agent only holds «Resuming agent…» until now.
-    item.output = tail(ev.summary);
-  }
+  // The end of a newer run whose start has not arrived: a second report.
+  if (!open.length && ev.runId && item.runId && ev.runId > item.runId) item.addReport = true;
+  takeReport(item, ev.summary ?? '');
   if (ev.outputFile) item.outputFile = ev.outputFile;
   const status = { completed: 'done', failed: 'error', stopped: 'stopped' }[ev.status] ?? 'done';
   const changed = [target, ...open.filter((r) => r !== target)];
   for (const row of changed) {
     row.item.progress = null;
+    // So a late start of the run that just ended does not reopen the row.
+    if (ev.runId && (!row.item.runId || ev.runId > row.item.runId)) row.item.runId = ev.runId;
     finish(row.item, status, now);
   }
   return changed;
+}
+
+/** Puts a task's final report in its row, after the one of an earlier run. */
+function takeReport(item, text) {
+  const before = item.output ?? '';
+  const add = item.addReport && item.kind !== 'bash';
+  delete item.addReport;
+  if (add && before) {
+    if (text) item.output = tail(`${before}\n\n---\n\n${text}`);
+  } else if (item.kind === 'agent' || (text && item.name === 'SendMessage')) {
+    // The subagent's final report, which is the thing worth reading. A message
+    // that resumed an agent only holds «Resuming agent…» until now. The same
+    // end can arrive twice: the report is already there.
+    if (!before.endsWith(text) || !before) item.output = tail(text);
+  } else if (text && !before) {
+    item.output = tail(text);
+  }
 }
 
 const isTaskEvent = (ev) => ev.kind === 'task_progress' || ev.kind === 'task_done';
@@ -495,7 +545,12 @@ export function summarize(activity) {
   const walk = (list) => { for (const i of list) { all.push(i); if (i.children) walk(i.children); } };
   walk(activity.items);
 
-  const agents = all.filter((i) => i.kind === 'agent');
+  // A resumed agent works in the row of the message that resumed it, which
+  // stands in for the agent's own: one agent, however many rows its task has.
+  const resumed = new Map(all
+    .filter((i) => i.kind !== 'agent' && i.background && i.taskType === 'local_agent' && i.status === 'running')
+    .map((i) => [i.taskId, i]));
+  const agents = [...all.filter((i) => i.kind === 'agent' && !resumed.has(i.taskId)), ...resumed.values()];
   const background = all.filter((i) => i.background && i.kind !== 'agent');
   const running = all.filter((i) => i.status === 'running');
   return {

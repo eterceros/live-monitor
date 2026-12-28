@@ -893,6 +893,55 @@ test('the session event path closes every open row of a task, across turns, and 
   assert.equal(JSON.stringify(old.items[0]), coldBefore, 'the cold finished row is not touched');
 });
 
+test('the session event path warms and reopens a cold agent that runs again, even with a hot row of its task', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m: old } = pushTurn(h, chat);
+  const agent = old.items[0];
+  Object.assign(agent, { taskId: 'bg-again', runId: 'r1' });
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(agent.cold, true);
+  const hot = store.pushChat(h, chat, { role: 'activity', id: uid('m'), ts: iso(NOW), dropped: 0, items: [
+    { id: uid('sm'), kind: 'tool', name: 'SendMessage', summary: '', status: 'done', background: true, taskId: 'bg-again', runId: 'r2', output: 'report 2', startedAt: iso(NOW), endedAt: iso(NOW) },
+  ] });
+  const live = { activity: null, tails: new Map() };
+  const send = (ev) => pipeline._chatTestSeams.onChatEvent(h, chat, live, { taskId: 'bg-again', toolUseId: agent.id, runId: 'r3', ...ev });
+  const updates = [];
+  const on = (_issue, _chatId, change) => updates.push([change.messageId, change.item.id, change.item.status]);
+  store.on('chat-update', on);
+  try {
+    send({ kind: 'task_started', background: true, taskType: 'local_agent' });
+  } finally {
+    store.off('chat-update', on);
+  }
+  assert.equal(agent.cold, undefined);
+  assert.equal(agent.status, 'running');
+  assert.deepEqual(updates.at(-1), [old.id, agent.id, 'running'], 'the reopened row is published');
+  await pc.coolProjectChats({ now: NOW + 3 * DAY });
+  assert.equal(agent.cold, undefined, 'and does not cool while it works');
+
+  send({ kind: 'task_done', status: 'completed', summary: 'again' });
+  assert.equal(agent.status, 'done');
+  assert.equal(agent.output, 'the agent report\n\n---\n\nagain');
+  assert.equal(hot.items[0].status, 'done');
+});
+
+test('progress of a finished task neither warms its cold row nor changes it', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m } = pushTurn(h, chat);
+  m.items[0].taskId = 'bg-late-progress';
+  await pc.coolProjectChats({ now: NOW });
+  const before = JSON.stringify(m.items[0]);
+  assert.equal(m.items[0].cold, true);
+  for (const toolUseId of [m.items[0].id, null]) {
+    pipeline._chatTestSeams.onChatEvent(h, chat, { activity: null, tails: new Map() }, {
+      kind: 'task_progress', taskId: 'bg-late-progress', toolUseId, description: 'late',
+    });
+  }
+  assert.equal(JSON.stringify(m.items[0]), before);
+});
+
 /* --------------------------------------------------- the real board */
 
 let dir;

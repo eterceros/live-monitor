@@ -10086,8 +10086,13 @@ function onChatEvent(task, chat, live, ev) {
   const trees = chat.messages.filter((m) => m.role === 'activity');
   // A late event aimed at an old project-chat turn whose detail went cold:
   // that item comes back first, so the event never writes into a stripped one.
-  if (isHolder(task) && !hasOpenRow(trees, ev)) {
-    try { warmForEvent(task, chat, live.activity, ev); } catch (e) { console.error(`[chat] ${chat.id}: ${e.message}`); }
+  // Progress only goes to an open row, and a cold one is finished.
+  if (isHolder(task) && ev.kind !== 'task_progress' && !hasOpenRow(trees, ev)) {
+    try {
+      // The call it names first: a hot row of the same task would hide it.
+      const byCall = ev.taskId && ev.toolUseId ? { ...ev, taskId: null } : null;
+      if (!byCall || !warmForEvent(task, chat, live.activity, byCall)) warmForEvent(task, chat, live.activity, ev);
+    } catch (e) { console.error(`[chat] ${chat.id}: ${e.message}`); }
   }
   // A subagent or a background command outlives the turn that launched it: its
   // report lands on the trees that show it, not on whatever turn runs now.

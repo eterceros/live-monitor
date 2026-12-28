@@ -95,6 +95,34 @@ test('a subagent resumed from another turn: its task events reach the row that r
   assert.deepEqual(applyToTrees(null, trees, { ...done(null, 'x'), taskId: 'unknown' }), []);
 });
 
+test('a second run of an agent from an older turn reopens it there, and is a change to publish', () => {
+  const start = (toolUseId, runId) => ({ kind: 'task_started', taskId: 'A', toolUseId, runId, background: true, taskType: 'local_agent' });
+  const done = (toolUseId, runId, summary) => ({ kind: 'task_done', taskId: 'A', toolUseId, runId, status: 'completed', summary });
+  for (const named of ['ag', null]) {
+    const [t1, t2] = [newActivity('t1'), newActivity('t2')];
+    const trees = [t1, t2];
+    applyEvent(t1, { kind: 'tool', id: 'ag', name: 'Agent', parentId: null, input: '', args: {} });
+    applyToTrees(t1, trees, start('ag', 'r1'));
+    applyToTrees(t2, trees, done('ag', 'r1', 'first'));
+    assert.deepEqual(applyToTrees(t2, trees, { kind: 'task_progress', taskId: 'A', toolUseId: 'ag', runId: 'r1', description: 'late' }), []);
+
+    const reopened = applyToTrees(t2, trees, start(named, 'r2'));
+    assert.deepEqual(reopened.map((c) => [c.activity.id, c.item.id, c.item.status]), [['t1', 'ag', 'running']]);
+    assert.equal(t2.items.length, 0);
+    assert.deepEqual(applyToTrees(null, trees, done(named, 'r2', 'second')).map((c) => [c.item.id, c.item.status]), [['ag', 'done']]);
+    assert.equal(t1.items[0].output, 'first\n\n---\n\nsecond');
+  }
+});
+
+test('a cold row is not reopened: its detail is not there to write on', () => {
+  for (const toolUseId of ['ag', null]) {
+    const cold = { id: 'ag', kind: 'agent', name: 'Agent', status: 'done', taskId: 'A', runId: 'r1', cold: true, startedAt: 'x', endedAt: 'y' };
+    const tree = { ...newActivity('t1'), items: [{ ...cold }] };
+    assert.deepEqual(applyToTrees(null, [tree], { kind: 'task_started', taskId: 'A', toolUseId, runId: 'r2', background: true }), []);
+    assert.deepEqual(tree.items, [cold]);
+  }
+});
+
 test('cada agente guarda sus últimas llamadas y cuenta las que salen, sin tocar el tope del turno', () => {
   const a = newActivity('t');
   applyEvent(a, { kind: 'tool', id: 'ag', name: 'Agent', parentId: null, input: 'x', args: {} });

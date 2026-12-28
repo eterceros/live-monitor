@@ -73,6 +73,83 @@ function inputQueue() {
   };
 }
 
+/**
+ * The subagents and commands still out in one process, ambient ones aside.
+ *
+ * `background_tasks_changed` is a level: it replaces what is known, so a task
+ * that left without a notification does not count forever. But it lists only
+ * background tasks, and its order against `task_started` is unspecified, so a
+ * task no level has listed yet is not dropped for being absent from one; it
+ * waits for its own notification, or for `prune`.
+ *
+ * A resumed task keeps its id and gets a new run. Run ids sort in the order the
+ * runs opened (plain string comparison), which is how a late frame is told.
+ */
+class LiveTasks {
+  #out = new Map();     // task id → { listed, foreground }
+  #runs = new Map();    // task id → its latest run; outlives the task, so late frames are still known
+  #level = null;        // how many tasks the last level listed; null before the first one
+  get size() { return this.#out.size; }
+
+  clear() {
+    this.#out.clear();
+    this.#runs.clear();
+    this.#level = null;
+  }
+
+  update(message) {
+    if (message.type !== 'system') return;
+    if (message.subtype === 'background_tasks_changed') this.#replace(message.tasks ?? []);
+    else if (message.subtype === 'task_started' && !message.ambient) this.#start(message);
+    else if (message.subtype === 'task_notification' && !message.ambient && !this.#late(message)) {
+      this.#remember(message);
+      this.#out.delete(message.task_id);
+    }
+  }
+
+  /**
+   * Call when no turn is running. A foreground task blocks the agent that
+   * started it, so with no turn and no background task none can be running:
+   * its notification was lost.
+   */
+  prune() {
+    if (this.#level !== 0) return;
+    const left = [...this.#out.values()];
+    if (left.every((t) => t.foreground)) this.#out.clear();
+  }
+
+  #late({ task_id: id, run_id: run }) {
+    return Boolean(run) && this.#runs.has(id) && run < this.#runs.get(id);
+  }
+
+  #remember({ task_id: id, run_id: run }) {
+    if (run) this.#runs.set(id, run);
+  }
+
+  #start(message) {
+    const { task_id: id, run_id: run } = message;
+    if (this.#late(message)) return;
+    const foreground = message.is_backgrounded === false;
+    if (run && run === this.#runs.get(id)) return;           // a level listed it first, or it is already over
+    if (!run && this.#out.get(id)?.listed && !foreground) return;
+    this.#remember(message);
+    this.#out.set(id, { listed: false, foreground });
+  }
+
+  #replace(rows) {
+    const current = rows.filter((t) => t?.task_id && !this.#late(t));
+    const active = current.filter((t) => !t.ambient);
+    const ids = new Set(active.map((t) => t.task_id));
+    for (const [id, task] of this.#out) if (task.listed && !ids.has(id)) this.#out.delete(id);
+    for (const t of current) {
+      this.#remember(t);
+      if (t.ambient) this.#out.delete(t.task_id);
+      else this.#out.set(t.task_id, { listed: true, foreground: false });
+    }
+    this.#level = active.length;
+  }
+}
+
 export class ChatSession {
   #input = null;
   #query = null;
@@ -80,7 +157,7 @@ export class ChatSession {
   #idle = null;
   #alive = false;
   #selfTurn = false;    // a turn the process started on its own is running
-  #tasks = new Set();   // subagents and background commands still out
+  #tasks = new LiveTasks();   // subagents and background commands still out
   #forkPending;
   // True from the moment a process is opened on an existing id until its first turn starts.
   #resumePending = false;
@@ -374,11 +451,9 @@ export class ChatSession {
           this.#selfTurn = false;
           this.onEvent?.({ kind: 'turn_end', own: mine });
           if (mine) this.#finish();
-        } else if (message.type === 'system' && message.subtype === 'task_started' && !message.ambient) {
-          this.#tasks.add(message.task_id);
-        } else if (message.type === 'system' && message.subtype === 'task_notification' && !message.ambient) {
-          this.#tasks.delete(message.task_id);
         }
+        this.#tasks.update(message);
+        if (!this.#turn && !this.#selfTurn) this.#tasks.prune();
         // Every frame is a sign of life; only real quiet counts towards idling.
         this.#armIdle();
         this.#reopenIfQuiet();
