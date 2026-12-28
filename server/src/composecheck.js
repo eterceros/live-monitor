@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 /**
@@ -163,6 +165,25 @@ export function reachOf(model, inside, project = model.name) {
   return null;
 }
 
+/**
+ * Asks docker about compose files whose text is changed on the way, for what an
+ * older version does not answer of the real ones. They are read as if they were
+ * where the first one is.
+ *
+ * @param {(file: string, args: string[]) => Promise<object>} exec
+ * @param {string[]} files absolute
+ * @param {string[]} texts what each one says instead
+ * @param {string[]} args the words after the files
+ */
+export async function readCopies(exec, files, texts, args) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hfsmon-compose-'));
+  try {
+    const copies = texts.map((_, i) => path.join(dir, `${i}.yaml`));
+    for (const [i, text] of texts.entries()) await writeFile(copies[i], text, { mode: 0o600 });
+    return await exec('docker', ['compose', '--project-directory', path.dirname(files[0]), ...copies.flatMap((f) => ['-f', f]), ...args]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
 // ---- before a start
 
 const refuse = (code, info, message) => Object.assign(new Error(message), { code, info });
@@ -279,12 +300,14 @@ export async function checkStart(machine, { command, stopCommand = '', fill, cwd
   const nameOf = (full) => path.relative(root, full).replaceAll('\\', '/');
   for (const call of calls.filter((c) => c.verb !== 'exec')) {
     const files = call.files.map((f) => path.resolve(cwd, fill(f)));
+    const texts = [];
     for (const full of files) {
       const file = nameOf(full);
       if (!inside(full)) throw refuse('compose_outside', { file }, `${file} is outside the task's folder`);
       let text;
       try { text = await readFile(full, 'utf8'); } catch (e) { throw refuse('compose_unreadable', { file }, `${file} cannot be read: ${e.code}`); }
       if (joinsFiles(text)) throw refuse('compose_include', { file }, `${file} joins other files (include or extends), or is written in a way that could hide it`);
+      texts.push(text);
     }
     const file = nameOf(files[0]);
     const r = await machine.shell(fill(askOf(call)), { cwd, env, timeoutMs: 30_000, signal });
@@ -294,6 +317,9 @@ export async function checkStart(machine, { command, stopCommand = '', fill, cwd
       const why = String(r.stderr ?? '').split(/\r?\n/).filter((l) => l.trim() && !/level=warning/.test(l)).join(' ').slice(-300);
       throw refuse('compose_unreadable', { file }, `docker cannot read ${file}: ${why || `code ${r.code}`}`);
     }
+    if (!await addEnvFiles(model, files, texts, (f, args) => machine.exec(f, args, { cwd, env, timeoutMs: 30_000, signal }))) {
+      throw refuse('compose_unreadable', { file }, `docker does not say which env_file ${file} reads`);
+    }
     // A name the file fixes for what it builds is taken from whoever has it.
     const [named] = Object.entries(model.services).find(([, s]) => s.build && s.image && !s.image.startsWith(`${model.name}-`)) ?? [];
     const no = reachOf(model, inside)
@@ -301,6 +327,34 @@ export async function checkStart(machine, { command, stopCommand = '', fill, cwd
       ?? await remoteFile(model);
     if (no) throw refuse(no.code, { ...no.params, file }, `${file} was not started: ${no.why}`);
   }
+}
+
+/**
+ * Docker compose 2 joins the values of an `env_file` to the rest and does not say
+ * which files they came from. Where they are is asked again: first as written, with
+ * the key under a name of its own per file, so that none hides another; then with
+ * the variables filled in, by docker too. False when that cannot be told.
+ */
+async function addEnvFiles(model, files, texts, exec) {
+  const kinds = ['env_file', 'label_file'].filter((k) => texts.some((t) => t.includes(k)) && !Object.values(model.services).some((s) => s[k]));
+  if (!kinds.length) return true;
+  const key = `x-${randomBytes(6).toString('hex')}`;
+  const colon = randomBytes(6).toString('hex');
+  const ask = async (copies, args) => {
+    const r = await readCopies(exec, files, copies, [...args, '--no-env-resolution', '--format', 'json']);
+    try { return r.ok ? JSON.parse(r.stdout) : {}; } catch { return {}; }
+  };
+  // The colon of `${X:-y}` is marked, not left out: with a blank X it is what counts.
+  const copies = texts.map((t, i) => t.replace(/(?<!\w|\$|\$\{)(?:env|label)_file(?!\w)/g, `${key}-${i}-$&`).replace(/(\$\{\w+):([-?+])/g, `$1$2${colon}`));
+  const { services } = await ask(copies, ['--profile', '*', 'config', '--no-interpolate']);
+  if (!services) return false;
+  const asWritten = (p) => String(p).replace(new RegExp(`([-?+])${colon}`, 'g'), ':$1').replace(new RegExp(`${key}-\\d+-`, 'g'), '');
+  const found = Object.entries(services).flatMap(([name, s]) => kinds.flatMap((kind) => texts.flatMap((_, i) => s[`${key}-${i}-${kind}`] ?? [])
+    .map((e) => ({ name, kind, as: asWritten(e.path ?? e) }))));
+  const { 'x-paths': paths } = await ask([JSON.stringify({ services: { a: { image: 'a' } }, 'x-paths': found.map((f) => f.as) })], ['config']);
+  if (paths?.length !== found.length) return false;
+  for (const [i, { name, kind }] of found.entries()) ((model.services[name] ??= {})[kind] ??= []).push(path.resolve(path.dirname(files[0]), paths[i].replace(/^~/, '/~')));
+  return true;
 }
 
 /** A database of another machine named in an env_file, which docker did not write out. Only its name is said. */

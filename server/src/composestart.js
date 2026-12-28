@@ -1,6 +1,6 @@
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { DATABASE, envLines, insideOf, joinsFiles, ONE_SHOT, plainPath, pointsAway, remoteIn, risksOf } from './composecheck.js';
+import { DATABASE, envLines, insideOf, joinsFiles, ONE_SHOT, plainPath, pointsAway, readCopies, remoteIn, risksOf } from './composecheck.js';
 import { run } from './exec.js';
 import { secretsIn } from './recipefile.js';
 
@@ -92,11 +92,17 @@ async function readOne(repoPath, file, fronts, exec) {
   const fail = (code, params = {}) => ({ file, problem: { code, params, file } });
   if (!plainPath(file)) return fail('compose_path');
   const full = path.join(repoPath, file);
+  let text;
   try {
     if (!(await lstat(full)).isFile()) return fail('compose_path');
-    if (joinsFiles(await readFile(full, 'utf8'))) return fail('compose_include');
+    text = await readFile(full, 'utf8');
+    if (joinsFiles(text)) return fail('compose_include');
   } catch { return fail('compose_unreadable'); }
-  const r = await exec('docker', ['compose', '-f', full, 'config', '--no-interpolate', '--no-env-resolution', '--format', 'json'], { cwd: repoPath, timeoutMs: 15_000 });
+  // Docker compose 2 cuts `${DATA:-./data}:/data` at its first colon, or fails: it is given `${DATA-./data}`.
+  const uncut = text.replace(/(\$\{\w+):(?=[-?+])/g, '$1');
+  const args = ['config', '--no-interpolate', '--no-env-resolution', '--format', 'json'];
+  const ask = (cmd, words) => exec(cmd, words, { cwd: repoPath, timeoutMs: 15_000 });
+  const r = uncut === text ? await ask('docker', ['compose', '-f', full, ...args]) : await readCopies(ask, [full], [uncut], args);
   if (!r.ok) return fail(r.code === -1 ? 'docker_missing' : 'compose_unreadable');
   let model;
   try { model = JSON.parse(r.stdout); } catch { return fail('compose_unreadable'); }

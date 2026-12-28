@@ -33,7 +33,7 @@ function project(lines, more = '', files = {}) {
 const UP = 'docker compose -p {task} -f compose.yaml up -d --build --wait';
 /** The code (and what it names) a start is refused with; null when it may go on. */
 async function start(dir, { command = UP, stopCommand = '', env = {}, shell = runShell } = {}) {
-  try { await checkStart({ shell }, { command, stopCommand, fill: (text) => text.replaceAll('{task}', 'lmtest-check'), cwd: dir, env, root: dir }); return null; } catch (e) {
+  try { await checkStart({ shell, exec: run }, { command, stopCommand, fill: (text) => text.replaceAll('{task}', 'lmtest-check'), cwd: dir, env, root: dir }); return null; } catch (e) {
     if (!e.code || !e.info) throw e;
     return [e.code, e.info.what].filter(Boolean).join(' ');
   }
@@ -53,6 +53,9 @@ test('a path that a variable leads out of the project', { skip }, async () => {
     assert.match(await reading(dir), /compose_outside/, `read: ${v}`);
     assert.equal(await start(dir), 'compose_outside', `start: ${v}`);
   }
+  // Docker compose before 5 cuts these at the colon of `:-` when it does not fill them in.
+  const fine = project(['build: .', 'volumes: ["${LM_NOPE:-./src}:/a:ro", "${LM_NOPE:-./src}:/b:${LM_NOPE:-ro}", "${LM_NOPE:-data}:/c", "./src:${LM_NOPE:-/d}"]'], 'volumes: {data: {}}\n');
+  assert.deepEqual([await reading(fine), await start(fine)], ['', null]);
   // The default is fine and the machine's own variable is not: only the start can tell.
   const env = { LM_WHERE: OUTSIDE };
   const dir = mount('${LM_WHERE:-./src}:/host');
@@ -62,6 +65,17 @@ test('a path that a variable leads out of the project', { skip }, async () => {
   assert.deepEqual([await start(context), await start(context, { env })], [null, 'compose_outside']);
   const missing = project(['image: nginx', 'env_file: [{path: ../x.env, required: false}]']);
   assert.equal(await start(missing), 'compose_outside');
+});
+
+test('an env_file out of the project is seen, also where docker leaves it out of its answer', { skip }, async () => {
+  const at = (value, more = '', files = {}) => project(['build: .', `env_file: ${value}`], more, { 'app.env': 'A=1\n', ...files });
+  writeFileSync(path.join(DIR, 'x.env'), 'A=1\n');
+  for (const value of ['../x.env', '[app.env, "${LM_NOPE:-..}/x.env"]', '["${env_file:-../x.env}"]', `"${OUTSIDE}/x.env"`, '[{path: "~/x.env", required: false}]']) assert.equal(await start(at(value)), 'compose_outside', value);
+  assert.deepEqual([await start(at('"${LM_WHERE:-.}/app.env"')), await start(at('"${LM_WHERE:-.}/x.env"'), { env: { LM_WHERE: OUTSIDE } })], [null, 'compose_outside']);
+  assert.equal(await start(at('"${LM_WHERE:-../x.env}"'), { env: { LM_WHERE: '' } }), 'compose_outside', 'blank is not set');
+  // The second file says it again: docker reads both.
+  const two = at('../x.env', '', { 'b.yaml': 'services: {web: {env_file: app.env}}\n' });
+  assert.equal(await start(two, { command: UP.replace(' up', ' -f b.yaml up') }), 'compose_outside');
 });
 
 test('a service that .env turns on is looked at, and so is a branch that changed the file', { skip }, async () => {
@@ -153,7 +167,7 @@ test('a database of another machine named in an env_file is said by its name onl
   const files = { 'app.env': 'A=1\nDB_URL="postgres://u:hidden-pw@db.example.com/x"\n' };
   const dir = project(['build: .', 'env_file: [app.env]'], '', files);
   assert.equal(await reading(dir), 'compose_remote_data');
-  await assert.rejects(checkStart({ shell: runShell }, { command: UP, fill: (t) => t.replaceAll('{task}', 'x'), cwd: dir, env: {}, root: dir }), (e) => {
+  await assert.rejects(checkStart({ shell: runShell, exec: run }, { command: UP, fill: (t) => t.replaceAll('{task}', 'x'), cwd: dir, env: {}, root: dir }), (e) => {
     assert.doesNotMatch(JSON.stringify([e.message, e.info]), /hidden-pw/);
     return e.code === 'compose_remote_data' && e.info.name === 'DB_URL';
   });
