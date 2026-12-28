@@ -46,7 +46,12 @@ test('the event loop goes on while a project is read', async () => {
 test('out of time: an honest answer', async () => {
   const dir = repo(VITE);
   assert.deepEqual(await scanStart(dir, { timeoutMs: 1 }), { ...EMPTY, cut: 'time' });
-  assert.equal(await scanProfile(dir, { timeoutMs: 1 }), 'blank');
+  // The profile: what the root says, without the look into the folders.
+  const inFolder = Object.fromEntries(Object.entries(VITE).map(([f, v]) => [`web/${f}`, v]));
+  for (const [files, whole, quick] of [[VITE, 'node-web', 'node-web'], [{ 'requirements.txt': '' }, 'python', 'python'], [{ 'README.md': '#', ...inFolder }, 'node-web', 'docs-research']]) {
+    const at = repo(files);
+    assert.deepEqual([await scanProfile(at), await scanProfile(at, { timeoutMs: 1 })], [whole, quick]);
+  }
 });
 
 test('a thread in an endless loop is answered for at once and really ends', async () => {

@@ -144,9 +144,11 @@ function hasAidlcMarker(repoPath) {
  * - an empty directory (or one holding only `.git`), or an unreadable path, is `blank`.
  *
  * @param {string} repoPath
+ * @param {{ rootOnly?: boolean }} [options] `rootOnly`: without the look for an
+ *   application in the folders, so it is quick and may miss one.
  * @returns {string} a profile id.
  */
-export function detectProfile(repoPath) {
+export function detectProfile(repoPath, { rootOnly = false } = {}) {
   const entries = repoPath ? listDir(repoPath) : null;
   if (!entries) return 'blank';
   const files = entries.filter((n) => n !== '.git');
@@ -173,7 +175,7 @@ export function detectProfile(repoPath) {
   const isProse = files.some(isDocFile)
     && files.filter((n) => !isHidden(n)).every((n) => isDocFile(n) || listDir(path.join(repoPath, n)));
   // Prose at the root and a demo further down is still a documentation repository.
-  if (hasWebApp(repoPath, { productOnly: isProse })) return 'node-web';
+  if (!rootOnly && hasWebApp(repoPath, { productOnly: isProse })) return 'node-web';
   if (isProse) return 'docs-research';
   return 'cli-lib';
 }

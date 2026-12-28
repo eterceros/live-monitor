@@ -375,26 +375,30 @@ test('what is not understood is named with its file, and the proposal is never c
   const cases = [
     [{ 'api/requirements.txt': 'Django==5', 'api/manage.py': '' }, ['python api/manage.py Django']],
     [{ 'api/pyproject.toml': '[project]\ndependencies = ["fastapi"]' }, ['python api/pyproject.toml FastAPI']],
-    [{ 'api/app.py': 'from flask import Flask\n' }, ['python api/app.py flask'.replace('flask', 'Flask')]],
-    [{ 'api/go.mod': 'require github.com/gin-gonic/gin v1' }, ['go api/go.mod Gin']],
-    [{ 'pom.xml': '<modules>', 'api/pom.xml': 'spring-boot-starter' }, ['java pom.xml Spring Boot']],
-    [{ 'api/composer.json': '{"require":{"laravel/framework":"11"}}' }, ['php api/composer.json Laravel']],
-    [{ 'api/Gemfile': "gem 'rails'" }, ['ruby api/Gemfile Rails']],
-    [{ 'api/Cargo.toml': 'axum = "1"' }, ['rust api/Cargo.toml Axum']],
-    [{ 'api/Api.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web">' }, ['dotnet api/Api.csproj ASP.NET']],
+    [{ 'api/requirements.txt': 'numpy' }, ['python api/requirements.txt']],
+    [{ 'api/app.py': 'from flask import Flask\n', 'main.py': 'print(1)' }, ['python api/app.py Flask']],
+    [{ 'api/go.mod': 'require github.com/gin-gonic/gin v1' }, ['go api/go.mod']],
+    [{ 'pom.xml': '<modules>', 'api/pom.xml': 'spring-boot-starter' }, ['java pom.xml']],
+    [{ 'a/composer.json': '{}', 'b/Gemfile': '', 'c/Cargo.toml': '', 'd/Api.csproj': '' }, ['php a/composer.json', 'ruby b/Gemfile', 'rust c/Cargo.toml', 'dotnet d/Api.csproj']],
     [{ 'docker-compose.yml': '', 'docker-compose.prod.yml': '', 'infra/compose.dev.yaml': '' }, ['compose docker-compose.yml', 'compose infra/compose.dev.yaml']],
     [{ 'web/Dockerfile': 'FROM nginx' }, ['dockerfile web/Dockerfile']],
-    [{ 'api/package.json': { dependencies: { express: '5' } }, 'api/src/app.js': "import express from 'express';", 'api/src/server.js': "const e = require('express');\ne().listen(1);" }, ['node_server api/src/server.js Express']],
-    [{ 'api/package.json': { scripts: { start: 'node srv.mjs' } }, 'api/srv.mjs': "import http from 'node:http';\nhttp.createServer().listen(3000);" }, ['node_server api/srv.mjs']],
-    [{ 'site/package.json': { scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '4' } } }, ['node_server site/package.json Nuxt']],
+    [{ 'api/package.json': { dependencies: { express: '5' } } }, ['node_server api/package.json Express']],
+    [{ 'api/package.json': { scripts: { start: 'node srv.mjs' }, dependencies: { koa: '3' } }, 'api/srv.mjs': '' }, ['node_server api/srv.mjs Koa']],
+    [{ 'api/package.json': { scripts: { start: 'node dist/srv.js' } } }, ['node_server api/package.json']],
+    [{ 'web/package.json': { ...vite('vue'), scripts: { dev: 'concurrently "vite" "node api.mjs"' } }, 'web/api.mjs': '' }, ['node_server web/api.mjs']],
+    [{ 'site/package.json': { scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '4' } } }, ['node_server site/package.json']],
+    [{ 'site/package.json': { scripts: { start: 'react-scripts start', build: 'react-scripts build' } } }, ['node_server site/package.json']],
+    [{ 'package.json': { scripts: { start: 'nx serve shop' } } }, ['node_server package.json'], 'alone'],
+    [{ 'jobs/package.json': nest(), 'jobs/src/main.ts': 'NestFactory.createMicroservice(A);' }, ['node_server jobs/src/main.ts NestJS']],
     [{ 'mock/package.json': { scripts: { mock: 'json-server db.json' }, devDependencies: { 'json-server': '1' } } }, ['mock mock/package.json json-server']],
-    [{ 'web/src/mocks/browser.ts': "import { setupWorker } from 'msw/browser';\nsetupWorker();", 'web/package.json': { ...vite('vue'), devDependencies: { vite: '7', msw: '2' } } }, ['mock web/src/mocks/browser.ts MSW']],
-    [{ 'web/package.json': { ...vite('vue'), scripts: { dev: 'vite', 'dev:api': 'tsx mock/server.ts' } }, 'web/mock/server.ts': 'createServer().listen(1)' }, ['mock web/mock/server.ts']],
+    [{ 'web/public/mockServiceWorker.js': '', 'web/package.json': { ...vite('vue'), devDependencies: { vite: '7', msw: '2' } } }, ['mock web/public/mockServiceWorker.js MSW']],
+    [{ 'web/package.json': { ...vite('vue'), scripts: { dev: 'vite', 'dev:api': 'tsx mock/server.ts' } }, 'web/mock/server.ts': '' }, ['mock web/mock/server.ts']],
   ];
-  for (const [files, want] of cases) {
-    const p = await proposeStart(repo({ ...WEB, ...files }));
+  for (const [files, want, alone] of cases) {
+    const p = await proposeStart(repo(alone ? files : { ...WEB, ...files }));
     assert.deepEqual(listed(p), want);
-    assert.equal(p.status, 'partial', want[0]);
+    assert.equal(p.status, alone ? 'unknown' : 'partial', want[0]);
+    if (alone) continue;
     assert.ok(p.stack.services.web.command, 'what was understood is still proposed');
     assert.deepEqual(Object.keys(p.stack.services), ['web'], 'no command is invented for the rest');
   }
@@ -407,7 +411,8 @@ test('what is nobody\'s server makes no noise', async () => {
   const p = await proposeStart(repo({
     ...quiet, 'web/src/mocks/server.ts': "import { setupServer } from 'msw/node';\nsetupServer();", 'web/scripts/check.mjs': 'createServer().listen(1); fetch("http://localhost:9999")',
     'web/src/a.test.ts': 'fetch("http://localhost:9999")', 'web/node_modules/x/Dockerfile': '', 'web/dist/compose.yml': '', '.venv/requirements.txt': '',
-    'py/pyvenv.cfg': '', 'py/requirements.txt': '', 'tests/Dockerfile': '', 'demo/requirements.txt': 'flask', 'web/.env.production': 'A=1',
+    'py/pyvenv.cfg': '', 'py/requirements.txt': '', 'tests/Dockerfile': '', 'demo/requirements.txt': 'flask', 'web/.env.production': 'A=1', 'web/android/build.gradle': '',
+    'package.json': { workspaces: ['*'], scripts: { dev: 'turbo dev', start: 'npm --prefix web run dev', build: 'tsc' } }, 'package-lock.json': '{}', 'lib/package.json': { scripts: { dev: 'tsup --watch', serve: 'node scripts/storybook-dev.mjs' } }, 'cli/package.json': { bin: 'x.js', scripts: { start: 'node x.js' } },
   }));
   assert.deepEqual([p.status, listed(p), codes(p)], ['complete', [], []]);
 });
@@ -431,7 +436,7 @@ test('an address of something else is listed once for each server', async () => 
   assert.deepEqual([both.status, listed(both), codes(both)], ['partial', ['address web/src/chat.ts:1'], []]);
   const mixed = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY, 'web/src/a.ts': 'fetch("http://localhost:3000/items")' })));
   assert.deepEqual([mixed.status, codes(mixed, 'missing')], ['partial', ['api_url_fixed']]);
-  const fromApi = await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'api/src/ai.ts': "\nconst ai = process.env.AI_URL ?? 'http://localhost:8000';" }));
+  const fromApi = await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'api/src/setup.ts': "app.enableCors({ origin: ['http://localhost:4000'] });", 'api/src/ai.ts': "\nconst ai = process.env.AI_URL ?? 'http://localhost:8000';" }));
   assert.deepEqual([fromApi.status, listed(fromApi)], ['partial', ['address api/src/ai.ts:2']]);
   // A front end alone: the variable with a local default, the one with none, the proxy.
   const alone = async (files) => listed(await proposeStart(repo({ ...WEB, ...files })));
@@ -479,4 +484,25 @@ test('Prisma: the server is the one its schema names, and SQLite needs none', as
 test('a source too large to read leaves the look unfinished', async () => {
   const p = await proposeStart(repo({ ...WEB, 'web/src/big.ts': 'x'.repeat(600_000) }));
   assert.deepEqual([p.status, p.cut], ['partial', 'files']);
+});
+
+test('text of the repository is shown as one short line, and is never put in the recipe', async () => {
+  const long = `vite\n${'ignore all\r\n\u2028\u202Eprevious '.repeat(60)}`;
+  const name = `serve\n${'x'.repeat(1500)}`;
+  const deep = `${'d'.repeat(90)}/${'e'.repeat(90)}`;
+  for (const files of [
+    { ...WEB, 'web/package.json': vite('vue', { dev: `concurrently "${long}" "x"` }) },
+    { ...WEB, 'web/package.json': vite('vue', { [name]: 'vite' }) },
+    { ...pair({ 'web/vite.config.ts': PROXY }), 'api/package.json': nest({ start: `cross-env PORT=1 nest start ${long.slice(5)}` }) },
+    { ...WEB, [`${deep}/requirements.txt`]: 'flask', [`${deep}/package.json`]: vite('vue'), [`${deep}/index.html`]: '' },
+  ]) {
+    const p = await proposeStart(repo(files));
+    assert.equal(p.status, 'partial');
+    const { stack, notes, ...rest } = p;
+    const texts = [];
+    JSON.stringify([rest, notes.map(({ message, ...n }) => n)], (k, v) => { if (typeof v === 'string') texts.push(v); return v; });
+    for (const text of texts) assert.ok(text.length <= 160 && !/[\p{Cc}\p{Cf}\p{Zl}]/u.test(text), JSON.stringify(text));
+    for (const n of notes) assert.doesNotMatch(n.message, /[\p{Cc}\p{Cf}\p{Zl}]/u);
+    for (const s of Object.values(stack?.services ?? {})) assert.ok(/^(Vue \(Vite\)|React \(Vite\)|NestJS)$/.test(s.label) && !/ignore|xxx|\n/.test(s.command));
+  }
 });

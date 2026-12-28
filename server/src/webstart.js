@@ -29,7 +29,7 @@ const OUTPUT_DIRS = new Set(['node_modules', 'bower_components', 'dist', 'build'
   'virtualenv', 'site-packages', '__pycache__', 'obj', 'Pods']);
 /** Not what the project runs, except as an application's own folder (`apps/docs`). */
 const SKIP_DIRS = new Set(['examples', 'example', 'fixtures', '__fixtures__', 'templates', 'docs', 'e2e', 'test', 'tests', '__tests__',
-  '__mocks__', 'testdata', 'cypress', 'playwright']);
+  '__mocks__', 'testdata', 'cypress', 'playwright', 'android', 'ios']);
 const APPS_DIR = /^(apps|packages|services)$/;
 /** Names listed in one look; then, what is read: per file and in all. Past any of them the look is `cut`. */
 const MAX_FILES = 60_000;
@@ -37,6 +37,8 @@ const MAX_DIRS = 12_000;
 const MAX_BYTES = 500_000;
 const MAX_TOTAL_BYTES = 40_000_000;
 const MAX_UNKNOWN = 60;
+/** Characters of a name, path or script as shown. */
+const MAX_SHOWN = 160;
 const GIT_TIMEOUT_MS = 5000;
 /** Matches of one pattern read in one file. */
 const MAX_MATCHES = 50;
@@ -86,10 +88,19 @@ const MESSAGES = {
   no_lockfile: '{dir} has no lockfile: each install may bring different versions',
 };
 
-const note = (level, code, params = {}) => ({
-  level, code, ...params,
-  message: MESSAGES[code].replace(/\{(\w+)\}/g, (whole, k) => (params[k] === undefined ? whole : String(params[k]))),
-});
+/**
+ * A repository's text as a person (or an AI) is shown it: one short line, with
+ * nothing invisible. Never for `stack`: a command is refused, not altered.
+ */
+function oneLine(text) {
+  const chars = [...String(text).slice(0, 2000).replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\p{Cf}/gu, '').trim()];
+  return chars.length > MAX_SHOWN ? `${chars.slice(0, MAX_SHOWN - 1).join('')}…` : chars.join('');
+}
+
+function note(level, code, given = {}) {
+  const params = Object.fromEntries(Object.entries(given).map(([k, v]) => [k, typeof v === 'string' ? oneLine(v) : v]));
+  return { level, code, ...params, message: MESSAGES[code].replace(/\{(\w+)\}/g, (whole, k) => String(params[k] ?? whole)) };
+}
 
 /* ----------------------------------------------------------------- files */
 
@@ -256,8 +267,8 @@ function commandsOf(pkg) {
   const scripts = Object.entries(pkg.json.scripts ?? {}).filter(([, s]) => typeof s === 'string' && s.length <= MAX_SCRIPT)
     .sort(([a], [b]) => rank(a) - rank(b))
     .map(([name, s]) => ({ name, ...readScript(s) }));
-  return [...scripts.filter((s) => s.last).map((s) => ({ script: s.name, ...s.last })),
-    ...scripts.flatMap((s) => s.parts.map((part) => ({ script: null, ...part })))];
+  return [...scripts.filter((s) => s.last).map((s) => ({ script: s.name, from: s.name, ...s.last })),
+    ...scripts.flatMap((s) => s.parts.map((part) => ({ script: null, from: s.name, ...part })))];
 }
 
 /**
@@ -563,7 +574,7 @@ function listenArgument(text) {
   return null;
 }
 
-/** The NestJS applications: each file that creates one, with the package it belongs to. */
+/** The NestJS applications: each file that creates one, with the package it belongs to. `deaf`: a microservice, with no HTTP port. */
 function backendsOf(packages, look) {
   const out = [];
   for (const pkg of packages) {
@@ -572,11 +583,11 @@ function backendsOf(packages, look) {
       const raw = look.text(entry);
       if (!raw.includes('NestFactory')) continue;
       const text = withoutComments(raw);
-      if (!/NestFactory\.create\b/.test(text)) continue;
+      if (!/NestFactory\.create(Microservice)?\b/.test(text)) continue;
       const arg = listenArgument(text);
       const env = arg === null ? null : envIn(arg, text);
       const literal = arg === null || env ? null : numberIn(arg) ?? identifiersIn(arg).map((id) => numberIn(declarationOf(id, text) ?? '')).find(Boolean) ?? null;
-      out.push({ pkg, entry, text, portEnv: env?.name ?? null, port: env ? numberIn(env.text) : literal });
+      out.push({ pkg, entry, text, deaf: !/NestFactory\.create\b/.test(text), portEnv: env?.name ?? null, port: env ? numberIn(env.text) : literal });
     }
   }
   return out;
@@ -676,142 +687,95 @@ function trackedBy(root, files) {
 
 /* ------------------------------------------------- what it cannot start */
 
-/**
- * Manifests of other stacks: `files` in order of preference within a folder, and
- * the tools their text names. `whole`: one at the root speaks for all below it.
- */
-const STACKS = [
-  { kind: 'python', files: [/^manage\.py$/, /^pyproject\.toml$/, /^requirements.*\.(txt|in)$/, /^Pipfile$/, /^setup\.(py|cfg)$/, /^environment\.ya?ml$/],
-    tools: [['Django', /\bdjango\b/i], ['FastAPI', /\bfastapi\b/i], ['Flask', /\bflask\b/i], ['Streamlit', /\bstreamlit\b/i]] },
-  { kind: 'go', files: [/^go\.(mod|work)$/], tools: [['Gin', /gin-gonic\/gin/], ['Echo', /labstack\/echo/], ['Fiber', /gofiber\/fiber/]] },
-  { kind: 'java', whole: true, files: [/^pom\.xml$/, /^build\.gradle(\.kts)?$/, /^settings\.gradle(\.kts)?$/], not: /com\.android\./,
-    tools: [['Spring Boot', /spring-boot|springframework\.boot/], ['Quarkus', /quarkus/], ['Micronaut', /micronaut/]] },
-  { kind: 'php', whole: true, files: [/^composer\.json$/], tools: [['Laravel', /laravel\/framework/], ['Symfony', /symfony\/(framework-bundle|runtime)/]] },
-  { kind: 'ruby', whole: true, files: [/^Gemfile$/], not: /\b(fastlane|cocoapods)\b/, tools: [['Rails', /['"]rails['"]/], ['Sinatra', /['"]sinatra['"]/], ['Jekyll', /jekyll/]] },
-  { kind: 'rust', whole: true, files: [/^Cargo\.toml$/], tools: [['Tauri', /\btauri\b/], ['Axum', /^\s*axum\b/m], ['Actix', /actix-web/], ['Rocket', /^\s*rocket\b/m]] },
-  { kind: 'dotnet', whole: true, files: [/\.slnx?$/, /\.(cs|fs)proj$/], tools: [['ASP.NET', /Microsoft\.NET\.Sdk\.Web/]] },
-  { kind: 'compose', files: [/^(docker-)?compose\.ya?ml$/i, /^(docker-)?compose[.-].*ya?ml$/i], tools: [] },
-  { kind: 'dockerfile', files: [/^(Docker|Container)file$/i, /^(Docker|Container)file[.-]|\.(docker|container)file$/i], tools: [] },
-];
 /** A Python server with no manifest: only files with a usual name are opened. */
 const PYTHON_ENTRY = /^(main|app|server|api|run|wsgi|asgi)\.py$/;
-const PYTHON_SERVER = /^\s*(?:from|import)\s+(django|fastapi|flask|streamlit)\b/im;
+const PYTHON_SERVERS = ['Django', 'FastAPI', 'Flask', 'Streamlit'];
+/**
+ * Files of other stacks, in order of preference within a folder. `whole`: one
+ * at the root speaks for all below it.
+ */
+const STACKS = [
+  { kind: 'python', files: [/^manage\.py$/, /^pyproject\.toml$/, /^requirements.*\.(txt|in)$/, /^Pipfile$/, /^setup\.(py|cfg)$/, /^environment\.ya?ml$/, PYTHON_ENTRY] },
+  { kind: 'go', files: [/^go\.(mod|work)$/] },
+  { kind: 'java', whole: true, files: [/^pom\.xml$/, /^(build|settings)\.gradle(\.kts)?$/] },
+  { kind: 'php', whole: true, files: [/^composer\.json$/] },
+  { kind: 'ruby', whole: true, files: [/^Gemfile$/] },
+  { kind: 'rust', whole: true, files: [/^Cargo\.toml$/] },
+  { kind: 'dotnet', whole: true, files: [/\.slnx?$/, /\.(cs|fs)proj$/] },
+  { kind: 'compose', files: [/^(docker-)?compose\.ya?ml$/i, /^(docker-)?compose[.-].*ya?ml$/i] },
+  { kind: 'dockerfile', files: [/^(Docker|Container)file$/i, /^(Docker|Container)file[.-]|\.(docker|container)file$/i] },
+];
 
-/** One entry per folder and stack: `{ kind, file, tool? }`. */
+/** One entry per folder and stack: `{ kind, file, tool? }`; `tool` only for a Python server. */
 function stacksOf(look) {
   const out = [];
-  for (const { kind, files, tools, not, whole } of STACKS) {
-    /** By folder: the file that names it, and the texts that may say the tool. */
+  for (const { kind, files, whole } of STACKS) {
     const found = [];
     for (const f of look.files) {
       const order = files.findIndex((re) => re.test(f.name));
       if (order === -1) continue;
-      const text = tools.length || not ? readText(f.full) : '';
-      if (not?.test(text)) continue;
-      const over = found.find((x) => x.dir === f.dir || (isUnder(f.dir, x.dir) && (whole || (x.dir && !['compose', 'dockerfile'].includes(kind)))));
-      if (!over) found.push({ dir: f.dir, file: f.rel, order, texts: [text] });
+      const text = kind === 'python' ? readText(f.full) : '';
+      if (files[order] === PYTHON_ENTRY && !/^\s*(?:from|import)\s+(django|fastapi|flask|streamlit)\b/im.test(text)) continue;
+      const tool = f.name === 'manage.py' ? 'Django' : PYTHON_SERVERS.find((name) => new RegExp(`\\b${name}\\b`, 'i').test(text));
+      const over = found.find((x) => x.dir === f.dir || (whole && isUnder(f.dir, x.dir)) || (kind === 'python' && x.dir && isUnder(f.dir, x.dir)));
+      if (!over) found.push({ dir: f.dir, file: f.rel, order, tool });
       else {
-        over.texts.push(text);
+        over.tool ??= tool;
         if (over.dir === f.dir && order < over.order) Object.assign(over, { file: f.rel, order });
       }
     }
-    if (kind === 'python') {
-      for (const f of look.files) {
-        if (!PYTHON_ENTRY.test(f.name)) continue;
-        const text = readText(f.full);
-        if (!PYTHON_SERVER.test(text)) continue;
-        const over = found.find((x) => x.dir === f.dir) ?? found.find((x) => isUnder(f.dir, x.dir));
-        if (over) over.texts.push(PYTHON_SERVER.exec(text)[1]);
-        else found.push({ dir: f.dir, file: f.rel, texts: [PYTHON_SERVER.exec(text)[1]] });
-      }
-    }
-    for (const { file, texts } of found) {
-      const tool = tools.find(([, re]) => texts.some((t) => re.test(t)))?.[0] ?? (kind === 'python' && /manage\.py$/.test(file) ? 'Django' : null);
-      out.push({ kind, file, ...(tool ? { tool } : {}) });
-    }
+    out.push(...found.map(({ file, tool }) => ({ kind, file, ...(tool ? { tool } : {}) })));
   }
   return out;
 }
 
-/** JavaScript servers that are not NestJS, by package. */
-const NODE_SERVERS = [['Express', 'express'], ['Fastify', 'fastify'], ['Koa', 'koa'], ['Hono', 'hono'], ['hapi', '@hapi/hapi'], ['Restify', 'restify'],
-  ['Polka', 'polka'], ['Apollo Server', '@apollo/server'], ['GraphQL Yoga', 'graphql-yoga'], ['Socket.IO', 'socket.io'], ['AdonisJS', '@adonisjs/core'], ['Strapi', '@strapi/strapi']];
-/** Applications with a dev server this does not know how to start. */
-const OTHER_APPS = [['Nuxt', 'nuxt'], ['Astro', 'astro'], ['SvelteKit', '@sveltejs/kit'], ['Remix', '@remix-run/dev'], ['React Router', '@react-router/dev'],
-  ['TanStack Start', '@tanstack/react-start'], ['Create React App', 'react-scripts'], ['Gatsby', 'gatsby'], ['Expo', 'expo'], ['Electron', 'electron'],
-  ['Parcel', 'parcel'], ['webpack', 'webpack-dev-server']];
-const MOCKS = [['json-server', /\bjson-server\b/, 'json-server'], ['Mockoon', /\bmockoon\b/, '@mockoon/cli'], ['Prism', /\bprism\s+(mock|proxy)\b/, '@stoplight/prism-cli'],
-  ['WireMock', /\bwiremock\b/i, 'wiremock']];
+/** Server libraries, by the name they are known by. */
+const NODE_SERVERS = [['Express', 'express'], ['Fastify', 'fastify'], ['Koa', 'koa'], ['Hono', 'hono'], ['hapi', '@hapi/hapi'],
+  ['Apollo Server', '@apollo/server'], ['Socket.IO', 'socket.io'], ['AdonisJS', '@adonisjs/core'], ['Strapi', '@strapi/strapi']];
+const MOCKS = [['json-server', /\bjson-server\b/, 'json-server'], ['Mockoon', /\bmockoon\b/, '@mockoon/cli'], ['Prism', /\bprism\s+(mock|proxy)\b/, '@stoplight/prism-cli']];
 const MOCK_NAME = /(^|[\W_])(mocks?|fake|stubs?)([\W_]|$)/i;
-const TESTS = /test|jest|playwright|cypress|storybook|e2e/i;
-/** Where a server is started: looking for it in every source of a large package takes too long. */
-const ENTRY_NAME = /^(?:.*[-_.])?(server|servidor|main|app|index|api|backend|start|www|worker|handler|mocks?|browser)([-_.].*)?\.\w+$/i;
-/** A tool of the repository, unless a script runs it as the application. */
-const TOOL_DIR = /(^|\/)(scripts?|tools?|bench\w*)\//;
 const RUNS_APP = /(^|[:_-])(dev|start|serve|server|api|backend)([:_-]|$)/i;
-const LISTENS = /\.listen\(|\bcreateServer\(|\bserve\(|\bWebSocketServer\(/;
+/** None of these is one more application: tests, builds, scripts that call others (looked at on their own), and stacks with a manifest of theirs. */
+const NOT_APP = /^(tsc|tsup|rollup|echo|vitest|jest|playwright|cypress|storybook|concurrently|npm-run-all|run-[ps]|docker|dotnet|cargo|go|npm|pnpm|yarn|bun run)\b|\bbuild\b/;
+const MONOREPO = /^(turbo|nx|lerna)\b/;
+/** What runs a program of the project's own, next to the application a package is known for. */
+const RUNS_FILE = /^(node|tsx|ts-node|ts-node-dev|nodemon|bun|deno|electron)\b/;
+/** A tool of the repository, not the page. */
+const TOOL_DIR = /(^|\/)(scripts?|tools?|bench\w*)\//;
 
-/** JavaScript servers and mock servers of the packages: `{ kind, file, tool? }`. */
+/**
+ * JavaScript servers, applications and mock servers nothing else explains, read
+ * from the scripts and dependencies of each package: `{ kind, file, tool? }`.
+ */
 function nodeServersOf(packages, fronts, backs, look) {
   const out = [];
-  const add = (kind, file, tool) => {
-    if (!out.some((x) => x.file === file)) out.push({ kind, file, ...(tool ? { tool } : {}) });
-  };
+  const add = (kind, file, tool) => out.push({ kind, file, ...(tool ? { tool } : {}) });
   for (const pkg of packages) {
     const manifest = pkg.rel ? `${pkg.rel}/package.json` : 'package.json';
     const commands = commandsOf(pkg);
-    const isNest = '@nestjs/core' in pkg.deps;
-    let sources = null;
-    const texts = () => { sources ??= sourcesOf(look, pkg.rel, nestedIn(packages, pkg)).filter((full) => ENTRY_NAME.test(path.basename(full))).map((full) => ({ rel: relOf(look.root, full), text: look.text(full) })); return sources; };
-    const importing = (dep) => {
-      const re = new RegExp(String.raw`(?:from|require\(|import)\s*['"]${escapeRe(dep)}(?:/[\w./-]+)?['"]`);
-      const users = texts().filter((s) => s.text.includes(dep) && re.test(s.text) && !backs.some((b) => relOf(look.root, b.entry) === s.rel));
-      return users.find((s) => LISTENS.test(s.text)) ?? users[0];
-    };
-    const addServer = (file, tool) => add(MOCK_NAME.test(file) ? 'mock' : 'node_server', file, tool);
+    const nested = nestedIn(packages, pkg);
+    const isNest = backs.some((b) => b.pkg === pkg);
+    const isKnown = isNest || fronts.some((f) => f.pkg === pkg);
+    /** The scripts that start something, and the file each one runs when it names one. */
+    const runs = isNest ? [] : commands.filter((c) => (MOCK_NAME.test(c.from) || (RUNS_APP.test(c.from) && !pkg.json.bin))
+      && !/\b(test|e2e|storybook)/i.test(`${c.from} ${c.command}`) && !NOT_APP.test(c.command) && !(MONOREPO.test(c.command) && nested.length)
+      && (isKnown ? RUNS_FILE.test(c.command) : true))
+      .map((c) => {
+        const at = c.command.split(/\s+/).map((word) => insideRoot(look.root, pkg.dir, word)).find((f) => f && SOURCE.test(f));
+        const isBuilt = at && relOf(pkg.dir, at).split('/').some((part) => OUTPUT_DIRS.has(part));
+        return { file: at && !isBuilt ? relOf(look.root, at) : manifest, mock: MOCK_NAME.test(`${c.from} ${c.command}`) };
+      }).filter((r) => !nested.some((n) => isUnder(r.file, n)));
 
-    for (const [tool, re, dep] of MOCKS) if (dep in pkg.deps || commands.some((c) => re.test(c.command))) add('mock', manifest, tool);
-    // In the browser these answer instead of the backend; in tests they are nobody's server.
-    if ('msw' in pkg.deps) { const s = texts().find((x) => /\bsetupWorker\(/.test(x.text)); if (s) add('mock', s.rel, 'MSW'); }
-    if ('miragejs' in pkg.deps) { const s = importing('miragejs'); if (s) add('mock', s.rel, 'Mirage JS'); }
+    const mock = MOCKS.find(([, re, dep]) => dep in pkg.deps || commands.some((c) => re.test(c.command)));
+    // The file msw needs to answer in a browser; in tests alone it is nobody's server.
+    const worker = 'msw' in pkg.deps && look.files.find((f) => f.name === 'mockServiceWorker.js' && isUnder(f.dir, pkg.rel));
+    const mocked = runs.find((r) => r.mock);
+    if (mock || worker || mocked) add('mock', worker ? worker.rel : mocked?.file ?? manifest, mock?.[0] ?? (worker ? 'MSW' : undefined));
 
-    for (const [tool, dep] of NODE_SERVERS) {
-      // NestJS runs on Express or Fastify, and Angular's own server file is `ng serve`'s.
-      if (isNest || !(dep in pkg.deps) || (dep === 'express' && '@angular/ssr' in pkg.deps)) continue;
-      const s = importing(dep);
-      if (s) addServer(s.rel, tool);
-      else if (dep in (pkg.json.dependencies ?? {})) add('node_server', manifest, tool);
-    }
-    // A script that runs a file which listens, with no framework at all.
-    for (const c of commands) {
-      const named = /^(?:node|tsx|ts-node|ts-node-dev|nodemon|bun)\s(?:.*\s)?([\w@./-]+)$/.exec(c.command)?.[1];
-      if (!named || TESTS.test(c.script ?? '')) continue;
-      const compiled = named.split('/').some((part) => OUTPUT_DIRS.has(part));
-      // NestJS's own compiled entry; another's is looked for by its source.
-      if (compiled && backs.some((b) => isUnder(b.pkg.rel, pkg.rel) || isUnder(pkg.rel, b.pkg.rel))) continue;
-      const base = path.basename(named).replace(/\.\w+$/, '');
-      const file = compiled ? sourcesOf(look, pkg.rel, nestedIn(packages, pkg)).find((f) => path.basename(f).replace(/\.\w+$/, '') === base && LISTENS.test(look.text(f)))
-        : ['', '.js', '.mjs', '.ts', '/index.js'].map((end) => insideRoot(look.root, pkg.dir, `${named}${end}`)).find((f) => f && SOURCE.test(f));
-      if (!file || backs.some((b) => b.entry === file)) continue;
-      const rel = relOf(look.root, file);
-      if (TOOL_DIR.test(rel) && !RUNS_APP.test(c.script ?? '')) continue;
-      const text = look.text(file);
-      if (!LISTENS.test(text)) continue;
-      if (/\bfrom\s*['"]msw/.test(text)) add('mock', rel, 'MSW'); else addServer(rel);
-    }
-    if (isNest && !backs.some((b) => b.pkg === pkg)) {
-      const s = texts().find((x) => x.text.includes('NestFactory.create'));
-      if (s || commands.some((c) => /^nest\s+start\b/.test(c.command))) add('node_server', s?.rel ?? manifest, 'NestJS');
-    } else if (isNest) {
-      for (const s of texts()) if (/NestFactory\.createMicroservice\b/.test(s.text) && !/NestFactory\.create\b/.test(s.text)) add('node_server', s.rel, 'NestJS');
-    }
-    const isFront = fronts.some((f) => f.pkg === pkg);
-    const other = OTHER_APPS.find(([tool, dep]) => dep in pkg.deps && (!isFront || tool === 'Electron'));
-    // A dev server it knows, with a page it could not find.
-    const lost = isFront || other ? null : FRONTS.find((t) => t.dep in pkg.deps && commands.some((c) => t.serve.test(c.command)));
-    if ((other || lost) && Object.keys(pkg.json.scripts ?? {}).length) add('node_server', manifest, other?.[0] ?? lost.label);
-    const mocked = commands.find((c) => c.script && MOCK_NAME.test(c.script) && !TESTS.test(`${c.script} ${c.command}`) && !FRONTS.some((t) => t.serve.test(c.command)));
-    if (mocked && !out.some((x) => x.kind === 'mock' && isUnder(x.file, pkg.rel))) add('mock', manifest);
+    // NestJS runs on Express or Fastify, and Angular's own server file is `ng serve`'s.
+    const library = '@nestjs/core' in pkg.deps || '@angular/ssr' in pkg.deps ? null : NODE_SERVERS.find(([, dep]) => dep in pkg.deps);
+    const run = runs.find((r) => !r.mock);
+    if (run || (library && !mocked)) add('node_server', run?.file ?? manifest, library?.[0]);
   }
   return out;
 }
@@ -892,8 +856,9 @@ async function readStart(root, wanted) {
   const look = lookAt(root);
   const packages = packagesOf(look);
   const fronts = frontsOf(packages, look);
-  const backs = backendsOf(packages, look);
-  const dirOf = (f) => shown(relOf(root, f.appDir));
+  const nests = backendsOf(packages, look);
+  const backs = nests.filter((b) => !b.deaf);
+  const dirOf = (f) => oneLine(shown(relOf(root, f.appDir)));
 
   const notes = [];
   const missing = (code, params) => notes.push(note('missing', code, params));
@@ -968,7 +933,8 @@ async function readStart(root, wanted) {
     };
   }
 
-  const unknown = [...stacksOf(look), ...nodeServersOf(packages, fronts, backs, look), ...servicesOf(withMembers(packages, used), look)];
+  const unknown = [...stacksOf(look), ...nodeServersOf(packages, fronts, nests, look),
+    ...nests.filter((b) => b.deaf).map((b) => ({ kind: 'node_server', file: relOf(root, b.entry), tool: 'NestJS' })), ...servicesOf(withMembers(packages, used), look)];
   /** One place for each server is enough: twenty files may call the same one. */
   const calls = new Set();
   const elsewhere = ({ file, line, port }) => {
@@ -1008,7 +974,18 @@ async function readStart(root, wanted) {
       if (direct.length) allowOrigin(back, services.api, relOf(root, back.entry), missing, warn);
     }
   }
-  if (back) calledBy(back, front, services.api, packages, look).forEach(elsewhere);
+  // What the backend itself calls. The file that opens it to callers, or documents it, names them and itself.
+  for (const pkg of back ? withMembers(packages, [back.pkg]) : []) {
+    const page = front && relOf(root, front.appDir);
+    for (const full of sourcesOf(look, pkg.rel, [...nestedIn(packages, pkg), ...(page && page !== pkg.rel ? [page] : [])])) {
+      const text = look.text(full);
+      if (full === back.entry || /enableCors|SwaggerModule/.test(text) || TOOL_DIR.test(relOf(pkg.dir, full))) continue;
+      const { env, fixed } = addressesIn(text);
+      [...fixed, ...env.filter((a) => a.known && !(a.name in (services.api.env ?? {})))]
+        .filter((a) => a.port && a.port !== back.port && a.port !== front?.tool.port)
+        .forEach((a) => elsewhere({ file: relOf(root, full), line: a.line, port: a.port }));
+    }
+  }
 
   // Where to install: a workspace member is covered by the root's.
   const folders = [];
@@ -1046,9 +1023,10 @@ async function readStart(root, wanted) {
   };
   const apps = [
     ...(front ? [{ role: 'front', label: front.label, dir: dirOf(front) }] : []),
-    ...(back ? [{ role: 'back', label: 'NestJS', dir: shown(back.pkg.rel) }] : []),
+    ...(back ? [{ role: 'back', label: 'NestJS', dir: oneLine(shown(back.pkg.rel)) }] : []),
   ];
-  const left = unknown.filter((u) => !isAside(u, used, front, fronts, root));
+  const left = unknown.filter((u) => !isAside(u, used, front, fronts, root))
+    .map((u) => ({ ...u, file: oneLine(u.file), ...(u.names ? { names: u.names.map(oneLine) } : {}) }));
   if (left.length > MAX_UNKNOWN) look.cut = 'files';
   const found = fronts.length > 0 || backs.length > 0;
   const status = !found ? (left.length || look.cut ? 'unknown' : 'none')
@@ -1080,29 +1058,6 @@ function isAside({ kind, file }, used, front, fronts, root) {
   }
   const demo = /^(?:.*\/)?(?:demos?|samples?|playgrounds?)(?=\/)/i.exec(file)?.[0];
   return !!demo && used.length > 0 && !inside(demo);
-}
-
-/** Local addresses the backend calls that are neither its own nor the front end's: `{ file, line, port }`. */
-function calledBy(back, front, service, packages, look) {
-  const ports = [back.port, front?.tool.port];
-  const out = [];
-  const appRel = front ? relOf(look.root, front.appDir) : null;
-  for (const pkg of withMembers(packages, [back.pkg])) {
-    const skip = [...nestedIn(packages, pkg), ...(appRel && appRel !== pkg.rel ? [appRel] : [])];
-    for (const file of sourcesOf(look, pkg.rel, skip)) {
-      if (TOOL_DIR.test(relOf(path.join(look.root, pkg.rel), file))) continue;
-      const text = look.text(file);
-      const { env, fixed } = addressesIn(text);
-      if (!env.length && !fixed.length) continue;
-      const lines = text.split('\n');
-      // Who may call it, or where its documentation says it is: nothing it calls.
-      const isOrigin = (line) => /origin|cors|addServer|allowed/i.test(lines.slice(Math.max(0, line - 4), line).join('\n'));
-      for (const a of [...fixed, ...env.filter((e) => e.known && !(e.name in (service.env ?? {})))]) {
-        if (a.port && !ports.includes(a.port) && !isOrigin(a.line)) out.push({ file: relOf(look.root, file), line: a.line, port: a.port });
-      }
-    }
-  }
-  return out;
 }
 
 const packageManagerDeclared = (dir) => typeof readJson(path.join(dir, 'package.json'))?.packageManager === 'string';

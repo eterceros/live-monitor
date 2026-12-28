@@ -51,9 +51,9 @@ export async function scanStart(repoPath, { front, timeoutMs = SCAN_TIMEOUT_MS }
   return value ?? emptyProposal('unknown', cut);
 }
 
-/** `detectProfile`, in a worker; `blank`, which presumes nothing, when it gives no answer. Never rejects. */
+/** `detectProfile`, in a worker; with no answer, what the files of the root alone say. Never rejects. */
 export async function scanProfile(repoPath, { timeoutMs = PROFILE_TIMEOUT_MS } = {}) {
-  return (await scan('profile', repoPath, {}, timeoutMs)).value ?? 'blank';
+  return (await scan('profile', repoPath, {}, timeoutMs)).value ?? detectProfile(repoPath, { rootOnly: true });
 }
 
 if (!isMainThread && workerData?.startScan) {
