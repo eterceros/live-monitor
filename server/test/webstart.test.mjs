@@ -48,7 +48,7 @@ test('separate folders: each app in its folder, its own install, ports by enviro
     'frontend/package.json': vite('vue'), 'frontend/pnpm-lock.yaml': '', 'frontend/index.html': '', 'frontend/vite.config.ts': PROXY,
   });
   const p = await proposeStart(dir);
-  assert.equal(p.status, 'ready', JSON.stringify(p.notes));
+  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
   assert.deepEqual(p.notes, []);
   assert.deepEqual(p.stack, {
     installCommand: 'pnpm --dir frontend install --frozen-lockfile && npm --prefix backend install',
@@ -76,7 +76,7 @@ test('one package with both apps: the front end is taken out of the script that 
     'web/vite.config.ts': 'const api = `http://127.0.0.1:${process.env.PUERTO_API ?? 18300}`;\nexport default { server: { proxy: { "/api": api } } };',
     'api/src/main.ts': 'const puerto = Number(process.env.PUERTO_API ?? 18300);\nconst app = await NestFactory.create(A);\nawait app.listen(puerto, "127.0.0.1");',
   }));
-  assert.equal(p.status, 'ready', JSON.stringify(p.notes));
+  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
   assert.equal(p.stack.buildCommand, 'npm run build');
   assert.equal(p.stack.services.web.command, 'npx --no-install vite web --port {port} --strictPort --host 127.0.0.1');
   assert.deepEqual(p.stack.services.web.env, { PUERTO_API: '{port:api}' });
@@ -125,7 +125,7 @@ test('a workspace installs once at the root and builds the shared package it nee
     'packages/shared/package.json': { name: '@x/shared', main: 'dist/index.js', scripts: { build: 'tsc' } },
     'packages/ui/package.json': { name: '@x/ui', scripts: { dev: 'vite build --watch' }, devDependencies: { vite: '1', react: '1' } },
   }));
-  assert.equal(p.status, 'ready', JSON.stringify(p.notes));
+  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
   assert.equal(p.stack.installCommand, 'yarn install --frozen-lockfile');
   assert.equal(p.stack.installFolders, undefined);
   assert.equal(p.stack.buildCommand, 'yarn --cwd packages/shared run build');
@@ -140,7 +140,7 @@ test('pnpm-workspace.yaml members share the root install', async () => {
     'apps/web/package.json': vite('react'), 'apps/web/index.html': '', 'apps/web/vite.config.js': PROXY,
     'apps/api/package.json': nest(), 'apps/api/src/main.ts': main('process.env.PORT || 3000'),
   }));
-  assert.equal(p.status, 'ready', JSON.stringify(p.notes));
+  assert.equal(p.status, 'complete', JSON.stringify(p.notes));
   assert.equal(p.stack.installCommand, 'pnpm install --frozen-lockfile');
   assert.equal(p.stack.services.api.command, 'pnpm run start');
 });
@@ -156,13 +156,13 @@ test('Angular: a proxy that reads the port is used; a JSON one says what to chan
     ...angular('proxy.conf.js'),
     'web/proxy.conf.js': "module.exports = { '/api': { target: `http://localhost:${process.env.API_PORT || 3000}` } };",
   }));
-  assert.equal(ok.status, 'ready', JSON.stringify(ok.notes));
+  assert.equal(ok.status, 'complete', JSON.stringify(ok.notes));
   assert.deepEqual(ok.notes, []);
   assert.equal(ok.stack.services.web.command, 'npm run start -- --port {port} --host 127.0.0.1');
   assert.deepEqual(ok.stack.services.web.env, { NG_CLI_ANALYTICS: 'false', API_PORT: '{port:api}' });
 
   const json = await proposeStart(repo({ ...angular('proxy.conf.json'), 'web/proxy.conf.json': '{\n"/api": { "target": "http://localhost:3000" } }' }));
-  assert.equal(json.status, 'incomplete');
+  assert.equal(json.status, 'partial');
   assert.deepEqual(codes(json, 'missing'), ['proxy_json']);
   assert.equal(json.notes[0].places, 'web/proxy.conf.json:2');
 });
@@ -177,7 +177,7 @@ test('a backend address written in the code is explained, not guessed around', a
     'web/src/api.ts': '// see http://localhost:3000/docs\nexport const get = () =>\n  fetch("http://localhost:3000/items");\n',
     'web/src/api.spec.ts': 'fetch("http://localhost:3000")',
   })));
-  assert.equal(p.status, 'incomplete');
+  assert.equal(p.status, 'partial');
   assert.deepEqual(codes(p), ['api_url_fixed']);
   assert.equal(p.notes[0].places, 'web/src/api.ts:3');
   assert.match(p.notes[0].message, /environment variable/);
@@ -188,7 +188,7 @@ test('an address read from the environment gets the assigned port and keeps its 
     { 'web/src/api.ts': "const base = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api/v1';" },
     main('process.env.PORT ?? 3000', "app.enableCors({ origin: process.env.WEB_ORIGIN ?? 'http://localhost:5173' });"),
   )));
-  assert.equal(p.status, 'ready');
+  assert.equal(p.status, 'complete');
   assert.deepEqual(p.stack.services.web.env, { VITE_API_URL: 'http://127.0.0.1:{port:api}/api/v1' });
   assert.deepEqual(p.stack.services.api.env, { WEB_ORIGIN: 'http://127.0.0.1:{port:web}' });
   assert.deepEqual(codes(p), ['phone', 'cors_env']);
@@ -205,7 +205,7 @@ test('CORS closed to a fixed origin, or never enabled, is said', async () => {
   const fixed = await proposeStart(repo(pair(web, main('process.env.PORT ?? 3000', "app.enableCors({ origin: ['http://localhost:5173'] });"))));
   assert.deepEqual(codes(fixed, 'missing'), ['cors_fixed']);
   const none = await proposeStart(repo(pair(web, main('process.env.PORT ?? 3000'))));
-  assert.equal(none.status, 'ready');
+  assert.equal(none.status, 'partial', 'it would open and answer nothing');
   assert.deepEqual(codes(none), ['phone', 'cors_missing']);
 });
 
@@ -220,13 +220,14 @@ test('what cannot be told is missing, never invented', async () => {
     [{ ...pair(web), 'api/package.json': nest({ build: 'nest build' }) }, 'back_script'],
     [{ ...pair(web), 'api/package.json': nest({ start: 'node dist/main.js' }) }, 'back_build'],
     [{ ...pair(web), 'api/package.json': nest({ start: 'cross-env PORT=3000 nest start' }) }, 'port_in_script'],
+    [pair({}), 'link_unknown'],
     [{ ...pair(web), 'admin/package.json': vite('vue'), 'admin/index.html': '' }, 'several_fronts'],
     [{ ...pair(web), 'mail/package.json': nest(), 'mail/src/main.ts': main('process.env.PORT') }, 'several_backs'],
     [{ 'package.json': nest(), 'src/main.ts': main('process.env.PORT') }, 'no_front'],
   ];
   for (const [files, code] of cases) {
     const p = await proposeStart(repo(files));
-    assert.equal(p.status, 'incomplete', code);
+    assert.equal(p.status, 'partial', code);
     assert.deepEqual(codes(p, 'missing'), [code]);
     assert.ok(p.notes.every((n) => !/\{\w+\}/.test(n.message)), code);
   }
@@ -234,14 +235,14 @@ test('what cannot be told is missing, never invented', async () => {
 
 test('a front end alone starts; projects with no web application get nothing', async () => {
   const alone = await proposeStart(repo({ 'package.json': vite('vue', { serve: 'vue-cli-service serve --open' }), 'index.html': '', 'package-lock.json': '{}' }));
-  assert.equal(alone.status, 'incomplete', 'Vite is there but nothing runs it');
+  assert.equal(alone.status, 'partial', 'Vite is there but nothing runs it');
   const cli = await proposeStart(repo({ 'package.json': { scripts: { serve: 'vue-cli-service serve --open' }, devDependencies: { '@vue/cli-service': '5', vue: '3' } }, 'package-lock.json': '{}' }));
-  assert.equal(cli.status, 'ready');
+  assert.equal(cli.status, 'complete');
   assert.deepEqual(Object.keys(cli.stack.services), ['web']);
   assert.equal(cli.stack.services.web.env.BROWSER, 'none');
-  for (const files of [{}, { 'package.json': { dependencies: { express: '4' }, scripts: { start: 'node .' } } }, { 'README.md': '#', 'notes/a.md': '' }]) {
+  for (const files of [{}, { 'package.json': { bin: 'x.js', dependencies: { chalk: '4' }, scripts: { start: 'node .' } } }, { 'README.md': '#', 'notes/a.md': '' }]) {
     const dir = repo(files);
-    assert.deepEqual(await proposeStart(dir), { status: 'none', stack: null, apps: [], notes: [] });
+    assert.deepEqual(await proposeStart(dir), { status: 'none', stack: null, apps: [], fronts: [], front: null, notes: [], unknown: [], cut: null });
     assert.equal(hasWebApp(dir), false);
   }
   assert.equal(hasWebApp(path.join(dirs[0], 'nope')), false);
@@ -252,16 +253,16 @@ test('what a task copy will not have is said: env files, databases, lockfiles', 
   const dir = repo({ ...files, 'api/.env': 'DB=1', 'api/.env.example': '', 'api/package-lock.json': '{}', 'api/package.json': { ...nest(), dependencies: { '@nestjs/core': '1', pg: '8' } } });
   execFileSync('git', ['-C', dir, 'init', '-q']);
   const p = await proposeStart(dir);
-  assert.equal(p.status, 'ready');
-  assert.deepEqual(codes(p), ['external_service', 'several_lockfiles', 'env_file']);
-  assert.equal(p.notes.at(-1).list, 'api/.env');
+  assert.equal(p.status, 'partial');
+  assert.deepEqual(codes(p), ['several_lockfiles']);
+  assert.deepEqual(p.unknown, [{ kind: 'service', file: 'api/package.json', tool: 'PostgreSQL' }, { kind: 'env', file: 'api/.env', names: ['DB'] }]);
 });
 
 test('a folder or script name never becomes a second command', async () => {
   const allText = (p) => [p.stack.installCommand, p.stack.buildCommand, ...Object.values(p.stack.services).map((s) => s.command)].join('\n');
   for (const name of ['dev & echo PWNED>pwned.txt &', 'dev$(id)', 'dev`id`', 'dev;id', 'dev|id', '%PATH%', 'dev\nid', '--prefix']) {
     const p = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY }, undefined, vite('react', { [name]: 'vite' }))));
-    assert.equal(p.status, 'incomplete', name);
+    assert.equal(p.status, 'partial', name);
     assert.deepEqual(codes(p, 'missing'), ['unsafe_name'], name);
     assert.equal(p.stack.services.web.command, '');
   }
@@ -274,7 +275,7 @@ test('a folder or script name never becomes a second command', async () => {
     assert.ok(!allText(p).includes(dir), dir);
   }
   const spaced = await proposeStart(repo({ 'mi página/package.json': vite('vue'), 'mi página/index.html': '', 'mi página/package-lock.json': '{}' }));
-  assert.equal(spaced.status, 'ready');
+  assert.equal(spaced.status, 'complete');
   assert.equal(spaced.stack.installCommand, 'npm --prefix "mi página" install');
 });
 
@@ -283,22 +284,22 @@ test('odd code never breaks the look: signs, calls and names that are not plain 
   for (const [listen, port] of [['+port', null], ['port$', null], ['(((', null], ['a.b[0](', null], ['...args', null], ['+(process.env.PORT ?? 3000)', 'PORT'], ['parseInt(process.env.PORT, 10) || 3000', 'PORT']]) {
     const p = await proposeStart(repo(pair(web, main(listen))));
     assert.equal(p.stack.services.api.portEnv, port ?? undefined, listen);
-    assert.equal(p.status, port ? 'ready' : 'incomplete', listen);
+    assert.equal(p.status, port ? 'complete' : 'partial', listen);
   }
   const plus = await proposeStart(repo(pair(web, `const port = 4000;\n${main('+port')}`)));
   assert.deepEqual(codes(plus, 'missing'), ['back_port_fixed']);
   const odd = pair(web);
   odd['api/src/ma(in+.ts'] = odd['api/src/main.ts'];
   delete odd['api/src/main.ts'];
-  assert.equal((await proposeStart(repo(odd))).status, 'ready');
+  assert.equal((await proposeStart(repo(odd))).status, 'complete');
   for (const json of [{ workspaces: 7, scripts: 'x', dependencies: { vite: '1' } }, { workspaces: [1, null, '('], scripts: { dev: 5 } }, []]) {
     const dir = repo({ ...pair(web), 'package.json': json });
-    assert.ok(['ready', 'incomplete'].includes((await proposeStart(dir)).status));
+    assert.ok(['complete', 'partial'].includes((await proposeStart(dir)).status));
     assert.equal(hasWebApp(dir), true);
   }
 });
 
-test('hostile text costs little: the look runs inside the board', async () => {
+test('hostile text costs little: the look has a time limit', async () => {
   const fill = (text) => text.repeat(Math.floor(190_000 / text.length));
   const nasty = [' /*', ' //', 'http://localhost:${', 'const a ', 'process.env.A ?? ', '\n ', "'/a':", 'app.listen(', 'http://localhost:3000 '];
   for (const text of nasty) {
@@ -359,10 +360,123 @@ test('nothing outside the project is read, by path or by link', async () => {
 test('the page goes through the dev proxy when there is one, so it works from a phone too', async () => {
   const source = { 'web/src/api.ts': "const base = import.meta.env.VITE_API_URL ?? 'http://localhost:3000/api/v1';" };
   const p = await proposeStart(repo(pair({ ...source, 'web/vite.config.ts': PROXY }, main('process.env.PORT ?? 3000'))));
-  assert.equal(p.status, 'ready');
+  assert.equal(p.status, 'complete');
   assert.deepEqual(p.stack.services.web.env, { API_PORT: '{port:api}', VITE_API_URL: '/api/v1' });
   assert.deepEqual(codes(p), [], 'same origin: neither CORS nor the phone matter');
   const rewritten = await proposeStart(repo(pair({ ...source, 'web/vite.config.ts': `${PROXY}\n// x\nconst o = { rewrite: (p) => p };` })));
   assert.equal(rewritten.stack.services.web.env.VITE_API_URL, 'http://127.0.0.1:{port:api}/api/v1', 'the proxy changes the path: not used');
   assert.deepEqual(codes(rewritten), ['phone']);
+});
+
+const listed = (p) => p.unknown.map((u) => `${u.kind} ${u.file}${u.tool ? ` ${u.tool}` : ''}${u.names ? ` ${u.names}` : ''}`);
+const WEB = { 'web/package.json': vite('vue'), 'web/package-lock.json': '{}', 'web/index.html': '' };
+
+test('what is not understood is named with its file, and the proposal is never complete', async () => {
+  const cases = [
+    [{ 'api/requirements.txt': 'Django==5', 'api/manage.py': '' }, ['python api/manage.py Django']],
+    [{ 'api/pyproject.toml': '[project]\ndependencies = ["fastapi"]' }, ['python api/pyproject.toml FastAPI']],
+    [{ 'api/app.py': 'from flask import Flask\n' }, ['python api/app.py flask'.replace('flask', 'Flask')]],
+    [{ 'api/go.mod': 'require github.com/gin-gonic/gin v1' }, ['go api/go.mod Gin']],
+    [{ 'pom.xml': '<modules>', 'api/pom.xml': 'spring-boot-starter' }, ['java pom.xml Spring Boot']],
+    [{ 'api/composer.json': '{"require":{"laravel/framework":"11"}}' }, ['php api/composer.json Laravel']],
+    [{ 'api/Gemfile': "gem 'rails'" }, ['ruby api/Gemfile Rails']],
+    [{ 'api/Cargo.toml': 'axum = "1"' }, ['rust api/Cargo.toml Axum']],
+    [{ 'api/Api.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web">' }, ['dotnet api/Api.csproj ASP.NET']],
+    [{ 'docker-compose.yml': '', 'docker-compose.prod.yml': '', 'infra/compose.dev.yaml': '' }, ['compose docker-compose.yml', 'compose infra/compose.dev.yaml']],
+    [{ 'web/Dockerfile': 'FROM nginx' }, ['dockerfile web/Dockerfile']],
+    [{ 'api/package.json': { dependencies: { express: '5' } }, 'api/src/app.js': "import express from 'express';", 'api/src/server.js': "const e = require('express');\ne().listen(1);" }, ['node_server api/src/server.js Express']],
+    [{ 'api/package.json': { scripts: { start: 'node srv.mjs' } }, 'api/srv.mjs': "import http from 'node:http';\nhttp.createServer().listen(3000);" }, ['node_server api/srv.mjs']],
+    [{ 'site/package.json': { scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '4' } } }, ['node_server site/package.json Nuxt']],
+    [{ 'mock/package.json': { scripts: { mock: 'json-server db.json' }, devDependencies: { 'json-server': '1' } } }, ['mock mock/package.json json-server']],
+    [{ 'web/src/mocks/browser.ts': "import { setupWorker } from 'msw/browser';\nsetupWorker();", 'web/package.json': { ...vite('vue'), devDependencies: { vite: '7', msw: '2' } } }, ['mock web/src/mocks/browser.ts MSW']],
+    [{ 'web/package.json': { ...vite('vue'), scripts: { dev: 'vite', 'dev:api': 'tsx mock/server.ts' } }, 'web/mock/server.ts': 'createServer().listen(1)' }, ['mock web/mock/server.ts']],
+  ];
+  for (const [files, want] of cases) {
+    const p = await proposeStart(repo({ ...WEB, ...files }));
+    assert.deepEqual(listed(p), want);
+    assert.equal(p.status, 'partial', want[0]);
+    assert.ok(p.stack.services.web.command, 'what was understood is still proposed');
+    assert.deepEqual(Object.keys(p.stack.services), ['web'], 'no command is invented for the rest');
+  }
+  const alone = await proposeStart(repo({ 'requirements.txt': 'flask' }));
+  assert.deepEqual([alone.status, alone.stack, listed(alone)], ['unknown', null, ['python requirements.txt Flask']]);
+});
+
+test('what is nobody\'s server makes no noise', async () => {
+  const quiet = { ...WEB, 'web/package.json': { ...vite('vue', { dev: 'vite', 'dev:mock': 'vite --mode mock', check: 'node scripts/check.mjs' }), devDependencies: { vite: '7', msw: '2' } } };
+  const p = await proposeStart(repo({
+    ...quiet, 'web/src/mocks/server.ts': "import { setupServer } from 'msw/node';\nsetupServer();", 'web/scripts/check.mjs': 'createServer().listen(1); fetch("http://localhost:9999")',
+    'web/src/a.test.ts': 'fetch("http://localhost:9999")', 'web/node_modules/x/Dockerfile': '', 'web/dist/compose.yml': '', '.venv/requirements.txt': '',
+    'py/pyvenv.cfg': '', 'py/requirements.txt': '', 'tests/Dockerfile': '', 'demo/requirements.txt': 'flask', 'web/.env.production': 'A=1',
+  }));
+  assert.deepEqual([p.status, listed(p), codes(p)], ['complete', [], []]);
+});
+
+test('variables: names only, and only the ones the recipe does not set', async () => {
+  const dir = repo({
+    ...pair({ 'web/vite.config.ts': PROXY }),
+    'api/.env.example': 'PORT=3000\nJWT_SECRET=hunter2\n# OLD=1\n', 'web/.env.example': 'API_PORT=3000\n',
+    'api/.env': 'PORT=3000\nJWT_SECRET=s3cr3t-value\nPEM="-----BEGIN\nTOPSECRETLINE=\n-----END"\nMIIEabcDEF==\nEXTRA=other-secret\n', 'api/.env.local': 'GIVEN=1\n', 'web/.env': 'SHARED=committed\n',
+  });
+  execFileSync('git', ['-C', dir, 'init', '-q']);
+  execFileSync('git', ['-C', dir, 'add', 'web/.env']);
+  const p = await proposeStart(dir);
+  assert.deepEqual(listed(p), ['env api/.env.example JWT_SECRET', 'env api/.env PEM,EXTRA', 'env api/.env.local GIVEN']);
+  assert.equal(p.status, 'partial');
+  assert.doesNotMatch(JSON.stringify(p), /hunter2|s3cr3t|TOPSECRET|MIIE|other-secret|committed/);
+});
+
+test('an address of something else is listed once for each server', async () => {
+  const both = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY, 'web/src/chat.ts': 'fetch("http://localhost:8000/chat")', 'web/src/more.ts': 'fetch("http://localhost:8000/more")' })));
+  assert.deepEqual([both.status, listed(both), codes(both)], ['partial', ['address web/src/chat.ts:1'], []]);
+  const mixed = await proposeStart(repo(pair({ 'web/vite.config.ts': PROXY, 'web/src/a.ts': 'fetch("http://localhost:3000/items")' })));
+  assert.deepEqual([mixed.status, codes(mixed, 'missing')], ['partial', ['api_url_fixed']]);
+  const fromApi = await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'api/src/ai.ts': "\nconst ai = process.env.AI_URL ?? 'http://localhost:8000';" }));
+  assert.deepEqual([fromApi.status, listed(fromApi)], ['partial', ['address api/src/ai.ts:2']]);
+  // A front end alone: the variable with a local default, the one with none, the proxy.
+  const alone = async (files) => listed(await proposeStart(repo({ ...WEB, ...files })));
+  assert.deepEqual(await alone({ 'web/src/a.ts': "const u = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';" }), ['address web/src/a.ts:1']);
+  assert.deepEqual(await alone({ 'web/src/a.ts': 'fetch(import.meta.env.VITE_API_URL + "/x")' }), ['env web/src/a.ts VITE_API_URL']);
+  assert.deepEqual(await alone({ 'web/vite.config.ts': PROXY }), ['address web/vite.config.ts:1']);
+});
+
+test('several front ends: all are listed and one is taken only when it is asked for', async () => {
+  const dir = repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'admin/package.json': vite('vue'), 'admin/package-lock.json': '{}', 'admin/index.html': '', 'admin/.env.example': 'X=1', 'admin/Dockerfile': '' });
+  for (const front of [undefined, 'nope', '../web']) {
+    const p = await proposeStart(dir, { front });
+    assert.deepEqual([p.status, p.stack, p.front], ['partial', null, null]);
+    assert.deepEqual(p.fronts, [{ dir: 'admin', label: 'Vue (Vite)' }, { dir: 'web', label: 'React (Vite)' }]);
+    assert.deepEqual(p.apps, [{ role: 'back', label: 'NestJS', dir: 'api' }]);
+    assert.deepEqual(codes(p), ['several_fronts']);
+  }
+  const web = await proposeStart(dir, { front: 'web' });
+  assert.deepEqual([web.status, web.front, web.stack.services.web.cwd, listed(web)], ['complete', 'web', 'web', []], 'the other is not held against it');
+  assert.equal((await proposeStart(dir, { front: 'admin' })).stack.services.web.cwd, 'admin');
+
+  const onePackage = await proposeStart(repo({
+    'package.json': { scripts: { a: 'vite web', b: 'vite --port 9', c: 'vite admin' }, devDependencies: { vite: '7' } }, 'web/index.html': '', 'admin/index.html': '', 'other/vite.config.ts': '', 'other/index.html': '',
+  }));
+  assert.deepEqual(onePackage.fronts.map((f) => f.dir), ['web', 'admin', 'other']);
+  const docs = await proposeStart(repo({ ...WEB, 'apps/docs/package.json': { scripts: { dev: 'next dev' }, dependencies: { next: '15' } }, 'packages/ui/package.json': { devDependencies: { next: '15' } } }));
+  assert.deepEqual(docs.fronts.map((f) => f.dir), ['web', 'apps/docs']);
+});
+
+test('several NestJS applications: none is started in silence', async () => {
+  const p = await proposeStart(repo({ ...pair({ 'web/vite.config.ts': PROXY }), 'mail/package.json': nest(), 'mail/src/main.ts': main('process.env.PORT') }));
+  assert.deepEqual([p.status, codes(p, 'missing'), Object.keys(p.stack.services), p.apps.length], ['partial', ['several_backs'], ['web'], 1]);
+});
+
+test('Prisma: the server is the one its schema names, and SQLite needs none', async () => {
+  for (const [provider, want] of [['postgresql', ['service api/prisma/schema.prisma PostgreSQL']], ['sqlite', []]]) {
+    const p = await proposeStart(repo({
+      ...pair({ 'web/vite.config.ts': PROXY }), 'api/package.json': { ...nest(), dependencies: { '@nestjs/core': '11', '@prisma/client': '6' } },
+      'api/prisma/schema.prisma': `generator client {\n provider = "x"\n}\ndatasource db {\n provider = "${provider}"\n}`,
+    }));
+    assert.deepEqual(listed(p), want);
+  }
+});
+
+test('a source too large to read leaves the look unfinished', async () => {
+  const p = await proposeStart(repo({ ...WEB, 'web/src/big.ts': 'x'.repeat(600_000) }));
+  assert.deepEqual([p.status, p.cut], ['partial', 'files']);
 });

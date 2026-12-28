@@ -127,7 +127,8 @@ function hasAidlcMarker(repoPath) {
 
 /**
  * Looks at the manifests in `repoPath` and names the profile that fits.
- * Read-only; never throws.
+ * Read-only; never throws. It may read a whole repository, synchronously: the
+ * board calls it through `scanProfile` (startscan.js).
  *
  * - the framework's own state wins over any manifest: `aidlc-docs/aidlc-state.md`
  *   (file), `.aws-aidlc-rule-details` (directory) or
@@ -197,6 +198,7 @@ function git(repoPath, args) {
     return execFileSync('git', ['-C', repoPath, ...args], {
       encoding: 'utf8',
       windowsHide: true,
+      timeout: 5000,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
