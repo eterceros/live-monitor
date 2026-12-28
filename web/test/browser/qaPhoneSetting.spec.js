@@ -66,3 +66,18 @@ test('a project turns it on or off for itself, or follows the board again', asyn
   const path = '/api/projects/demo/settings';
   await expect.poll(() => saved).toEqual([[path, { qaPhone: false }], [path, { qaPhone: true }], [path, { qaPhone: null }]]);
 });
+
+for (const width of [360, 390]) {
+  test(`at ${width}px each choice is a full-width line under its name and state`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openMenu(page, { project: 'demo', settings: { qaPhone: true } });
+    const rows = await page.locator('.sm-root .ui-setting:has(.ui-seg)').evaluateAll((els) => els.map((row) => {
+      const box = (sel) => row.querySelector(sel).getBoundingClientRect();
+      const seg = box('.ui-seg');
+      return { clear: seg.top >= box('.ui-setting-head').bottom, full: Math.abs(seg.width - row.clientWidth) <= 1, tall: box('.ui-seg-btn').height >= 44 };
+    }));
+    expect(rows.length).toBeGreaterThan(10);
+    for (const row of rows) expect(row).toEqual({ clear: true, full: true, tall: true });
+    expect(await page.locator('.sm-root').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  });
+}
