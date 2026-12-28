@@ -6,11 +6,12 @@ import { config, DATA_DIR } from './config.js';
 import { readJsonDurable, writeDurableSync } from './durable.js';
 import { machineFor, localMachine } from './machine.js';
 import { projectOf } from './projects.js';
-import { startStack, stopStack, stackProblem } from './stack.js';
+import { maskValues } from './recipevalues.js';
+import { pendingStops, startStack, stopStack, stackProblem } from './stack.js';
 import { store } from './store.js';
 import { redact } from './secrets.js';
-import { removeTaskDocker } from './taskdocker.js';
-import { taskTmpDir } from './taskenv.js';
+import { dockerHooks, removeTaskDocker } from './taskdocker.js';
+import { composeName, taskTmpDir } from './taskenv.js';
 import { isProjectWorktree, removeWorktree, RO } from './worktree.js';
 
 /**
@@ -31,7 +32,9 @@ import { isProjectWorktree, removeWorktree, RO } from './worktree.js';
 export const TRIAL_DIR = '_prueba';
 const FILE = path.join(DATA_DIR, 'start-trials.json');
 const LOG_LINES = 40;
-const SERVICE_LINES = 20;
+const SERVICE_LINES = 40;
+/** How long a recipe that builds images may take to answer when it does not say: the first build downloads everything. */
+const BUILD_MINUTES = 40;
 
 /** Test seam: slack over the recipe's own time limits before a trial is cut. */
 export const trialHooks = { slackMs: 2 * 60_000 };
@@ -85,7 +88,7 @@ function trialTask(projectId, machineView, fields) {
     worktreePath: machineView.path.join(machineView.worktreeRoot, TRIAL_DIR),
     // Compose names a project after its folder: `prueba` could be the person's own.
     // Husky's install step writes in the config the worktree shares with the checkout.
-    env: { COMPOSE_PROJECT_NAME: `prueba-${projectId}`, HUSKY: '0' },
+    env: { COMPOSE_PROJECT_NAME: composeName(`prueba-${projectId}`), COMPOSE_PROGRESS: 'plain', BUILDKIT_PROGRESS: 'plain', HUSKY: '0' },
     log: [], stack: null, createdAt: new Date().toISOString(), ...fields,
   };
 }
@@ -94,17 +97,51 @@ function newTrial(task, fields = {}) {
   const t = {
     task, ctl: new AbortController(), state: 'preparing', ok: null, cancelled: false, error: null, errorCode: null, errorInfo: null, cleanupError: null,
     startedAt: new Date().toISOString(), endedAt: null, dirty: null, commit: null, services: null,
-    recorded: null, docker: false, settled: null, step: null, done: null, ...fields,
+    recorded: null, docker: false, settled: null, step: null, done: null, hide: maskValues(task.project), ...fields,
   };
   task.signal = t.ctl.signal;
   task.onStep = (step) => { t.step = step; if (t.state !== 'cleaning') t.state = step; };
+  task.onFailure = () => containerLogs(t);
   task.changed = () => {
+    // Before anything reads it: a value of the person's stays in no log.
+    const last = task.log.at(-1);
+    if (last) last.line = t.hide(last.line);
     if (t.recorded) {
       try { record(t); } catch (e) { console.error(`[trial] ${task.project}: ${e.message}`); }
     }
     if (task.stack && task.stack.status !== 'starting') t.settled?.();
   };
   return t;
+}
+
+const usesDocker = (stack) => /\bdocker\b/.test(JSON.stringify(stack));
+/** The compose projects a trial's own stop commands name. */
+const composeNames = (task) => pendingStops(task.stack).flatMap(({ command }) => [...String(command).matchAll(/\s(?:-p|--project-name)[ =]["']?([a-z0-9][a-z0-9_-]*)/g)].map((m) => m[1]));
+
+/** Asks before anything is made: 409 when a recipe needs docker and it is not there, or not running. */
+async function requireDocker(machine) {
+  const r = await dockerHooks.exec(machine, ['version', '--format', '{{.Server.Version}}'], { timeoutMs: 20_000 });
+  if (r.ok) return;
+  if (r.code === -1) throw refuse('docker_missing', 'this recipe needs docker, and it is not installed on this machine');
+  throw refuse('docker_stopped', 'this recipe needs docker, and it is not running: start Docker and try again');
+}
+
+/** What the containers said, read before a failed start takes them down: compose only says which one is not well. */
+async function containerLogs(t) {
+  const { task } = t;
+  if (!t.docker) return;
+  const ask = async (...args) => { const r = await dockerHooks.exec(task.machineView, args, { timeoutMs: 20_000 }); return `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split(/\r?\n/).filter((l) => l.trim()); };
+  for (const [name, svc] of Object.entries(task.stack?.services ?? {})) {
+    for (const project of composeNames({ stack: { services: { [name]: svc } } })) {
+      for (const row of await ask('ps', '-a', '--filter', `label=com.docker.compose.project=${project}`, '--format', '{{.ID}} {{.Names}} {{.Status}}')) {
+        const [, id, container, status] = /^([0-9a-f]{12,}) (\S+) (.*)$/.exec(row) ?? [];
+        // One that is well has nothing to explain.
+        if (!id || /^Up .*\(healthy\)/.test(status)) continue;
+        store.addLog(task, `service:${name}`, `--- ${container}: ${status}`);
+        for (const line of (await ask('logs', '--tail', '15', id)).slice(-15)) store.addLog(task, `service:${name}`, line);
+      }
+    }
+  }
 }
 
 /** Writes down what there would be to undo if the board died now. */
@@ -142,6 +179,8 @@ async function undo(t, { again = false } = {}) {
   const machine = task.machineView;
   const wt = task.worktreePath;
   const log = (line) => store.addLog(task, 'worktree', line);
+  // Read now: once stopped, the stack no longer says which compose projects it had.
+  const compose = composeNames(task);
   if (task.stack) {
     try {
       await stopStack(task);
@@ -161,7 +200,7 @@ async function undo(t, { again = false } = {}) {
     left.push(e.message);
   }
   try {
-    const docker = await removeTaskDocker(task, machine, wt, { projects: [task.env.COMPOSE_PROJECT_NAME, ...(task.composeProjects?.local ?? [])], log });
+    const docker = await removeTaskDocker(task, machine, wt, { projects: [task.env.COMPOSE_PROJECT_NAME, ...compose, ...(task.composeProjects?.local ?? [])], log });
     left.push(...docker.map((line) => `docker: ${line}`));
   } catch (e) {
     // No docker to ask: that matters only to a recipe that uses it.
@@ -228,17 +267,17 @@ async function run(t, stack) {
     }, { once: true });
     startStack(task);
     const minutes = (stack.installCommand ? stack.installTimeoutMinutes ?? 10 : 0)
-      + (stack.buildCommand ? stack.buildTimeoutMinutes ?? 90 : 0) + (stack.healthTimeoutMinutes ?? 5);
+      + (stack.buildCommand ? stack.buildTimeoutMinutes ?? 90 : 0) + (task.recipe.healthTimeoutMinutes ?? 5);
     limit = setTimeout(() => ctl.abort(Object.assign(new Error(`the trial was cut: it took longer than its ${minutes} min`), { trialCode: 'trial_too_long', info: { n: minutes } })), minutes * 60_000 + trialHooks.slackMs);
     await settled;
     ctl.signal.throwIfAborted();
 
     t.services = serviceRows(t);
     t.ok = task.stack.status === 'running';
-    if (!t.ok) t.error = task.stack.error;
+    if (!t.ok) Object.assign(t, { error: task.stack.error, errorCode: task.stack.errorCode ?? null, errorInfo: task.stack.errorInfo ?? null });
     else writeEntry('tried', task.project, { hash: recipeHash(stack), at: new Date().toISOString(), seconds: Object.fromEntries(t.services.map((s) => [s.name, s.seconds])) });
   } catch (e) {
-    if (!t.cancelled) Object.assign(t, { ok: false, error: e.message, errorCode: e.trialCode ?? null, errorInfo: e.info ?? null });
+    if (!t.cancelled) Object.assign(t, { ok: false, error: e.message, errorCode: e.trialCode ?? (e.info ? e.code : null) ?? null, errorInfo: e.info ?? null });
   } finally {
     clearTimeout(limit);
     await finish(t);
@@ -246,9 +285,10 @@ async function run(t, stack) {
 }
 
 const view = (t) => {
-  const lines = (keep, n) => t.task.log.filter(keep).slice(-n).map((l) => redact(l.line));
+  const clean = (text) => text && redact(t.hide(text));
+  const lines = (keep, n) => t.task.log.filter(keep).slice(-n).map((l) => clean(l.line));
   return {
-    state: t.state, ok: t.ok, cancelled: t.cancelled, error: t.error && redact(t.error), errorCode: t.errorCode, errorInfo: t.errorInfo, cleanupError: t.cleanupError,
+    state: t.state, ok: t.ok, cancelled: t.cancelled, error: clean(t.error), errorCode: t.errorCode, errorInfo: t.errorInfo, cleanupError: clean(t.cleanupError),
     startedAt: t.startedAt, endedAt: t.endedAt, dirty: t.dirty, commit: t.commit,
     services: (t.services ?? serviceRows(t)).map((s) => ({ ...s, log: lines((l) => l.phase === `service:${s.name}`, SERVICE_LINES) })),
     log: lines((l) => !l.phase.startsWith('service:'), LOG_LINES),
@@ -257,7 +297,7 @@ const view = (t) => {
 
 /**
  * Starts trying `stack` on a project and answers its trial at once.
- * @throws {Error} `trial_running` or `trial_no_commit` (409), or a recipe that cannot run (400).
+ * @throws {Error} `trial_running`, `trial_no_commit`, `docker_missing` or `docker_stopped` (409), or a recipe that cannot run (400).
  */
 export async function startTrial(projectId, stack) {
   if (!projectOf(projectId)) throw Object.assign(new Error(`no project is registered as "${projectId}"`), { status: 404 });
@@ -268,8 +308,10 @@ export async function startTrial(projectId, stack) {
 
   const range = config.stack?.portRange;
   const recipe = structuredClone({ ...(range ? { portRange: range } : {}), ...stack, requireHealthy: true });
+  const docker = usesDocker(stack);
+  if (docker) recipe.healthTimeoutMinutes ??= BUILD_MINUTES;
   const machine = machineFor('local', projectId);
-  const t = newTrial(trialTask(projectId, machine, { recipe }), { docker: /\bdocker\b/.test(JSON.stringify(stack)) });
+  const t = newTrial(trialTask(projectId, machine, { recipe }), { docker });
   const { promise, resolve } = Promise.withResolvers();
   t.done = promise;
   trials.set(projectId, t);   // before the first wait: two at once must not both pass
@@ -281,6 +323,7 @@ export async function startTrial(projectId, stack) {
     [t.sha, t.commit] = head.stdout.trim().split(' ');
     const status = await machine.exec('git', [RO, 'status', '--porcelain', '--untracked-files=all'], { cwd: machine.repoPath });
     if (status.ok) t.dirty = status.stdout.split('\n').filter(Boolean).length;
+    if (docker) await requireDocker(machine);
   } catch (e) {
     if (last) trials.set(projectId, last); else trials.delete(projectId);
     t.state = 'done';
@@ -297,6 +340,12 @@ export async function startTrial(projectId, stack) {
 export function trialOf(projectId) {
   const t = trials.get(projectId);
   return t ? view(t) : null;
+}
+
+/** Waits for the project's trial to end, everything undone, and answers it. */
+export async function trialEnd(projectId) {
+  await trials.get(projectId)?.done;
+  return trialOf(projectId);
 }
 
 /** Cuts a running trial and answers it once everything is undone. One already being undone is only waited for. */

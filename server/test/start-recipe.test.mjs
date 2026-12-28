@@ -2,11 +2,12 @@ import './isolate.mjs';
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { execFileSync, spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { removeTree, tempDir } from './teardown.mjs';
 import { maskRecipe, secretsIn } from '../src/recipefile.js';
 
@@ -28,7 +29,7 @@ const freePort = () => new Promise((resolve, reject) => {
   });
 });
 
-async function startBoard(extra = {}) {
+async function startBoard(extra = {}, { node = [], env = {} } = {}) {
   const dir = tempDir('hfsmon-start-recipe-');
   const dataDir = path.join(dir, 'data');
   const checkout = path.join(dir, 'checkout');
@@ -49,9 +50,9 @@ async function startBoard(extra = {}) {
       available: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }],
     },
   }));
-  const child = spawn(process.execPath, [path.join('server', 'src', 'index.js')], {
+  const child = spawn(process.execPath, [...node, path.join('server', 'src', 'index.js')], {
     cwd: ROOT,
-    env: { ...process.env, HFSMON_CONFIG: configFile, HFSMON_DATA_DIR: dataDir, HFSMON_NO_AUTOSTART: '1',
+    env: { ...process.env, ...env, HFSMON_CONFIG: configFile, HFSMON_DATA_DIR: dataDir, HFSMON_NO_AUTOSTART: '1',
       HFSMON_STACKS_DIR: path.join(dir, 'stacks'),
       GIT_CEILING_DIRECTORIES: [dir, tmpdir()].join(path.delimiter) },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -113,29 +114,26 @@ const route = async (board, id, stack, { replace, path: sub = '', ...body } = {}
 };
 const saved = (board, id) => registry(board).find((p) => p.id === id);
 
-const app = (listen = 'process.env.PORT ?? 3000') => ({
+const app = (vite = '') => ({
   'README.md': '# app',
   'frontend/package.json': { scripts: { dev: 'vite' }, dependencies: { vue: '3', vite: '7' } }, 'frontend/package-lock.json': '{}', 'frontend/index.html': '',
-  'frontend/vite.config.js': "export default { server: { proxy: { '/api': `http://localhost:${process.env.API_PORT ?? 3000}` } } };",
-  'backend/package.json': { scripts: { start: 'nest start' }, dependencies: { '@nestjs/core': '11' } }, 'backend/package-lock.json': '{}',
-  'backend/src/main.ts': `const app = await NestFactory.create(A);\nawait app.listen(${listen});`,
+  'frontend/vite.config.js': `export default { ${vite} };`,
 });
+const PROXY = "server: { proxy: { '/api': 'http://localhost:3000' } }";
 
-test('a complete recipe waits for a person, and once confirmed it can be corrected or removed', async () => {
+test('a whole recipe waits for a person, and once confirmed it can be corrected or removed', async () => {
   const range = { from: 18440, to: 18460 };
   const board = await startBoard({ stack: { portRange: range, services: { hfs: { label: 'HFS', binName: 'hfs' } } } });
   const r = await importFiles(board, 'ready', app());
   assert.equal(r.status, 201, r.body.error);
   assert.equal(r.body.kind, 'node-web');
   assert.equal(r.body.startRecipe.source, null);
-  assert.equal(r.body.startRecipe.proposal.status, 'complete');
+  assert.equal(r.body.startRecipe.proposal.level, 'ready');
   assert.equal(saved(board, 'ready').overrides.stack, null, 'complete or not, nothing is used before a person confirms it');
-  assert.deepEqual(r.body.startRecipe.proposal.notes, []);
   assert.equal((await route(board, 'ready', r.body.startRecipe.proposal.stack)).body.source, 'board');
   const { stack, e2e } = saved(board, 'ready').overrides;
   assert.equal(e2e, null, 'nothing to install at a root with no manifest');
   assert.deepEqual(stack, { ...r.body.startRecipe.proposal.stack, portRange: range });
-  assert.equal(stack.services.web.env.API_PORT, '{port:api}');
   assert.equal(saved(board, 'ready').startRecipe, undefined, 'the answer is not stored');
 
   stack.services.web.command = 'npm run other';
@@ -163,25 +161,21 @@ test('a complete recipe waits for a person, and once confirmed it can be correct
   assert.equal((await route(board, 'nope')).status, 404);
 });
 
-test('a project that is missing something, has its own recipe or is no web project is left as it was', async () => {
+test('a project whose backend nobody wrote, with its own recipe or with no page is left as it was', async () => {
   const board = await startBoard({ stack: null });
-  const fixed = await importFiles(board, 'fixed', app('3000'));
-  assert.equal(fixed.status, 201);
-  assert.equal(fixed.body.startRecipe.source, null);
-  assert.deepEqual(fixed.body.startRecipe.proposal.notes.map((n) => [n.level, n.code]), [['missing', 'back_port_fixed']]);
-  assert.equal(saved(board, 'fixed').overrides.stack, null);
+  const half = await importFiles(board, 'half', app(PROXY));
+  assert.equal(half.status, 201);
+  assert.equal(half.body.startRecipe.source, null);
+  assert.equal(half.body.startRecipe.proposal.level, 'needs_ai');
+  assert.equal(saved(board, 'half').overrides.stack, null);
 
   const own = await importFiles(board, 'own', { ...app(), '.board/stack.json': { services: { mine: { command: 'x', env: { SECRET: 'hush' } } } } });
   assert.equal(own.body.startRecipe.source, 'repo');
   assert.equal(saved(board, 'own').overrides.stack, null, 'its file still decides');
   assert.doesNotMatch(JSON.stringify(own.body), /hush/);
 
-  const strange = await importFiles(board, 'strange', { ...app('+port'), 'backend/src/main.ts': 'const app = await NestFactory.create(A); app.listen(+port)' });
-  assert.equal(strange.status, 201, strange.body.error);
-  assert.equal((await route(board, 'strange')).status, 200);
-
   const docs = await importFiles(board, 'docs', { 'README.md': '#', 'notes/a.md': 'a' });
-  assert.equal('startRecipe' in docs.body, false);
+  assert.equal('startRecipe' in docs.body, false, 'null: nothing to start');
   assert.deepEqual(saved(board, 'docs').overrides, { e2e: null, stack: null, qa: null });
 });
 
@@ -194,9 +188,9 @@ test('the file of the team: written without a commit, never over another or with
   assert.deepEqual(startRecipe.team, { file, exists: false });
 
   const secret = structuredClone(startRecipe.proposal.stack);
-  secret.services.api.env = { DB_PASSWORD: 'hunter2' };
+  secret.services.web.env = { DB_PASSWORD: 'hunter2' };
   const refused = await team(secret);
-  assert.deepEqual([refused.status, refused.body.code, refused.body.names], [400, 'team_secrets', ['services.api.env.DB_PASSWORD']]);
+  assert.deepEqual([refused.status, refused.body.code, refused.body.names], [400, 'team_secrets', ['services.web.env.DB_PASSWORD']]);
   assert.doesNotMatch(JSON.stringify(refused.body), /hunter2/);
   assert.equal(existsSync(file), false);
 
@@ -210,7 +204,6 @@ test('the file of the team: written without a commit, never over another or with
   assert.deepEqual([again.status, again.body.code], [409, 'team_exists']);
   assert.equal((await route(board, 'team', secret)).body.code, 'recipe_exists', 'a file that rules is a recipe too');
   assert.equal((await route(board, 'team', secret, { replace: true })).body.source, 'board');
-  assert.equal((await route(board, 'team', secret, { path: '/mask' })).body.stack.services.api.env.DB_PASSWORD, '•••');
   const over = await team(startRecipe.proposal.stack, { replace: true });
   assert.equal(over.body.source, 'board', 'the board\'s own goes on ruling over the file');
 });
@@ -273,6 +266,69 @@ test('a recipe is tried only when accepted, and leaves its mark until it changes
   assert.ok(kept.body.tried?.at, 'the mark stays with the recipe once saved');
   stack.services.web.healthPath = '/other';
   assert.equal((await route(board, 'trial', stack, { replace: true })).body.tried, null, 'another recipe was not tried');
+});
+
+test('the AI writes it, the board tries it: a wrong recipe, a value the person gives, a right one, and it is saved by its hash', async () => {
+  const answers = path.join(tempDir('hfsmon-fake-model-'), 'answers');
+  const write = (command) => ({ services: { web: { command, env: { APP_TOKEN: '{value:APP_TOKEN}' } } } });
+  writeFileSync(answers, `${JSON.stringify(write('node server.cjs {port} --nope'))}\n${JSON.stringify(write('node server.cjs {port}'))}\n`);
+  const fake = pathToFileURL(path.join(import.meta.dirname, 'fake-model.mjs')).href;
+  const board = await startBoard({ stack: { portRange: { from: 18470, to: 18489 }, services: { x: { command: 'x' } } } }, { node: ['--import', fake], env: { HFSMON_FAKE_MODEL: answers } });
+  const repo = path.join(board.dir, 'lmtest-s3-loop');
+  mkdirSync(repo);
+  writeFileSync(path.join(repo, 'server.cjs'), "console.log('got ' + process.env.APP_TOKEN); if (process.argv[3]) throw new Error('no such flag'); require('http').createServer((q, r) => r.end('ok')).listen(process.argv[2], '127.0.0.1')");
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'one');
+  const id = (await importProject(board, { repoPath: repo, kind: 'node-web' })).body.id;
+  const post = async (sub, body) => {
+    const res = await fetch(`http://127.0.0.1:${board.port}/api/projects/${id}/start-recipe${sub}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const text = await res.text();
+    assert.doesNotMatch(text, /plaza-secret/);
+    return { status: res.status, body: JSON.parse(text) };
+  };
+  const wait = async (...states) => {
+    for (let i = 0; i < 300; i++) {
+      const { body } = await route(board, id, undefined, { path: '/ai' });
+      if (states.includes(body.state)) return body;
+      await new Promise((r) => { setTimeout(r, 200); });
+    }
+    return assert.fail(`the loop did not get to ${states}`);
+  };
+  assert.equal((await route(board, id)).body.ai, null);
+  assert.equal((await post('/ai', {})).body.code, 'not_accepted');
+  assert.equal((await post('/ai', { accept: true, hash: 'old' })).body.code, 'recipe_changed');
+  assert.equal((await post('/ai', { accept: true })).status, 202);
+  let ai = await wait('review', 'failed');
+  assert.deepEqual([ai.state, ai.changed, ai.values], ['review', null, [{ name: 'APP_TOKEN', filled: false }]]);
+  assert.equal((await route(board, id, write('node server.cjs {port}'), { path: '/try', accept: true })).body.code, 'ai_running');
+  const missing = await post('/ai/accept', { hash: ai.hash });
+  assert.deepEqual([missing.status, missing.body.code, missing.body.names], [409, 'values_missing', ['APP_TOKEN']]);
+  const valued = await post('/values', { values: { APP_TOKEN: 'plaza-secret-7' } });
+  assert.deepEqual([valued.status, valued.body.ai.values], [200, [{ name: 'APP_TOKEN', filled: true }]]);
+  assert.equal((await post('/ai/accept', { hash: ai.hash })).status, 200);
+  await wait('trying', 'writing', 'review');
+  for (ai = await wait('review', 'failed'); ai.attempt === 1; ai = await wait('review', 'failed')) await new Promise((r) => { setTimeout(r, 100); });
+  assert.deepEqual([ai.state, ai.attempt, ai.changed?.commands], ['review', 2, ['web']]);
+  assert.equal((await post('', { hash: ai.hash })).body.code, 'recipe_changed', 'not saved before it was tried');
+  await post('/ai/accept', { hash: ai.hash });
+  ai = await wait('done', 'failed');
+  assert.deepEqual([ai.state, ai.reason], ['done', null]);
+  assert.ok(ai.trial.services[0].log.includes('got •••'), JSON.stringify(ai.trial.services));
+  const kept = await post('', { hash: ai.hash, replace: true });
+  assert.equal(kept.status, 200, kept.body.error);
+  assert.equal(kept.body.source, 'board');
+  assert.ok(kept.body.tried?.at, 'what the trial proved is what was saved');
+  assert.equal(saved(board, id).overrides.stack.services.web.env.APP_TOKEN, '{value:APP_TOKEN}');
+
+  const asked = readFileSync(`${answers}.asked`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(asked.length, 2);
+  assert.match(asked[1].prompt, /no such flag/);
+  assert.ok(asked.every(({ prompt, cwd }) => !prompt.includes('plaza-secret') && !existsSync(cwd)));
+  assert.equal(git('worktree', 'list').trim().split('\n').length, 1);
+  assert.equal(git('status', '--porcelain'), '');
+  for (const f of readdirSync(board.dataDir, { recursive: true, withFileTypes: true })) if (f.isFile()) assert.ok(!readFileSync(path.join(f.parentPath, f.name)).includes('plaza-secret'), `no value in ${f.name}`);
 });
 
 test('what looks like a secret is named by its place and hidden; ports, local addresses and switches are not secrets', () => {

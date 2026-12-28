@@ -47,6 +47,8 @@ import { listProjects, projectOf, saveProjects, configFor, setReviewerChoice, se
 import { ghTokenFor, identityIssues, ghAccounts, defaultGhLogin } from './gh-account.js';
 import { overridesOf, detectDefaultBranch, isProfileId } from './profiles.js';
 import { scanProfile, scanStart } from './startscan.js';
+import { acceptAi, aiOf, aiRecipe, aiRunning, cancelAi, recoverAi, startAi } from './recipeai.js';
+import { saveValues, valueNames } from './recipevalues.js';
 import { cancelTrial, recipeHash, recoverTrials, startTrial, trialOf, triedMark } from './startrial.js';
 import { maskRecipe, saveTeamRecipe, teamFile } from './recipefile.js';
 import { tuningSnapshot, setTuning } from './tuning.js';
@@ -787,13 +789,21 @@ const proposals = new Map();
  * the only one these routes edit), `machine` or `repo` (a recipe file, named by
  * `file`), `config` (the board's), or null when there is none. Only the board's
  * is sent back as it is (`stack`); `current` is the one in force with whatever
- * may be a secret hidden. `scan` (`{ front }`) reads the project again.
+ * may be a secret hidden. `scan` (the answers: `{ front, compose, lockfile }`) reads the project again.
  */
 async function startRecipeOf(projectId, scan = null) {
   const project = projectOf(projectId);
   const known = proposals.get(projectId);
-  const proposal = !scan && known?.repoPath === project.repoPath ? known.proposal : await scanStart(project.repoPath, scan ?? {});
-  proposals.set(projectId, { repoPath: project.repoPath, proposal });
+  const usable = known?.repoPath === project.repoPath;
+  let proposal = usable ? known.proposal : null;
+  if (scan || !usable) {
+    const answers = scan ?? {};
+    let filled = [];
+    // A values file nobody can read is told when something is started with it.
+    try { filled = valueNames(projectId); } catch (e) { console.error(`[start-recipe] ${projectId}: ${e.message}`); }
+    proposal = await scanStart(project.repoPath, { ...answers, filled });
+    proposals.set(projectId, { repoPath: project.repoPath, proposal, answers });
+  }
   const own = project.overrides?.stack ?? null;
   const from = own ? null : SOURCES.map((source) => ({ source, found: repoStackText(projectId, 'local', source) })).find((x) => x.found);
   let current = null;
@@ -807,8 +817,10 @@ async function startRecipeOf(projectId, scan = null) {
     hash: current && recipeHash(current),
     proposal,
     tried: triedMark(projectId, current),
+    proposalHash: proposal.stack && recipeHash(proposal.stack),
     proposalTried: triedMark(projectId, proposal.stack),
     trial: trialOf(projectId),
+    ai: aiOf(projectId),
     team: await teamFile(projectId),
     machineFile: machineStackHint(projectId),
     guide: path.resolve(import.meta.dirname, '..', '..', 'docs', 'project-stack.md'),
@@ -850,7 +862,7 @@ function saveStartRecipe(projectId, stack, replace) {
 async function recipeOnImport(projectId) {
   try {
     const recipe = await startRecipeOf(projectId, {});
-    return recipe.proposal.status === 'none' ? null : recipe;
+    return recipe.proposal.level === 'none' ? null : recipe;
   } catch (e) {
     console.error(`[import] ${projectId}: the start recipe could not be worked out: ${e.message}`);
     return null;
@@ -869,18 +881,26 @@ const recipeRoute = (handler) => async (req, res) => {
 };
 const SR = '/api/projects/:project/start-recipe';
 
-// `?front=<folder>`: which front end, when there are several. `?last=1`: with the last analysis.
+// `?front=&compose=&lockfile=`: the person's answers. `?last=1`: with the last analysis.
 app.get(SR, recipeRoute(async (id, req, res) => {
-  const { front, last } = req.query;
-  const scan = typeof front === 'string' && front ? { front } : {};
-  return res.json(await startRecipeOf(id, last ? null : scan));
+  const scan = {};
+  for (const key of ['front', 'compose', 'lockfile']) if (typeof req.query[key] === 'string' && req.query[key]) scan[key] = req.query[key];
+  return res.json(await startRecipeOf(id, req.query.last ? null : scan));
+}));
+
+// `{ values: { NAME: text }, generate: [NAME], replace }`: kept on this machine (`recipevalues.js`), never answered.
+app.post(`${SR}/values`, recipeRoute(async (id, req, res) => {
+  saveValues(id, req.body ?? {});
+  return res.json(await startRecipeOf(id, proposals.get(id)?.answers ?? {}));
 }));
 
 // `{ stack, replace }`: the recipe the board starts this project's tasks with, or
 // null to have none of its own. It takes effect the next time an app is started.
 app.post(SR, recipeRoute(async (id, req, res) => {
-  if (!req.body || typeof req.body !== 'object' || !('stack' in req.body)) throw new Error('stack is required: a recipe object, or null to remove it');
-  saveStartRecipe(id, req.body.stack, req.body.replace === true);
+  const { stack, hash, replace } = req.body ?? {};
+  if (stack === undefined && !hash) throw new Error('stack is required: a recipe object, or null to remove it');
+  // With only a `hash`: the one the AI wrote and the board tried, as the person saw it.
+  saveStartRecipe(id, stack === undefined ? aiRecipe(id, hash) : stack, replace === true);
   dedupe.clear();
   broadcastSnapshot();
   return res.json(await startRecipeOf(id));
@@ -904,15 +924,32 @@ const trialAnswer = (trial) => ({
 });
 
 // Runs the project's commands once, in a copy (`startrial.js`): only with the person's `accept`.
+const mustAccept = (body) => {
+  if (body?.accept !== true) throw Object.assign(new Error('running the project commands has to be accepted'), { code: 'not_accepted' });
+};
 app.post(`${SR}/try`, recipeRoute(async (id, req, res) => {
-  if (req.body?.accept !== true) throw Object.assign(new Error('running the project commands has to be accepted'), { code: 'not_accepted' });
+  mustAccept(req.body);
+  if (aiRunning(id)) throw Object.assign(new Error('the AI is trying its own recipe'), { status: 409, code: 'ai_running' });
   return res.status(202).json(await startTrial(id, recipeAsked(id, req.body)));
 }));
 app.get(`${SR}/try`, recipeRoute((id, req, res) => res.json(trialAnswer(trialOf(id)))));
 app.delete(`${SR}/try`, recipeRoute(async (id, req, res) => res.json(trialAnswer(await cancelTrial(id)))));
 
-// A recipe with its secrets hidden: what goes into a chat's draft.
-app.post(`${SR}/mask`, recipeRoute((id, req, res) => res.json({ stack: maskRecipe(checkRecipe(req.body?.stack)) })));
+// The AI writes the recipe and the board tries it (`recipeai.js`). `hash`: the
+// recipe on the person's screen, whose commands accepting this accepts too.
+app.post(`${SR}/ai`, recipeRoute(async (id, req, res) => {
+  mustAccept(req.body);
+  const { proposal } = await startRecipeOf(id);
+  let current = null;
+  try { current = stackConfig(id); } catch { /* a file that cannot be used is no draft */ }
+  const { hash } = req.body;
+  const accepted = hash ? [current, proposal.stack].find((stack) => stack && recipeHash(stack) === hash) : null;
+  if (hash && !accepted) throw Object.assign(new Error('the start recipe changed since it was shown'), { status: 409, code: 'recipe_changed' });
+  return res.status(202).json(await startAi(id, { proposal, draft: accepted ?? proposal.stack ?? current, accepted }));
+}));
+app.get(`${SR}/ai`, recipeRoute((id, req, res) => res.json(aiOf(id))));
+app.post(`${SR}/ai/accept`, recipeRoute((id, req, res) => res.json(acceptAi(id, req.body?.hash))));
+app.delete(`${SR}/ai`, recipeRoute(async (id, req, res) => res.json(await cancelAi(id))));
 
 // Writes `.board/stack.json` in the checkout, for the person to review and commit.
 app.post(`${SR}/team`, recipeRoute(async (id, req, res) => {
@@ -1075,6 +1112,7 @@ app.delete('/api/projects/:project', (req, res) => {
   try {
     removeProject(req.params.project);
     proposals.delete(req.params.project);
+    void cancelAi(req.params.project, { forget: true });
     void cancelTrial(req.params.project);
     dedupe.clear();
     broadcastSnapshot();
@@ -2557,6 +2595,7 @@ startProjectChatCooling(coolingAfterSnapshots ? { every: 0 } : {});
 
 // What a trial of a start recipe left running or on disk when the board died.
 void recoverTrials();
+void recoverAi();
 
 bootHost = listenHost();
 server.listen(config.port, bootHost, () => {

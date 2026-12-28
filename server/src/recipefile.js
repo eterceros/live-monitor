@@ -13,9 +13,11 @@ import { redact } from './secrets.js';
 const HIDDEN = '•••';
 const SECRET_NAME = /PASS(WORD|WD|PHRASE)?(?![A-Z])|PWD|SECRET|TOKENS?(?![A-Z])|CREDENTIAL|(API|ACCESS|PRIVATE|SIGNING|ENCRYPTION|AUTH|LICENSE|SERVICE|MASTER)_?KEY|_KEY$|^KEY$|(^|_)(SALT|PIN|AUTH|DSN)$/i;
 /** What a value nobody has to hide looks like: a switch, a number, a port of the board's or a local address. */
-const PLAIN = /^(true|false|none|development|production|test|\d{1,6}|(https?:\/\/(127\.0\.0\.1|localhost)(:(\{port(:[^{}]+)?\}|\d+))?)?(\/[\w./-]{0,40})?|\{port(:[^{}]+)?\})$/i;
+const PLAIN = /^(true|false|none|development|production|test|\d{1,6}|(https?:\/\/(127\.0\.0\.1|localhost)(:(\{port(:[^{}]+)?\}|\d+))?)?(\/[\w./-]{0,40})?|\{(port(:[^{}]+)?|value:\w+)\})$/i;
 /** What even a secret's variable may hold and be harmless. A number is not: it may be a password. */
-const SWITCH = /^(true|false|\{port(:[^{}]+)?\})$/i;
+const SWITCH = /^(true|false|\{(port(:[^{}]+)?|value:\w+)\})$/i;
+/** `user:{value:NAME}@` in an address names the secret, it does not hold it. */
+const named = (text) => text.replace(/:\/\/[\w.-]*:\{value:\w+\}@/g, '://');
 /** `DB_PASSWORD_FILE` says where the secret is, not what it is. */
 const isSecretName = (name) => SECRET_NAME.test(name) && !/_FILE$/i.test(name);
 /** A long run of letters and digits together, which no word is. */
@@ -26,7 +28,7 @@ const namedIn = (text) => [...text.matchAll(/(?:^|\s)(?:--?)?([A-Za-z][\w-]*)(?:
 
 const isSecret = (name, value) => value !== '' && (isSecretName(name)
   ? !SWITCH.test(value)
-  : !PLAIN.test(value) && (redact(value) !== value || random(value) || namedIn(value)));
+  : !PLAIN.test(value) && (redact(named(value)) !== named(value) || random(value) || namedIn(value)));
 
 /** A copy of a recipe with every text passed through `use(value, name, path)`. */
 function mapTexts(value, use, at = []) {
@@ -48,8 +50,24 @@ const isHidden = (value, name, at) => isSecret(name, String(value)) || (at.at(-2
 /** Where a recipe holds something that looks like a secret (`services.web.env.API_KEY`): never the value. */
 export const secretsIn = (stack) => placesOf(stack, (value, name) => isSecret(name, String(value)));
 
-/** A recipe as it may be shown. */
-export const maskRecipe = (stack) => (stack ? mapTexts(stack, (...text) => (isHidden(...text) ? HIDDEN : text[0])) : null);
+/** A recipe as it may be shown. `secrets`: hides only what looks like one, for a recipe the person has to read before accepting it. */
+export const maskRecipe = (stack, { secrets = false } = {}) => {
+  const hide = secrets ? (value, name) => isSecret(name, String(value)) : isHidden;
+  return stack ? mapTexts(stack, (...text) => (hide(...text) ? HIDDEN : text[0])) : null;
+};
+/** A value nobody has to look at before it is used. */
+export const isPlain = (value) => PLAIN.test(String(value));
+/** An environment file with its values hidden as a recipe's are. */
+export const hideEnvText = (text, { secrets = false } = {}) => text.replace(/^(\s*(?:export\s+)?([\w.-]+)\s*=[ \t]*)(.*)$/gm, (line, head, name, value) => {
+  const bare = value.trim().replace(/^(["'])(.*)\1$/, '$2');
+  return isSecret(name, bare) || (!secrets && bare && !PLAIN.test(bare)) ? `${head}${HIDDEN}` : line;
+});
+/** Every text of a recipe, as `[value, path]`. */
+export function textsOf(stack) {
+  const all = [];
+  mapTexts(stack, (value, _name, at) => { all.push([String(value), at.join('.')]); return value; });
+  return all;
+}
 
 const refuse = (status, code, message, extra = {}) => Object.assign(new Error(message), { status, code, ...extra });
 const lookAt = (file) => lstat(file).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
