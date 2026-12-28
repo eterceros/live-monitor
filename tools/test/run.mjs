@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { affectedTests } from './affected.mjs';
+import { usePerformanceCores } from './cores.mjs';
 import { takeSuiteLock } from './lock.mjs';
 
 const HERE = import.meta.dirname;
@@ -197,6 +198,7 @@ async function main() {
   const dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-run-summary-'));
   const batches = [];
   try {
+    if (lock) await usePerformanceCores();
     for (const [name, list] of Object.entries(splitBatches(files))) {
       if (list.length && !stopped) batches.push(await runBatch(name, list, opts.flags, dir));
     }

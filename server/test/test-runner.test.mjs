@@ -5,10 +5,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 import { SERIAL, nodeArgs, parseArgs, splitBatches, summaryLines } from '../../tools/test/run.mjs';
 import { selectAffected } from '../../tools/test/affected.mjs';
+import { usePerformanceCores } from '../../tools/test/cores.mjs';
 import { takeSuiteLock } from '../../tools/test/lock.mjs';
 import { freePort } from '../../web/test/browser/port.mjs';
 
@@ -79,6 +81,14 @@ test('the exit code, the summary and the temp guard, for real', async () => {
   const none = await run(['no-such-file.test.mjs']);
   assert.equal(none.code, 1);
   assert.match(none.out, /no test file matches/);
+});
+
+test('the full suite keeps to the performance cores, where there are two kinds', async () => {
+  const said = [];
+  const count = await usePerformanceCores({ log: (l) => said.push(l) });
+  assert.ok(!said.some((l) => /Could not/.test(l)), said.join('\n'));
+  if (process.platform !== 'win32') assert.equal(count, 0);
+  if (count) assert.equal(availableParallelism(), count, 'the limit applies to this process');
 });
 
 test('one full suite at a time: the second is told whom it waits for', { skip: !HAS_LOCK }, async () => {
