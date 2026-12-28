@@ -134,7 +134,8 @@ for (const dir of [...process.argv.slice(2), ...bins]) {
 
 async function runPlaywright(machine, { modules, config, cwd, timeoutMs, signal, onLine }) {
   return machine.exec('node', [machine.path.join(modules, '@playwright', 'test', 'cli.js'), 'test', '--config', config], {
-    cwd, timeoutMs, signal, onLine,
+    // The browser is a process of its own: without the tree it outlives a stop.
+    cwd, timeoutMs, signal, onLine, killTree: true,
     // The spec lives outside the repository, where nothing would find it.
     env: { NODE_PATH: modules, FORCE_COLOR: '0' },
   });

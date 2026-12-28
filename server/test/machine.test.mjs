@@ -99,6 +99,21 @@ test('abortar mata también lo que el comando lanzó', { skip: process.platform 
   assert.equal(await goneWithin(pid, 2000), true, 'el sleep nieto ha muerto');
 });
 
+// On Windows only with `killTree`: a browser, for one, is a process of its own.
+test('con killTree, abortar mata también en Windows lo que el comando lanzó', async () => {
+  const ac = new AbortController();
+  let pid = null;
+  const code = "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }); console.log(c.pid); setTimeout(() => {}, 30000)";
+  const r = await run(process.execPath, ['-e', code], {
+    signal: ac.signal,
+    killTree: true,
+    onLine: (l) => { if (pid === null) { pid = Number(l); ac.abort(); } },
+  });
+  assert.equal(r.code, -3);
+  assert.ok(pid > 0);
+  assert.equal(await goneWithin(pid, 2000), true, 'el nieto ha muerto');
+});
+
 test('el timeout mata también lo que el comando lanzó', { skip: process.platform === 'win32' }, async () => {
   let pid = null;
   const r = await run('sh', ['-c', 'sleep 30 & echo $!; wait'], {
