@@ -318,14 +318,14 @@
 .qa-phone-detail code { display: block; margin-top: 4px; font: var(--fs-xs) var(--font-mono); overflow-wrap: anywhere; }
 .qa-phone-video { flex-basis: 100%; font-size: var(--fs-sm); }
 
-/* A desktop capture and, narrow beside it, the phone's: never taller than the desktop one. */
+/* A desktop capture and, narrow beside it, the phone's. Both from the top; the viewer has the rest of a long page. */
 .qa-pair { flex-basis: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 10px; }
 .qa-pair.is-alone { grid-template-columns: 120px; }
 .qa-pair-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .qa-pair-cap { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
 .qa-pair .qa-shot { display: block; width: 100%; }
-.subpanel-qa .qa-pair .qa-shot img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; }
-.subpanel-qa .qa-pair-phone .qa-shot img { aspect-ratio: auto; max-height: 260px; }
+.subpanel-qa .qa-pair .qa-shot img { display: block; width: 100%; height: auto; max-height: 420px; }
+.subpanel-qa .qa-pair-phone .qa-shot img { max-height: 220px; }
 .qa-pair-phone { font-size: var(--fs-xs); }
 .qa-pair-none {
   flex: 1; display: flex; align-items: center; justify-content: center;
