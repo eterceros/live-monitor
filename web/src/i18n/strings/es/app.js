@@ -147,6 +147,7 @@ export default {
   deleteWorktree: {
     title: '¿Eliminar el worktree de #{issue}?',
     text: 'Para sus servidores y libera disco. La rama y el PR se conservan; se puede volver a crear.',
+    textHeld: 'Para sus servidores y libera disco. Aún no hay PR: la rama y sus commits se conservan en {machine}, pero los cambios sin commit se pierden. Se puede volver a crear.',
     confirm: 'Eliminar',
   },
   discardMove: {

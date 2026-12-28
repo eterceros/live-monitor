@@ -3,6 +3,7 @@ import Icon from '../Icon.jsx';
 import CardSection from './CardSection.jsx';
 import { useStrings } from '../../i18n/useStrings.js';
 import { fill } from '../../i18n/index.js';
+import { isHeldTask } from '../../status.js';
 
 // «Zona de peligro»: the only place the card keeps destructive or
 // hard-to-undo actions. Nothing here while the task works: the worktree is in
@@ -12,6 +13,7 @@ export default function DangerGroup({ task, m, h, compact = false, variant = 'ex
   const { working: busy, machine, canCloseIssue, closePublishing, closeBlocked, closeWhy } = m;
   const { onDeleteWorktree, onCloseIssue } = h;
   const canDelete = task.hasWorktree && !busy;
+  const held = isHeldTask(task);   // no PR to keep
   const lockedWorktree = task.hasWorktree && busy;
   if (!canDelete && !lockedWorktree && !canCloseIssue) return null;
   return (
@@ -20,10 +22,10 @@ export default function DangerGroup({ task, m, h, compact = false, variant = 'ex
         {canDelete && (
           <div className="tcx-danger-item">
             <button type="button" className="btn btn-danger btn-sm" onClick={() => onDeleteWorktree(task.issue)}
-              title={t.card.danger.worktreeTitle}>
+              title={held ? t.card.danger.worktreeTitleHeld : t.card.danger.worktreeTitle}>
               <Icon name="trash" /> Worktree{/* i18n-ok: git term, the same in every language */}
             </button>
-            <p className="tcx-danger-help">{fill(t.card.danger.worktreeHelp, { machine })}</p>
+            <p className="tcx-danger-help">{fill(held ? t.card.danger.worktreeHelpHeld : t.card.danger.worktreeHelp, { machine })}</p>
           </div>
         )}
         {lockedWorktree && (

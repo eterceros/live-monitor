@@ -39,7 +39,7 @@ import Icon from './components/Icon.jsx';
 import { autoOfferBlocked, manualCheckOutcome } from './upgradeOffer.js';
 import { requestLoginRenew } from './loginChip.js';
 import { useQuotaClock } from './components/QuotaChip.jsx';
-import { BUSY_STATES, phaseLabel } from './status.js';
+import { BUSY_STATES, isHeldTask, phaseLabel } from './status.js';
 import { useSidePanel } from './useSidePanel.js';
 import { escapeClaimed, isScrollIntent, maximizedAfter, restoreScroll, scrollSnapshot, scrollsToRestore, toggleMaximized } from './maximize.js';
 import { someoneSpeaking } from './speechOwner.js';
@@ -1519,9 +1519,10 @@ export default function App() {
           onStartStack={(issue) => api.startStack(activeProject, issue).catch((e) => { say(e); throw e; })}
           onStopStack={(issue) => api.stopStack(activeProject, issue).catch(say)}
           onDeleteWorktree={async (issue) => {
+            const task = visible.find((x) => x.issue === issue);
             const go = await ask({
               title: fill(t.app.deleteWorktree.title, { issue }), icon: 'trash',
-              text: t.app.deleteWorktree.text,
+              text: isHeldTask(task) ? fill(t.app.deleteWorktree.textHeld, { machine: task.machine ?? 'local' }) : t.app.deleteWorktree.text,
               options: [{ value: true, label: t.app.deleteWorktree.confirm, tone: 'danger' }], cancel: t.app.reviewer.leave,
             });
             if (go) api.deleteWorktree(activeProject, issue).catch(say);

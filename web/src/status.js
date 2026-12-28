@@ -129,6 +129,9 @@ const PUBLISHING = {
 export const isPublishingTask = (task) => task?.publishing === true && !task.prNumber
   && (task.state === 'local_ready' || (task.phase === 'pr' && task.state !== 'error'));
 
+/** Whether a finished task is held before its PR: it has only its local branch. */
+export const isHeldTask = (task) => !task?.prNumber && (task?.state === 'local_ready' || Boolean(task?.localReady));
+
 /** `meta` for a whole task: the state's, except a stopped task's own and one being published. */
 export const taskMeta = (task) => (isStoppedTask(task) ? STOPPED : isPublishingTask(task) ? PUBLISHING : meta(task?.state));
 

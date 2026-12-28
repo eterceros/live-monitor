@@ -55,6 +55,8 @@ export default {
     title: 'Gefahrenzone',
     worktreeTitle: 'Den Stack stoppen und den Worktree löschen, um Speicherplatz freizugeben (Branch und PR bleiben erhalten)',
     worktreeHelp: 'Stoppt den Stack und löscht den Ordner auf {machine}. Branch und PR bleiben erhalten.',
+    worktreeTitleHeld: 'Den Stack stoppen und den Worktree löschen, um Speicherplatz freizugeben (der lokale Branch bleibt erhalten; es gibt noch keinen PR)',
+    worktreeHelpHeld: 'Stoppt den Stack und löscht den Ordner auf {machine}. Der lokale Branch und seine Commits bleiben erhalten; nicht committete Änderungen gehen verloren. Es gibt noch keinen PR.',
     worktreeLocked: 'Worktree löschen: wenn die Aufgabe stoppt',
     worktreeDelete: 'Worktree löschen',
     closeIssue: 'Issue schließen',

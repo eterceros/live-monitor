@@ -147,6 +147,7 @@ export default {
   deleteWorktree: {
     title: 'Supprimer le worktree de #{issue} ?',
     text: 'Arrête ses serveurs et libère du disque. La branche et la PR sont conservées ; on peut le recréer.',
+    textHeld: 'Arrête ses serveurs et libère du disque. Il n’y a pas encore de PR : la branche et ses commits sont conservés sur {machine}, mais les modifications non commitées sont perdues. On peut le recréer.',
     confirm: 'Supprimer',
   },
   discardMove: {

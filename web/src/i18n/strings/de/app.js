@@ -147,6 +147,7 @@ export default {
   deleteWorktree: {
     title: 'Worktree von #{issue} löschen?',
     text: 'Stoppt seine Server und gibt Speicherplatz frei. Branch und PR bleiben erhalten; er lässt sich neu anlegen.',
+    textHeld: 'Stoppt seine Server und gibt Speicherplatz frei. Es gibt noch keinen PR: Der Branch und seine Commits bleiben auf {machine} erhalten, nicht committete Änderungen gehen verloren. Er lässt sich neu anlegen.',
     confirm: 'Löschen',
   },
   discardMove: {

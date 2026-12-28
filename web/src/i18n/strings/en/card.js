@@ -54,6 +54,8 @@ export default {
     title: 'Danger zone',
     worktreeTitle: 'Stop the stack and delete the worktree to free disk space (the branch and the PR are kept)',
     worktreeHelp: 'Stops the stack and deletes the folder on {machine}. The branch and the PR are kept.',
+    worktreeTitleHeld: 'Stop the stack and delete the worktree to free disk space (the local branch is kept; there is no PR yet)',
+    worktreeHelpHeld: 'Stops the stack and deletes the folder on {machine}. The local branch and its commits are kept; uncommitted changes are lost. There is no PR yet.',
     worktreeLocked: 'Delete the worktree: when the task stops',
     worktreeDelete: 'Delete worktree',
     closeIssue: 'Close issue',

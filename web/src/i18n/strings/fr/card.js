@@ -55,6 +55,8 @@ export default {
     title: 'Zone de danger',
     worktreeTitle: 'Arrêter le stack et supprimer le worktree pour libérer du disque (la branche et la PR sont conservées)',
     worktreeHelp: 'Arrête le stack et supprime le dossier sur {machine}. La branche et la PR sont conservées.',
+    worktreeTitleHeld: 'Arrêter le stack et supprimer le worktree pour libérer du disque (la branche locale est conservée ; pas encore de PR)',
+    worktreeHelpHeld: 'Arrête le stack et supprime le dossier sur {machine}. La branche locale et ses commits sont conservés ; les modifications non commitées sont perdues. Il n’y a pas encore de PR.',
     worktreeLocked: 'Supprimer le worktree : quand la tâche s’arrêtera',
     worktreeDelete: 'Supprimer le worktree',
     closeIssue: 'Fermer l’issue',

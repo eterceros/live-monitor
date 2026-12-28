@@ -59,6 +59,8 @@ export default {
     title: 'Zona de peligro',
     worktreeTitle: 'Parar el stack y eliminar el worktree para liberar disco (la rama y el PR se conservan)',
     worktreeHelp: 'Para el stack y borra la carpeta en {machine}. La rama y el PR se conservan.',
+    worktreeTitleHeld: 'Parar el stack y eliminar el worktree para liberar disco (la rama local se conserva; aún no hay PR)',
+    worktreeHelpHeld: 'Para el stack y borra la carpeta en {machine}. La rama local y sus commits se conservan; los cambios sin commit se pierden. Aún no hay PR.',
     worktreeLocked: 'Borrar el worktree: cuando la tarea pare',
     worktreeDelete: 'Eliminar worktree',
     closeIssue: 'Cerrar issue',

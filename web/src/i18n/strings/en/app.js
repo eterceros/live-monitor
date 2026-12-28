@@ -147,6 +147,7 @@ export default {
   deleteWorktree: {
     title: 'Delete the worktree of #{issue}?',
     text: 'Stops its servers and frees disk. The branch and the PR are kept; it can be created again.',
+    textHeld: 'Stops its servers and frees disk. There is no PR yet: the branch and its commits are kept on {machine}, but uncommitted changes are lost. It can be created again.',
     confirm: 'Delete',
   },
   discardMove: {
