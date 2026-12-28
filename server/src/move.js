@@ -1223,7 +1223,7 @@ async function removePlaceNow(task, machineName) {
   if (task.qa?.dir && (task.qa.machine ?? task.machine) === machineName) {
     await machine.fs.rm(task.qa.dir, { retries: 3 }).catch((e) => store.addLog(task, 'qa', `⚠️ could not delete the evidence: ${e.message}`));
     // The carry cites files under `dir`, which just got deleted.
-    task.qa = { ...task.qa, dir: null, evidence: [], videos: {}, carry: null };
+    task.qa = { ...task.qa, dir: null, evidence: [], videos: {}, carry: null, replay: null };
   }
   if (task.a11y?.dir && task.a11y.machine === machineName) {
     await machine.fs.rm(task.a11y.dir, { retries: 3 }).catch((e) => store.addLog(task, 'a11y', `⚠️ could not delete the accessibility reports: ${e.message}`));

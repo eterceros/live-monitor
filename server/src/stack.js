@@ -1,4 +1,4 @@
-import { store } from './stack-side.js';
+import { store } from './store.js';
 import { StoppedByUser, outsideRunControl } from './stop.js';
 import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';
@@ -896,9 +896,6 @@ export async function stopStack(issue) {
     stopping.delete(key);
   }
 }
-
-/** The processes this run of the board started for a stack, by pid. */
-export const stackPids = (key) => Object.values(children.get(key) ?? {}).map((handle) => handle.pid).filter(Boolean);
 
 /** Called before deleting a worktree — the binaries live inside it. */
 export function stackRunning(issue) {

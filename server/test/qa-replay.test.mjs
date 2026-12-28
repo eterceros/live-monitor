@@ -1,262 +1,273 @@
-// Browser QA evidence on other devices and before/after pairs: what is chosen,
-// what is written, what a side that cannot run leaves, and how the panel pairs
-// it. No model, browser, stack or git: `replayHooks` and a fake machine.
+// Browser QA evidence on a phone, without a model: what is written for
+// Playwright, what each way of ending leaves, and who may start it. No model,
+// browser, stack or git: `replayHooks`, `qaHooks` and a quiet `exec`.
 import './isolate.mjs';
 
-import { test, afterEach } from 'node:test';
+import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 
-const { reasonIn, replayVariants, replayConfig, rewriteSpec, replayQa, replayHooks } = await import('../src/qareplay.js');
-const { qaHelpers, listEvidence, replayPlace, carriedReplays } = await import('../src/qa.js');
+process.env.HFSMON_NO_AUTOSTART = '1';
+
+const { reasonIn, replayConfig, rewriteSpec, replayHooks } = await import('../src/qareplay.js');
+const { CAPTURED, qaHelpers } = await import('../src/qa.js');
 const { settings } = await import('../src/settings.js');
-const { localMachine } = await import('../src/machine.js');
-const { openSide, closeSide, store: sideStore } = await import('../src/stack-side.js');
 const { store } = await import('../src/store.js');
-const { replayRows, variantsOf, ownEvidence } = await import('../../web/src/components/qaReplay.js');
+const { config } = await import('../src/config.js');
+const { saveProjects } = await import('../src/projects.js');
+const { localMachine } = await import('../src/machine.js');
+const { keyOf } = await import('../src/keys.js');
+const { gitBusyReason, qaHooks, qaInfo, qaPanelInfo, startPhoneReplay, stopQa, runBrowserQa, deleteWorktree } = await import('../src/pipeline.js');
 
-const { LOCALES, applyLocale, resetLocaleState, strings } = await import('../../web/src/i18n/index.js');
+const DIR = tempDir('hfsmon-qa-replay-');
+const CHECKOUT = path.join(DIR, 'app');
+const WT_ROOT = path.join(DIR, 'app-wt');
+const saved = { replay: { ...replayHooks }, qa: { ...qaHooks }, exec: localMachine().exec };
 
-const saved = { ...replayHooks };
-afterEach(() => { Object.assign(replayHooks, saved); });
-
-test('nothing chosen replays nothing; the desktop-light one is the session\'s own unless it is compared', () => {
-  assert.deepEqual(replayVariants(), []);
-  assert.deepEqual(replayVariants({ devices: ['desktop'], themes: ['light'] }), []);
-  assert.deepEqual(replayVariants({ devices: ['phone', 'desktop'], themes: ['light', 'dark'] }).map((v) => v.id), ['phone-light', 'phone-dark', 'desktop-dark']);
-  assert.deepEqual(replayVariants({ themes: ['dark'] }).map((v) => v.id), ['desktop-dark']);
-  assert.deepEqual(replayVariants({ compare: true }).map((v) => v.id), ['desktop-light']);
+before(() => {
+  mkdirSync(CHECKOUT, { recursive: true });
+  saveProjects([
+    { id: 'hfs', name: 'hfs', repoPath: config.project.repoPath, worktreeRoot: config.project.worktreeRoot, repo: null, assignee: 'nobody', reviewer: null, overrides: {} },
+    { id: 'app', name: 'app', repoPath: CHECKOUT, worktreeRoot: WT_ROOT, repo: 'acme/app', assignee: 'nobody', reviewer: null, overrides: { e2e: null, stack: null, qa: null } },
+  ]);
 });
+afterEach(() => {
+  Object.assign(replayHooks, saved.replay);
+  Object.assign(qaHooks, saved.qa);
+  localMachine().exec = saved.exec;
+});
+after(() => store.flush());
 
-test('the settings are off by default, per project, and refuse unknown names', () => {
-  assert.deepEqual([settings.qaDevicesFor('x'), settings.qaThemesFor('x'), settings.qaCompareFor('x')], [[], [], false]);
-  settings.updateProject('x', { qaDevices: ['desktop', 'phone', 'phone'], qaThemes: ['dark'], qaCompare: true });
-  assert.deepEqual([settings.qaDevicesFor('x'), settings.qaThemesFor('x'), settings.qaCompareFor('x')], [['phone', 'desktop'], ['dark'], true]);
-  assert.deepEqual(settings.qaDevicesFor('y'), []);
-  assert.throws(() => settings.updateProject('x', { qaDevices: ['watch'] }), /qaDevices must be a list of/);
-  assert.throws(() => settings.updateProject('x', { qaThemes: 'dark' }), /qaThemes must be a list of/);
-  settings.updateProject('x', { qaDevices: null, qaThemes: null, qaCompare: null });
+test('the setting is one boolean: off by default, global, and per project over it', () => {
+  assert.equal(settings.qaPhoneFor('x'), false);
+  settings.updateProject('x', { qaPhone: true });
+  assert.deepEqual([settings.qaPhoneFor('x'), settings.qaPhoneFor('y')], [true, false]);
+  settings.update({ qaPhone: true });
+  settings.updateProject('x', { qaPhone: false });
+  assert.deepEqual([settings.qaPhoneFor('x'), settings.qaPhoneFor('y')], [false, true]);
+  settings.updateProject('x', { qaPhone: null });
+  assert.equal(settings.qaPhoneFor('x'), true);
+  settings.update({ qaPhone: false });
   assert.deepEqual(settings.projectValues('x'), {});
 });
 
-test('the before/after setting warns in every language about a database both versions share', () => {
-  const words = { es: /base de datos externa fija.*mismos datos/, en: /fixed external database.*same data/, fr: /base de données externe fixe.*mêmes données/, de: /feste externe Datenbank.*denselben Daten/ };
-  for (const lang of LOCALES) {
-    applyLocale(lang);
-    assert.match(strings().topbar.settings.rows.qaCompare.title, words[lang]);
-  }
-  resetLocaleState();
-});
-
-test('the config names a device Playwright knows, the appearance and the side\'s patience', () => {
-  const of = (over) => replayConfig({ variant: { device: 'phone', theme: 'dark' }, side: 'after', baseURL: 'http://127.0.0.1:1', testFile: 'a.spec.ts', outputDir: 'o', ...over });
+test('the config opens a phone Playwright knows, and Chrome only when asked', () => {
+  const of = (over) => replayConfig({ baseURL: 'http://127.0.0.1:1', outputDir: 'o', ...over });
   assert.match(of(), /devices\["Pixel 5"\]/);
-  assert.match(of(), /colorScheme: "dark"/);
   assert.match(of(), /video: 'on'/);
   assert.doesNotMatch(of(), /channel/);
   assert.match(of({ channel: 'chrome' }), /channel: "chrome"/);
-  assert.match(of({ side: 'before' }), /timeout: 180000/);
 });
 
-test('the spec copy gets its own folder, record names, servers and helpers', () => {
-  const spec = `import { test } from "@playwright/test";
-import { evidence } from './qa-helpers';
+test('the spec copy gets its own folder, record names and helpers, and the servers where they are now', () => {
+  const spec = `import { evidence } from './qa-helpers';
 const dir = 'C:\\\\wt\\\\.qa\\\\5\\\\results'; const posix = 'C:/wt/.qa/5/results/x.png';
-const name = 'informe qa-ab12-2'; const api = 'http://localhost:7001/api';`;
-  const args = { resultsDir: 'C:\\wt\\.qa\\5\\results', outputDir: 'C:\\wt\\out', runMark: 'qa-ab12', variant: { id: 'phone-dark' }, urls: [['http://127.0.0.1:7001', 'http://127.0.0.1:7002']], helpers: 'h' };
-  const out = rewriteSpec(spec, args);
+const name = 'informe qa-ab12-2'; const web = 'http://localhost:7001/'; const api = 'http://127.0.0.1:7002/api'; const other = 'http://127.0.0.1:70011';`;
+  const moved = new Map([['http://localhost:7001', 'http://127.0.0.1:7002'], ['http://127.0.0.1:7001', 'http://127.0.0.1:7002'], ['http://127.0.0.1:7002', 'http://127.0.0.1:7003']]);
+  const out = rewriteSpec(spec, { resultsDir: 'C:\\wt\\.qa\\5\\results', outputDir: 'C:\\wt\\out', recordedMark: 'qa-ab12', mark: 'qa-ffff', moved });
   assert.match(out, /const dir = 'C:\/wt\/out'; const posix = 'C:\/wt\/out\/x\.png'/);
-  assert.match(out, /informe qa-ab12-phone-dark-2/);
-  assert.match(out, /http:\/\/127\.0\.0\.1:7002\/api/);
-  assert.match(out, /from '\.\/h'/);
-  assert.match(out, /from "@playwright\/test"/, 'the task\'s side keeps the strict expect');
-  assert.match(rewriteSpec(spec, { ...args, playwright: 'soft' }), /from '\.\/soft'/);
+  assert.match(out, /informe qa-ffff-2/);
+  assert.match(out, /web = 'http:\/\/127\.0\.0\.1:7002\/'/, 'not moved twice');
+  assert.match(out, /api = 'http:\/\/127\.0\.0\.1:7003\/api'/);
+  assert.match(out, /:70011'/, 'a longer port is another server');
+  assert.match(out, /from '\.\/board-phone\.helpers'/);
 });
 
-test('the reason is the action that stopped the walk, with what it waited for', () => {
-  const out = 'Error: expect(locator).toHaveText(expected) failed\n\u001b[31mTimeoutError: locator.selectOption: Timeout 5000ms exceeded.\u001b[39m\nCall log:\n  - waiting for getByLabel(\'Priority\')\n';
-  const said = "TimeoutError: locator.selectOption: Timeout 5000ms exceeded. (getByLabel('Priority'))";
-  assert.equal(reasonIn(out), said);
-  assert.equal(reasonIn(out, { soft: true }), said);
-  assert.equal(reasonIn('Error: expect(x) failed', { soft: true }), '');
-  assert.equal(reasonIn('Error: expect(x) failed'), 'Error: expect(x) failed');
+test('the reason says what kind it is, what it waited for and in which test', () => {
+  const out = '  1) board-phone.spec.ts:9:5 › q1+q2 — filter ──────\n\n    \u001b[31mTimeoutError: locator.click: Timeout 15000ms exceeded.\u001b[39m\n    Call log:\n      - waiting for getByLabel(\'Menu\')\n';
+  assert.deepEqual(reasonIn(out), { code: 'action_timeout', detail: "TimeoutError: locator.click: Timeout 15000ms exceeded. (getByLabel('Menu'))", title: 'q1+q2 — filter' });
+  assert.equal(reasonIn('Error: expect(locator).toBeVisible() failed').code, 'check_failed');
+  assert.equal(reasonIn('SyntaxError: no').code, 'replay_failed');
 });
 
-test('only a replay pauses around its captures, so its video can be watched', () => {
-  assert.equal((qaHelpers({ resultsDir: 'r', paceMs: 900 }).match(/waitForTimeout\(900\)/g) ?? []).length, 2);
-  assert.doesNotMatch(qaHelpers({ resultsDir: 'r' }).split('async function evidence')[1], /waitForTimeout/);
-});
-
-test('a replayed file says its device, appearance and side; the session\'s own files say none', () => {
-  const [own, replayed] = listEvidence(['results/q1-a.png', 'replays/ab/before/phone-dark/q1-a.png'], { steps: [{ id: 'q1' }] })
-    .sort((a, b) => b.path.localeCompare(a.path));
-  assert.deepEqual(own, { path: 'results/q1-a.png', name: 'q1-a.png', kind: 'image', steps: ['q1'] });
-  assert.deepEqual({ side: replayed.side, device: replayed.device, theme: replayed.theme, steps: replayed.steps }, { side: 'before', device: 'phone', theme: 'dark', steps: ['q1'] });
-  assert.deepEqual(replayPlace('replays/ab/other/phone-dark/x.png'), {});
-  assert.deepEqual(carriedReplays([own, replayed, { ...replayed, path: 'z', steps: ['q1', 'q2'] }], [{ step: { id: 'q1' } }]), [replayed.path]);
-});
-
-test('a side copy of a task is never saved nor announced, and its log goes to the task', () => {
-  const task = store.addTask({ number: 9801, title: 't', labels: [], url: 'https://x/1', closed: false }, 'hfs');
-  const { side, key } = openSide(task, { worktreePath: 'w', label: 'side' });
-  let events = 0;
-  store.on('task', () => { events += 1; });
-  assert.equal(sideStore.get(key), side);
-  assert.equal(store.get(key), undefined);
-  sideStore.touch(side);
-  assert.equal(events, 0);
-  sideStore.addLog(side, 'stack', 'hello');
-  assert.equal(task.log.at(-1).line, '[side] hello');
-  assert.throws(() => openSide(task, { worktreePath: 'w', label: 'side' }), /still closing/);
-  closeSide(key);
-  assert.equal(sideStore.get(key), undefined);
+test('only a replay pauses around its captures and says each one', () => {
+  const replay = qaHelpers({ resultsDir: 'r', paceMs: 900 });
+  assert.equal((replay.match(/waitForTimeout\(900\)/g) ?? []).length, 2);
+  assert.ok(replay.includes(`console.log('${CAPTURED}' + name)`));
+  const own = qaHelpers({ resultsDir: 'r' }).split('async function evidence')[1];
+  assert.doesNotMatch(own, /waitForTimeout|console\.log/);
 });
 
 // ---------------------------------------------------------------------------
+// The button
+
+const TESTED = 'aaaa111';
+const STEPS = ['q1', 'q2', 'q3'].map((id) => ({ id, what: 'w', expect: 'e', longWait: false, scenario: '' }));
+const RESULTS = { verdict: 'pass', steps: STEPS.map((s) => ({ id: s.id, status: 'pass' })), summary: 'ok', counts: { passed: 3, failed: 0, unverified: 0 } };
+const RUNNING = { status: 'running', services: { web: { label: 'web', url: 'http://127.0.0.1:9002', localUrl: 'http://127.0.0.1:9002' } } };
+const FAILS = '  1) board-phone.spec.ts:9:5 › q2+q3 — filter ───\n\n    TimeoutError: locator.click: Timeout 15000ms exceeded.\n';
 
 let n = 9810;
-function world({ git = {}, run } = {}) {
+/** A task whose Browser QA passed; q1 was carried, so the last spec only has q2 and q3. `shots` is what each run captures. */
+function passed({ head = TESTED, shots = ['q2-list', 'q3-open'], result = { ok: true, stdout: '', stderr: '' } } = {}) {
   n += 1;
-  const root = tempDir('hfsmon-qa-replay-');
-  const qaDir = path.join(root, '.qa', String(n));
-  mkdirSync(qaDir, { recursive: true });
-  writeFileSync(path.join(qaDir, 'qa.spec.ts'), "import { test } from '@playwright/test';\n");
-  const base = localMachine();
-  const machine = Object.assign(Object.create(base), {
-    worktreeRoot: root, repoPath: root,
-    exec: async (_file, args) => {
-      calls.push(args.join(' '));
-      return { ok: true, code: 0, stdout: `${git[args[0]] ?? ''}\n`, stderr: '' };
+  const task = store.addTask({ number: n, title: 't', labels: [], url: `https://x/${n}`, closed: false }, 'app');
+  const qaDir = path.join(WT_ROOT, '.qa', String(n));
+  mkdirSync(path.join(qaDir, 'results'), { recursive: true });
+  writeFileSync(path.join(qaDir, 'qa.spec.ts'), "test('q2+q3 — filter', () => { evidence(page, 'q2-list'); page.goto('http://localhost:9001/'); });\n");
+  Object.assign(task, {
+    state: 'done', worktreePath: path.join(WT_ROOT, String(n)), branch: `fix/${n}`,
+    qa: {
+      ui: true, plan: { ui: true, steps: STEPS }, dir: qaDir, machine: 'local', runId: 'ab12ab12', results: structuredClone(RESULTS),
+      servers: { web: { url: 'http://127.0.0.1:9001', localUrl: 'http://127.0.0.1:9001' } },
+      evidence: [
+        { path: 'explore/q2-list.png', name: 'q2-list.png', kind: 'image', steps: ['q2'] },
+        { path: 'results/q2-list.png', name: 'q2-list.png', kind: 'image', steps: ['q2'] },
+        { path: 'results/qa-q2-q3/video.webm', name: 'video.webm', kind: 'video', steps: ['q2', 'q3'] },
+      ],
+      passedAt: TESTED, ranAtHead: TESTED,
     },
   });
-  const calls = [];
-  const runs = [];
-  Object.assign(replayHooks, {
-    resolve: async () => 'nm',
-    removeWorktree: async () => { calls.push('remove'); },
-    ensureStackRunning: async (key) => {
-      calls.push('start');
-      const side = sideStore.get(key);
-      side.stack = { status: 'running', services: { web: { label: 'Web', localUrl: 'http://127.0.0.1:2' } } };
-      return side.stack;
-    },
-    stopStack: async (key) => { calls.push('stop'); sideStore.get(key).stack = null; },
-    run: async (_m, { config }) => {
-      const text = readFileSync(config, 'utf8');
-      const out = JSON.parse(/outputDir: (".*")/.exec(text)[1]);
-      writeFileSync(path.join(out, 'q1-a.png'), 'x');
-      runs.push({ name: path.basename(config), url: /baseURL: "(.*)"/.exec(text)[1] });
-      return run?.(path.basename(config)) ?? { ok: true, stdout: '', stderr: '' };
-    },
+  mkdirSync(task.worktreePath, { recursive: true });
+  localMachine().exec = async (_file, args = []) => ({
+    ok: true, code: 0, stderr: '',
+    stdout: `${args.includes('--git-common-dir') ? path.join(CHECKOUT, '.git') : args.includes('HEAD') ? head : ''}\n`,
   });
-  const task = { project: 'hfs', issue: n, machine: 'local', worktreePath: root, log: [] };
-  const go = (over = {}) => replayQa(task, {
-    machine, qaDir, e2eDir: root, runId: 'ab12', compare: false, variants: replayVariants({ devices: ['phone'] }),
-    services: { web: { label: 'Web', localUrl: 'http://127.0.0.1:1' } }, head: 'head', baseBranch: 'main', ...over,
-  });
-  return { go, calls, runs, qaDir };
+  const w = { task, qaDir, shots, result, runs: [], started: 0 };
+  qaHooks.stackAvailability = async () => ({ state: 'yes', stack: {}, reason: null });
+  qaHooks.ensureStackRunning = async () => { w.started += 1; return RUNNING; };
+  replayHooks.resolve = async () => 'nm';
+  replayHooks.run = async (_m, opts) => {
+    const out = JSON.parse(/outputDir: (".*")/.exec(readFileSync(opts.config, 'utf8'))[1]);
+    w.runs.push({ ...opts, text: readFileSync(opts.config, 'utf8'), spec: readFileSync(path.join(qaDir, 'board-phone.spec.ts'), 'utf8') });
+    mkdirSync(path.join(out, 'board-phone-q2-q3'), { recursive: true });
+    writeFileSync(path.join(out, 'board-phone-q2-q3', 'video.webm'), 'v');
+    if (!w.result.ok) writeFileSync(path.join(out, 'board-phone-q2-q3', 'test-failed-1.png'), 'x');
+    for (const s of w.shots) { writeFileSync(path.join(out, `${s}.png`), 'x'); opts.onLine(`${CAPTURED}${s}`); }
+    await w.during?.();
+    return w.result;
+  };
+  w.go = async () => { await (await startPhoneReplay(keyOf(task))).ended; return task.qa.replay; };
+  w.folders = () => (existsSync(path.join(qaDir, 'replays')) ? readdirSync(path.join(qaDir, 'replays')) : []);
+  return w;
 }
+const refusal = (task) => startPhoneReplay(keyOf(task)).then(() => null, (e) => [e.status, e.code]);
 
-test('devices alone replay on the task\'s own servers and leave no file of theirs behind', async () => {
-  const w = world();
-  const r = await w.go();
-  assert.deepEqual(r.variants, [{ id: 'phone-light', device: 'phone', theme: 'light', after: { status: 'ok' }, before: null }]);
-  assert.deepEqual(w.runs, [{ name: 'board-phone-light-after.config.ts', url: 'http://127.0.0.1:1' }]);
-  assert.ok(existsSync(path.join(w.qaDir, 'replays', 'ab12', 'after', 'phone-light', 'q1-a.png')));
-  for (const f of ['board-phone-light-after.config.ts', 'board-phone-light-after.spec.ts', 'package.json']) assert.equal(existsSync(path.join(w.qaDir, f)), false, f);
-  assert.equal(w.calls.includes('start'), false);
+test('on demand: the last passed spec runs on the servers of now, with the setting off, and leaves the verdict alone', async () => {
+  const w = passed({ head: 'bbbb222' });
+  const marks = structuredClone({ ...w.task.qa, replay: undefined });
+  let during;
+  w.during = async () => { during = { replay: w.task.qa.replay, info: qaInfo(w.task), busy: gitBusyReason(w.task), again: await refusal(w.task) }; };
+  const { result, error, running } = await w.go();
+
+  assert.equal(w.started, 1, 'the app is brought up as for Browser QA');
+  assert.match(w.runs[0].text, /baseURL: "http:\/\/127\.0\.0\.1:9002"/);
+  assert.match(w.runs[0].spec, /goto\('http:\/\/127\.0\.0\.1:9002\/'\)/, 'an address the spec wrote down is followed');
+  assert.deepEqual([during.replay.running.stepsDone, during.replay.running.stepsTotal, during.replay.running.trigger], [2, 2, 'manual']);
+  assert.deepEqual([during.info.busy, during.info.stoppable, during.info.stopsTask, during.busy], [true, true, false, 'Browser QA is running']);
+  assert.deepEqual(during.again, [409, 'qa_busy']);
+
+  assert.deepEqual([running, error, result.status, result.commit, result.testedCommit], [null, null, 'complete', 'bbbb222', TESTED]);
+  assert.deepEqual([result.stepsDone, result.stepsTotal, result.missing], [2, 2, ['q1']]);
+  const root = `replays/${result.id}`;
+  assert.deepEqual(result.shots, [
+    { steps: ['q2'], name: 'q2-list.png', phone: `${root}/q2-list.png`, desktop: 'results/q2-list.png' },
+    { steps: ['q3'], name: 'q3-open.png', phone: `${root}/q3-open.png`, desktop: null },
+  ]);
+  assert.deepEqual(result.videos, [{ steps: ['q2', 'q3'], name: 'video.webm', phone: `${root}/board-phone-q2-q3/video.webm`, desktop: 'results/qa-q2-q3/video.webm' }]);
+  assert.deepEqual({ ...w.task.qa, replay: undefined }, marks);
+  assert.equal(w.task.qaBusy, false);
+  assert.deepEqual(readdirSync(w.qaDir).sort(), ['qa.spec.ts', 'replays', 'results'], 'nothing of its own is left beside the spec');
 });
 
-test('steps that cannot go on are «partial»; assertions the base fails are not', async () => {
-  const fail = { ok: false, stdout: '  Error: locator.click: Test timeout\n', stderr: '' };
-  const after = await world({ run: () => fail }).go();
-  assert.deepEqual(after.variants[0].after, { status: 'partial', detail: 'Error: locator.click: Test timeout' });
-  const both = await world({ git: { 'merge-base': 'base' }, run: (name) => (name.includes('before') ? fail : null) }).go({ compare: true });
-  assert.deepEqual([both.variants[0].before.status, both.variants[0].after], ['partial', { status: 'ok' }]);
-  const asserted = { ok: false, stdout: '  Error: expect(locator).toHaveText(expected) failed\n', stderr: '' };
-  const soft = await world({ git: { 'merge-base': 'base' }, run: (name) => (name.includes('before') ? asserted : null) }).go({ compare: true });
-  assert.deepEqual(soft.variants[0].before, { status: 'ok' }, 'the base failing the new assertions is no problem to report');
+test('a walk that stops is partial: the step, the reason and how far it got', async () => {
+  const { result } = await passed({ shots: ['q2-list'], result: { ok: false, stdout: FAILS, stderr: '' } }).go();
+  assert.deepEqual([result.status, result.stoppedAt, result.code, result.stepsDone, result.stepsTotal], ['partial', 'q3', 'action_timeout', 1, 2]);
+  assert.match(result.detail, /locator\.click/);
+  assert.match(result.stoppedShot, /test-failed-1\.png$/);
+  assert.equal(result.shots.length, 1, 'the screenshot of the failure is no capture of a step');
+});
+
+test('a run without captures keeps the last good ones; a good one takes their place', async () => {
+  const w = passed();
+  const { result: good } = await w.go();
+  Object.assign(w, { shots: [], result: { ok: false, stdout: FAILS, stderr: '' } });
+  const failed = await w.go();
+  assert.deepEqual([failed.result, failed.error.code, failed.error.commit], [good, 'action_timeout', TESTED]);
+  assert.deepEqual(w.folders(), [good.id]);
+
+  qaHooks.ensureStackRunning = async () => { throw new Error('boom'); };
+  assert.deepEqual((({ code, detail }) => [code, detail])((await w.go()).error), ['stack_failed', 'boom']);
+  qaHooks.ensureStackRunning = async () => RUNNING;
+  replayHooks.resolve = async () => null;
+  assert.equal((await w.go()).error.code, 'no_playwright');
+  replayHooks.resolve = async () => 'nm';
+
+  // What a restart cut left on disk goes too.
+  mkdirSync(path.join(w.qaDir, 'replays', 'cutcut'));
+  writeFileSync(path.join(w.qaDir, 'replays', 'cutcut', 'q2.png'), 'x');
+  Object.assign(w, { shots: ['q2-list'], result: { ok: true, stdout: '', stderr: '' } });
+  const next = await w.go();
+  assert.notEqual(next.result.id, good.id);
+  assert.equal(next.error, null);
+  assert.deepEqual(w.folders(), [next.result.id]);
 });
 
 test('a browser that is not installed falls back to Chrome, then says so', async () => {
-  const w = world({ run: () => ({ ok: false, stdout: "Error: browserType.launch: Executable doesn't exist at x", stderr: '' }) });
-  assert.deepEqual((await w.go()).variants[0].after, { status: 'error', code: 'no_browser', detail: null });
-  assert.equal(w.runs.length, 2);
+  const w = passed({ shots: [], result: { ok: false, stdout: "Error: browserType.launch: Executable doesn't exist at x", stderr: '' } });
+  assert.equal((await w.go()).error.code, 'no_browser');
+  assert.deepEqual(w.runs.map((r) => /channel: "chrome"/.test(r.text)), [false, true]);
 });
 
-test('before/after: base then task, each from a clean copy on the same second servers, all taken away', async () => {
-  const w = world({ git: { 'merge-base': 'base' } });
-  const r = await w.go({ compare: true });
-  assert.deepEqual(r.base, { branch: 'main', sha: 'base' });
-  assert.equal(r.problem, null);
-  assert.deepEqual(w.runs.map((x) => x.name), ['board-phone-light-before.config.ts', 'board-phone-light-after.config.ts']);
-  assert.ok(w.runs.every((x) => x.url === 'http://127.0.0.1:2'));
-  const order = w.calls.map((c) => c.split(' ')[0]);
-  assert.deepEqual(order, ['merge-base', 'worktree', 'worktree', 'start', 'stop', 'checkout', 'clean', 'start', 'stop', 'remove']);
+test('«Stop» ends it, shows «stopping» meanwhile, and keeps the earlier captures', async () => {
+  const w = passed();
+  const { result: good } = await w.go();
+  let info;
+  w.during = async () => { stopQa(keyOf(w.task)); info = qaInfo(w.task); };
+  const { result, error } = await w.go();
+  assert.equal(w.runs.at(-1).signal.aborted, true);
+  assert.deepEqual([info.stopping, info.stopsTask], [true, false]);
+  assert.deepEqual([result, error.code], [good, 'stopped']);
+  assert.equal(w.task.qa.runError, undefined, 'the Browser QA itself was not stopped');
+  assert.throws(() => stopQa(keyOf(w.task)), (e) => e.code === 'qa_not_running');
 });
 
-test('a folder of that name this board did not make stops the comparison and is not deleted', async () => {
-  const w = world({ git: { 'merge-base': 'base' } });
-  const dir = path.join(path.dirname(path.dirname(w.qaDir)), `qa-compare-${path.basename(w.qaDir)}`);
-  mkdirSync(dir);
-  writeFileSync(path.join(dir, 'theirs.txt'), 'x');
-  const r = await w.go({ compare: true });
-  assert.equal(r.problem.code, 'side_failed');
-  assert.match(r.problem.detail, /already there: nothing proves that this board made it/);
-  assert.ok(existsSync(path.join(dir, 'theirs.txt')));
-  assert.equal(w.calls.includes('remove'), false);
-  assert.deepEqual(r.variants[0].after, { status: 'ok' }, 'the task is still captured on its own servers');
-  assert.equal((await w.go({ compare: true })).problem.code, 'side_failed', 'and it is not left as «still closing»');
+test('refused, each with its code, without touching anything', async () => {
+  const cases = {
+    qa_not_passed: (w) => { w.task.qa.results.verdict = 'fail'; },
+    qa_no_spec: (w) => { rmSync(path.join(w.qaDir, 'qa.spec.ts')); },
+    task_busy: (w) => { w.task.state = 'fixing'; },
+    task_moving: (w) => { w.task.moving = { to: 'box' }; },
+    qa_busy: (w) => { w.task.qaBusy = true; },
+    qa_no_worktree: (w) => { w.task.worktreePath = null; },
+    qa_no_stack: () => { qaHooks.stackAvailability = async () => ({ state: 'no', stack: null, reason: 'none' }); },
+  };
+  for (const [code, arrange] of Object.entries(cases)) {
+    const w = passed();
+    arrange(w);
+    const was = structuredClone({ qa: w.task.qa, busy: w.task.qaBusy });
+    assert.deepEqual(await refusal(w.task), [409, code]);
+    assert.deepEqual({ qa: w.task.qa, busy: w.task.qaBusy }, was, code);
+    assert.equal(w.runs.length, 0);
+    if (code !== 'qa_no_stack') assert.equal((await qaPanelInfo(w.task)).phone.blocked, code);
+    Object.assign(w.task, { state: 'done', moving: null, qaBusy: false });
+  }
+  const w = passed();
+  w.task.qa.machine = 'box';
+  assert.deepEqual(await refusal(w.task), [409, 'qa_no_spec'], 'recorded on another machine');
+  qaHooks.stackAvailability = async () => ({ state: 'unknown', stack: null, reason: 'offline' });
+  assert.deepEqual(await refusal(w.task), [503, 'qa_stack_unknown']);
 });
 
-test('a base that does not start leaves the reason, and the task is still captured on its own servers', async () => {
-  const w = world({ git: { 'merge-base': 'base' } });
-  replayHooks.ensureStackRunning = async () => { throw new Error('the stack did not start: boom'); };
-  const r = await w.go({ compare: true });
-  assert.deepEqual(r.problem, { code: 'side_failed', detail: 'the stack did not start: boom' });
-  assert.equal(r.variants[0].before, null);
-  assert.deepEqual(w.runs.map((x) => [x.name, x.url]), [['board-phone-light-after.config.ts', 'http://127.0.0.1:1']]);
-  assert.equal(w.calls.at(-1), 'remove');
+test('while it runs the worktree is not deleted and Browser QA does not start', async () => {
+  const w = passed();
+  let seen;
+  w.during = async () => {
+    seen = await Promise.all([deleteWorktree(keyOf(w.task)), runBrowserQa(keyOf(w.task))].map((p) => p.then(() => 'ran', (e) => e.message)));
+  };
+  await w.go();
+  assert.match(seen[0], /Browser QA is running/);
+  assert.match(seen[1], /phone captures are being taken/);
+  assert.ok(existsSync(w.task.worktreePath));
 });
 
-test('no commits over the base, no recorded spec, no Playwright: each says its own', async () => {
-  assert.equal((await world({ git: { 'merge-base': 'head' } }).go({ compare: true })).problem.code, 'no_changes');
-  const noPw = world();
-  replayHooks.resolve = async () => null;
-  assert.equal((await noPw.go()).problem.code, 'no_playwright');
-  const w = world();
-  assert.equal((await w.go({ qaDir: path.join(w.qaDir, 'empty') })).problem.code, 'no_spec');
-});
-
-test('«Stop» ends the captures without an error', async () => {
-  const ctl = new AbortController();
-  const w = world({ run: () => { ctl.abort(); return { ok: false, stdout: '', stderr: '' }; } });
-  const r = await w.go({ signal: ctl.signal, variants: replayVariants({ devices: ['phone', 'tablet'] }) });
-  assert.equal(r.problem.code, 'stopped');
-  assert.deepEqual(r.variants.map((v) => v.after.status), ['stopped', 'stopped']);
-  assert.equal(w.runs.length, 1);
-});
-
-// ---------------------------------------------------------------------------
-// The panel's arrangement
-
-const STEPS = [{ id: 'q1' }, { id: 'q2' }];
-const ev = (p) => listEvidence([p], { steps: STEPS })[0];
-
-test('the panel pairs by step and name, and says which side is missing', () => {
-  const evidence = ['results/q1-a.png', 'replays/r/before/phone-light/q1-a.png', 'replays/r/after/phone-light/q1-a.png',
-    'replays/r/after/phone-light/q2-b.png', 'replays/r/after/phone-light/q2-wait-01.png', 'replays/r/after/phone-light/dir-q2/test-failed-1.png',
-    'replays/r/before/phone-light/x-q1-q2/video.webm', 'replays/r/after/phone-light/y-q1-q2/video.webm', 'replays/r/after/tablet-dark/q1-a.png'].map(ev);
-  assert.deepEqual(ownEvidence(evidence).map((e) => e.path), ['results/q1-a.png']);
-  assert.deepEqual(variantsOf(evidence, { variants: [{ id: 'phone-light' }] }).map((v) => v.id), ['phone-light', 'tablet-dark']);
-  const { rows, videos } = replayRows(evidence, 'phone-light', STEPS, { compare: true });
-  assert.deepEqual(rows.map((r) => [r.step.id, r.shots.map((s) => [Boolean(s.before), Boolean(s.after), s.missing])]), [
-    ['q1', [[true, true, null]]],
-    ['q2', [[false, true, 'before'], [false, true, null], [false, true, null]]],
-  ]);
-  assert.equal(videos.length, 1);
-  assert.ok(videos[0].before && videos[0].after);
-  assert.ok(replayRows(evidence, 'phone-light', STEPS).rows.every((r) => r.shots.every((s) => s.missing === null)), 'nothing is missing when nothing was compared');
+test('the panel knows before any run: the tested commit, whether the code moved on, the spec and the app', async () => {
+  const w = passed({ head: 'bbbb222' });
+  assert.deepEqual((await qaPanelInfo(w.task)).phone, { auto: false, blocked: null, hasSpec: true, testedCommit: TESTED, head: 'bbbb222', codeChanged: true, appRunning: false });
+  w.task.stack = { status: 'running' };
+  w.task.qa.passedAt = 'bbbb222';
+  const { phone } = await qaPanelInfo(w.task);
+  assert.deepEqual([phone.codeChanged, phone.appRunning], [false, true]);
 });

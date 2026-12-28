@@ -1,4 +1,4 @@
-import { store } from './stack-side.js';
+import { store } from './store.js';
 import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
 /**

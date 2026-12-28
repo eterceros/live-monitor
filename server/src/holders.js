@@ -73,11 +73,11 @@ const run = (file, args, opts = {}) => new Promise((resolve) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Every process: `{ pid, ppid, start, name, what, inside }`; `inside` means its cwd or executable is in `dir`. */
-export async function snapshot(dir = null, { timeoutMs = 30_000 } = {}) {
+export async function snapshot(dir = null) {
   if (process.platform === 'win32') {
     const encoded = Buffer.from(SCRIPT, 'utf16le').toString('base64');
     const r = await run('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-      env: { ...process.env, HFS_HOLD_DIR: dir ?? '' }, timeout: timeoutMs,
+      env: { ...process.env, HFS_HOLD_DIR: dir ?? '' },
     });
     if (r.error) throw r.error;
     return r.stdout.split(/\r?\n/).filter(Boolean).map((line) => {
@@ -167,10 +167,10 @@ async function endPids(pids) {
 }
 
 /** Ends what is left of a captured tree. A pid that now names another process is left alone. */
-export async function endCaptured(captured, opts) {
+export async function endCaptured(captured) {
   const left = captured.filter((p) => alive(p.pid));
   if (!left.length) return;
-  const now = new Map((await snapshot(null, opts)).map((p) => [p.pid, p.start]));
+  const now = new Map((await snapshot()).map((p) => [p.pid, p.start]));
   await endPids(left.filter((p) => now.get(p.pid) === p.start).map((p) => p.pid));
 }
 
