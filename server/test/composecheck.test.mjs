@@ -46,7 +46,9 @@ async function reading(dir) {
 
 test('a path that a variable leads out of the project', { skip }, async () => {
   const mount = (v) => project(['build: .', `volumes: ["${v}"]`]);
-  for (const v of ['${LM_NOPE:-c:/Users}:/u', '${LM_NOPE:-/}.:/host', '~/x:/h', '../else:/h']) {
+  // Outside Windows docker itself cannot read a drive letter there, so each system gets a path of its own.
+  const away = process.platform === 'win32' ? 'c:/Users' : '/etc';
+  for (const v of [`\${LM_NOPE:-${away}}:/u`, '${LM_NOPE:-/}.:/host', '~/x:/h', '../else:/h']) {
     const dir = mount(v);
     assert.match(await reading(dir), /compose_outside/, `read: ${v}`);
     assert.equal(await start(dir), 'compose_outside', `start: ${v}`);
