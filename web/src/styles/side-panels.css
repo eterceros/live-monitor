@@ -305,7 +305,7 @@
 }
 .qa-phone-text { flex: 1 1 240px; min-width: 0; padding-top: 4px; }
 .qa-phone-text p { margin: 0; max-width: 80ch; line-height: 1.45; }
-.qa-phone-text p + p, .qa-phone-text > * + * { margin-top: 4px; }
+.qa-phone-text p + p, .qa-phone-text > * + *, .qa-phone-text > * + p { margin-top: 4px; }
 .qa-phone-text .date-stamp { font-weight: 400; }
 .qa-phone > .btn { flex: none; }
 .qa-phone > .btn[aria-disabled] { opacity: 0.42; cursor: not-allowed; }

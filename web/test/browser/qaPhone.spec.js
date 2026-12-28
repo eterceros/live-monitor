@@ -138,6 +138,6 @@ test('cut by time with no step known: no empty step is named', async ({ page }) 
 test('the code moved on: said, with the tested commit, and still offered', async ({ page }) => {
   await open(page, info({ phone: { codeChanged: true }, replay: { running: null, error: { code: 'no_browser' }, result: COMPLETE } }));
   await expect(row(page)).toContainText('since this test (commit abcdef1)');
-  await expect(row(page).getByRole('alert')).toContainText('npx playwright install chromium');
+  await expect(row(page).getByRole('alert')).toContainText('npx playwright install chromium”. The earlier captures are kept.');
   await expect(button(page)).toBeEnabled();
 });

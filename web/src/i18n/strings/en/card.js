@@ -405,6 +405,7 @@ export default {
       codeChanged: 'The code changed since this test (commit {sha}). The captures may not match; run Browser QA again to update the steps.',
       stopPipelineText: 'The phone captures are cut and the task is left stopped; Retry resumes it. The Browser QA result is kept.',
       failed: 'The steps could not be repeated on a phone.',
+      earlier: 'The earlier captures are kept.',
       errors: {
         stopped: 'It was stopped before it finished, so there are no new captures.',
         interrupted: 'The board restarted during the phone captures, so there are no new captures.',

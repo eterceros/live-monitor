@@ -406,6 +406,7 @@ export default {
       codeChanged: 'Der Code hat sich seit diesem Test geändert (Commit {sha}). Die Aufnahmen passen vielleicht nicht; führe Browser QA erneut aus, um die Schritte zu aktualisieren.',
       stopPipelineText: 'Die Handy-Aufnahmen werden abgebrochen und die Aufgabe bleibt angehalten; Erneut versuchen setzt sie fort. Das Ergebnis von Browser QA bleibt erhalten.',
       failed: 'Die Schritte konnten auf dem Handy nicht wiederholt werden.',
+      earlier: 'Die früheren Aufnahmen bleiben erhalten.',
       errors: {
         stopped: 'Vor dem Ende angehalten, daher gibt es keine neuen Aufnahmen.',
         interrupted: 'Das Board wurde während der Handy-Aufnahmen neu gestartet, daher gibt es keine neuen Aufnahmen.',

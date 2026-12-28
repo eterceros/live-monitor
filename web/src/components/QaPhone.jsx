@@ -76,7 +76,7 @@ export default function QaPhone({ task, info, busy, stopping, onStarted, onStop 
           </div>
         )}
         {!running && result && technical(result.detail)}
-        {!running && failure && <p className="sp-error" role="alert">{failure}</p>}
+        {!running && failure && <p className="sp-error" role="alert">{failure}{result && ` ${w.earlier}`}</p>}
         {!running && !refused && technical(error?.detail)}
         {!running && codeChanged && testedCommit && (
           <p className="qa-phone-partial">{fill(w.codeChanged, { sha: testedCommit.slice(0, 7) })}</p>

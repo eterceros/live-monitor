@@ -406,6 +406,7 @@ export default {
       codeChanged: 'Le code a changé depuis ce test (commit {sha}). Les captures peuvent ne pas correspondre ; exécute à nouveau Browser QA pour mettre à jour les étapes.',
       stopPipelineText: 'Les captures sur téléphone sont coupées et la tâche reste arrêtée ; Réessayer la reprend. Le résultat de Browser QA est conservé.',
       failed: 'Les étapes n’ont pas pu être répétées sur téléphone.',
+      earlier: 'Les captures précédentes sont conservées.',
       errors: {
         stopped: 'Arrêté avant la fin : il n’y a pas de nouvelles captures.',
         interrupted: 'Le tableau a redémarré pendant les captures sur téléphone : il n’y a pas de nouvelles captures.',

@@ -411,6 +411,7 @@ export default {
       codeChanged: 'El código cambió desde esta prueba (commit {sha}). Las capturas pueden no coincidir; ejecuta Browser QA otra vez para actualizar los pasos.',
       stopPipelineText: 'Se cortan las capturas en celular y la tarea queda detenida; Reintentar la retoma. El resultado de Browser QA se conserva.',
       failed: 'No se pudieron repetir los pasos en celular.',
+      earlier: 'Se conservan las capturas anteriores.',
       errors: {
         stopped: 'Se detuvo antes de terminar, así que no hay capturas nuevas.',
         interrupted: 'El tablero se reinició durante las capturas en celular, así que no hay capturas nuevas.',
