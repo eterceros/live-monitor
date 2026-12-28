@@ -61,7 +61,7 @@
   .modal-head { border-radius: 0; }
   .modal-foot { border-radius: 0; }
   /* A 44px thumb for the ✕ without taller header: the box grows and gives it back as margin. */
-  .modal-head:not(.dlg-head-custom) .dlg-close { --btn-h: 44px; width: 44px; height: 44px; margin: -8px -8px -8px 0; }
+  .modal-head:not(.dlg-head-custom) .dlg-close { --btn-h: 44px; width: 44px; height: 44px; margin: -8px -8px -8px auto; }
 }
 @media (max-width: 480px) {
   .modal-foot { align-items: stretch; }

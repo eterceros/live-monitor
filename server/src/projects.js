@@ -821,6 +821,25 @@ export function projectDesignOf(projectId) {
 }
 
 /**
+ * Sets the servers the board starts for a project's tasks (`overrides.stack`),
+ * through the same single writer. `null` removes them: the recipe files, if
+ * there are any, count again. The caller validates the recipe (`stackProblem`).
+ *
+ * @param {string} id
+ * @param {Object|null} stack
+ * @returns {Project} the saved entry.
+ * @throws {Error} if the project is unknown or the value is not an object or null.
+ */
+export function setProjectStack(id, stack) {
+  if (typeof stack !== 'object' || Array.isArray(stack)) throw new Error(`setProjectStack: expected an object or null, not ${JSON.stringify(stack)}`);
+  const list = load().map((p) => ({ ...p }));
+  const target = list.find((p) => p.id === id);
+  if (!target) throw new Error(`setProjectStack: no project is registered as ${JSON.stringify(id ?? null)}`);
+  target.overrides = { ...target.overrides, stack };
+  return saveProjects(list).find((p) => p.id === id);
+}
+
+/**
  * Turns the board's UX plugin on or off for a project, through the same single
  * writer. `true` is the default, so it (and `null`) removes the field and the
  * registry round-trips as it was; only `false` is stored.

@@ -1,6 +1,7 @@
 import { machines, machineFor, ensureHome } from './machine.js';
 import { projectOf } from './projects.js';
 import { detectPackageManager, installCommand } from './pkgmanager.js';
+import { installMissed, installPassEnv } from './stack.js';
 import {
   ensureCheckout, checkoutStatus, checkoutsBusy, checkoutHooks, projectRepo, resetCheckouts, assertArrivalAllowed,
 } from './checkout.js';
@@ -128,12 +129,12 @@ export async function startPrepare(machineName, projectId, { stillWanted } = {})
 
   // The job is registered before the promise comes back; how it ends is read
   // from its status.
-  ensureCheckout(machineName, projectId, { install, stillWanted }).catch(() => {});
+  ensureCheckout(machineName, projectId, { install: (m, job) => install(m, projectId, job), stillWanted }).catch(() => {});
   return prepareStatus(machineName, projectId);
 }
 
 /** What Prepare does once the checkout is ready, in its turn on the machine's queue. */
-async function install(machine, { push, setStep, started, lastOutcome }) {
+async function install(machine, projectId, { push, setStep, started, lastOutcome }) {
   const { repoPath, worktreeRoot } = machine;
   const local = machine.kind === 'local';
 
@@ -180,8 +181,12 @@ async function install(machine, { push, setStep, started, lastOutcome }) {
   if (!retrying && await hasNodeModules(machine)) return present();
   push(`installing with ${installer.label}`);
   started();
-  const r = await machine.shell(installer.command, { cwd: repoPath, onLine: push, timeoutMs: prepareHooks.installTimeoutMs });
+  // As in a task: a package's own code does not get the board's keys.
+  const passEnv = await installPassEnv(projectId, machine.name);
+  const r = await machine.shell(installer.command, { cwd: repoPath, passEnv, onLine: push, timeoutMs: prepareHooks.installTimeoutMs });
   if (!r?.ok) {
+    const missed = await installMissed(machine, passEnv, repoPath);
+    if (missed) push(missed);
     const tail = String(r?.stderr || r?.stdout || '').trim().split('\n').slice(-3).join(' | ');
     throw new Error(`${installer.label} install failed (exit ${r?.code ?? '?'}): ${tail}`);
   }

@@ -59,6 +59,7 @@ import { ago } from './time.js';
 import { finishedOutcome } from './pollProgress.js';
 import { useStrings } from './i18n/useStrings.js';
 import { fill, locale, plural } from './i18n/index.js';
+import { sayError } from './startRecipe.js';
 
 // How far a job has got: a broadcast or an answer never takes a job back.
 /** A poll that «runs» without progress for longer than this is a dead one, not a slow one. */
@@ -241,6 +242,7 @@ export default function App() {
   const { ask, notice } = useDialog();
   const t = useStrings();
   const say = (e) => notice(typeof e === 'string' ? e : e.message);
+  const sayStart = (e) => say(sayError(t.topbar.startRecipe, e.data?.code, e.data) ?? e);
   // The board writes its proposals in the language this browser reads in.
   const lang = locale();
   useEffect(() => { reportLanguage(lang); }, [lang]);
@@ -1527,7 +1529,7 @@ export default function App() {
           onCreateWorktree={(issue) => createWorktree(activeProject, issue)}
           onAuthorise={authoriseTask}
           // Rethrown after saying it: the card's band holds «Iniciando…» until the push or the failure.
-          onStartStack={(issue) => api.startStack(activeProject, issue).catch((e) => { say(e); throw e; })}
+          onStartStack={(issue) => api.startStack(activeProject, issue).catch((e) => { sayStart(e); throw e; })}
           onStopStack={(issue) => api.stopStack(activeProject, issue).catch(say)}
           onPhone={setPhoneIssue}
           onDeleteWorktree={async (issue) => {
@@ -1603,7 +1605,7 @@ export default function App() {
         <A11yDialog
           key={taskKey(a11yTask)}
           task={a11yTask}
-          onStartStack={(issue) => api.startStack(a11yTask.project, issue).catch(say)}
+          onStartStack={(issue) => api.startStack(a11yTask.project, issue).catch(sayStart)}
           onClose={() => setA11yIssue(null)}
         />
       )}
@@ -1761,7 +1763,7 @@ export default function App() {
               onMaximize={() => toggleMax('qa')}
               onViewLog={(runId) => openRunLog(qaTask.issue, runId)}
               onClose={() => setQaIssue(null)}
-              onStartStack={(issue) => api.startStack(qaTask.project, issue).catch(say)}
+              onStartStack={(issue) => api.startStack(qaTask.project, issue).catch(sayStart)}
             />
           )}
           {demoTask?.slim && <TaskWaitPanel {...waitProps(demoTask)} maximized={maxPanel === 'demo'} onClose={() => setDemoIssue(null)} />}
@@ -1772,7 +1774,7 @@ export default function App() {
               onMaximize={() => toggleMax('demo')}
               onViewLog={(runId) => openRunLog(demoTask.issue, runId)}
               onClose={() => setDemoIssue(null)}
-              onStartStack={(issue) => api.startStack(demoTask.project, issue).catch(say)}
+              onStartStack={(issue) => api.startStack(demoTask.project, issue).catch(sayStart)}
             />
           )}
           {crTask?.slim && <TaskWaitPanel {...waitProps(crTask)} onClose={() => setCrView(null)} />}

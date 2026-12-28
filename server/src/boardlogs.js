@@ -11,6 +11,7 @@
  */
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { redact } from './secrets.js';
 
 export const BOARD_TOOL_NAMES = ['mcp__board__list_tasks', 'mcp__board__task_log'];
 export const MAX_TASKS = 60;
@@ -19,17 +20,6 @@ export const MAX_TAIL = 1000;
 /** Characters of one answer: beyond this the oldest lines are left out. */
 export const MAX_CHARS = 40_000;
 export const MAX_LINE_CHARS = 2000;
-
-/** Credentials that can reach a log through a command's output. */
-export function redact(text) {
-  return String(text ?? '')
-    // Greedy to the last «@» before the path: a password may hold one.
-    .replace(/:\/\/[^/\s]+@/g, '://***@')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/g, 'Bearer ***')
-    .replace(/\b(gh[pousr]_|github_pat_|sk-ant-|sk-proj-|sk-)[A-Za-z0-9_-]{8,}/g, '$1***')
-    .replace(/\bAKIA[A-Z0-9]{16}\b/g, 'AKIA***')
-    .replace(/([?&](?:access_token|token|api_key|apikey)=)[^&\s]+/gi, '$1***');
-}
 
 const mine = (self, tasks) => tasks().filter((t) => t.kind !== 'project' && t.project === self.project);
 

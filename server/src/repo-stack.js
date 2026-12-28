@@ -75,6 +75,9 @@ function where(projectId, name, source) {
   return repoPath ? { machine, file: machine.path.join(repoPath, ...SEGMENTS) } : null;
 }
 
+/** Where that file is on this machine. */
+export const machineStackFile = (projectId) => where(projectId, 'local', 'machine')?.file ?? null;
+
 /**
  * Reads the recipes again from the machine. A no-op for this machine.
  *

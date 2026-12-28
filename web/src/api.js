@@ -126,6 +126,7 @@ async function get(url) {
  * a URL — `#` starts the fragment — so the two halves are separate segments.
  */
 const T = (project, issue) => `/api/projects/${encodeURIComponent(project)}/tasks/${issue}`;
+const SR = (project) => `/api/projects/${encodeURIComponent(project)}/start-recipe`;
 
 /**
  * The URL prefix of a chat's owner: a task, or a project-chat holder summary
@@ -168,6 +169,25 @@ export const api = {
   leftoverSize: (id) => send('/api/leftovers/size', { id }),
   deleteLeftover: (id, force) => send('/api/leftovers/delete', { id, force }),
   removeProject: (id) => send(`/api/projects/${encodeURIComponent(id)}`, undefined, 'DELETE'),
+  // How the board starts a project's app: the recipe in force and the one its
+  // files suggest. `stack: null` removes the project's own.
+  // `query`: the answers to the analysis' questions (`front`, `compose`, `lockfile`), or `last` for
+  // the last look at the files. `replace` allows writing over another recipe. `what` is a recipe
+  // (`{ stack }`), or one the server keeps by the `{ hash }` it was shown with.
+  startRecipe: (id, query = {}) => get(`${SR(id)}?${new URLSearchParams(query)}`),
+  saveStartRecipe: (id, what, replace = false) => send(SR(id), { ...what, replace }),
+  saveTeamRecipe: (id, what, replace = false) => send(`${SR(id)}/team`, { ...what, replace }),
+  // `{ values: { NAME: text }, generate: [NAME], replace }`: kept on the machine, and never sent back.
+  saveRecipeValues: (id, body) => send(`${SR(id)}/values`, body),
+  // One trial, asked for only after the person accepted it.
+  tryStartRecipe: (id, what) => send(`${SR(id)}/try`, { ...what, accept: true }),
+  startTrial: (id) => get(`${SR(id)}/try`),
+  cancelStartTrial: (id) => send(`${SR(id)}/try`, undefined, 'DELETE'),
+  // The AI writes the recipe and the board tries it, up to three times.
+  startRecipeAi: (id, what = {}) => send(`${SR(id)}/ai`, { ...what, accept: true }),
+  recipeAi: (id) => get(`${SR(id)}/ai`),
+  acceptRecipeAi: (id, hash) => send(`${SR(id)}/ai/accept`, { hash }),
+  cancelRecipeAi: (id) => send(`${SR(id)}/ai`, undefined, 'DELETE'),
   // The GitHub accounts `gh` has a session for, and the one a project works
   // as (`null`: the active account). The answer may carry `warnings`.
   ghAccounts: (repoPath = null) => get(`/api/gh-accounts${repoPath ? `?repoPath=${encodeURIComponent(repoPath)}` : ''}`),
@@ -249,6 +269,7 @@ export const api = {
   generateDemo: (project, issue) => send(`${T(project, issue)}/demo`),
   qa: (project, issue) => get(`${T(project, issue)}/qa`),
   runQa: (project, issue) => send(`${T(project, issue)}/qa/run`),
+  runQaPhone: (project, issue) => send(`${T(project, issue)}/qa/phone`),
   stopQa: (project, issue) => send(`${T(project, issue)}/qa/stop`),
   setBrowserQa: (project, issue, mode) => send(`${T(project, issue)}/browser-qa`, { mode }),
   // The demo phase, per task: 'auto' | 'on' | 'off'. `auto` follows the

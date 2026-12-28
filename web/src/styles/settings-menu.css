@@ -209,3 +209,26 @@
 .sm-ver-warn .sm-ver-text { color: var(--amber); font-weight: 600; }
 .sm-ver-restart { flex-basis: 100%; color: var(--amber); }
 .sm-authors { width: 150px; min-width: 0; background: transparent; color: var(--text-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: var(--fs-xs); }
+
+/* ---- Narrow phone: a choice takes its own full-width line under the name and state; 44px targets ---- */
+@media (max-width: 560px) {
+  .sm-root .ui-setting-inline { padding: 4px 0; }
+  .sm-root .ui-setting-inline:has(.ui-seg) { flex-wrap: wrap; gap: 6px; padding: 10px 0; }
+  .sm-root .ui-setting-inline:has(.ui-seg) .ui-setting-head { flex: 1 1 100%; flex-direction: row; align-items: center; gap: 8px; }
+  .sm-root .ui-setting-inline:has(.ui-seg) .ui-setting-name { flex: 1 1 auto; min-width: 0; }
+  .sm-root .ui-setting-inline:has(.ui-seg) .ui-setting-name > span { flex: 1 1 auto; min-width: 0; }
+  .sm-root .ui-setting-inline:has(.ui-seg) .ui-setting-status { flex: none; padding-left: 0; }
+  .sm-root .ui-setting-inline:has(.ui-seg) .ui-setting-control { flex: 1 1 100%; min-width: 0; }
+  .sm-root .ui-setting-control > .sm-inline:has(.ui-seg) { display: flex; }
+  .sm-root .ui-seg { display: flex; flex: 1 1 auto; min-width: 0; }
+  .sm-root .ui-seg-btn { flex: 1 1 auto; height: 44px; padding: 0 6px; }
+  .sm-root :is(.sm-select select, .sm-configure, .ui-state-btn, .sm-authors) { height: 44px; }
+  .sm-root :is(.sm-reset, .sm-step button) { width: 44px; height: 44px; }
+  /* Six choices do not fit one line of 296px: two lines of three, and the way back to the board goes up, beside the name. */
+  .sm-root .sm-git { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
+  .sm-root .ui-setting-inline:has(.sm-git) { position: relative; }
+  .sm-root .ui-setting-inline:has(.sm-git) .sm-reset { position: absolute; top: 4px; right: 0; }
+  .sm-root :is(.ui-setting-status > span, .sm-sub) { white-space: normal; }
+  .sm-authors { width: 120px; }
+  .sm-select select { max-width: 170px; text-overflow: ellipsis; }
+}

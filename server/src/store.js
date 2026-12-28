@@ -308,6 +308,11 @@ class Store extends EventEmitter {
       if (t.qaBusy && t.qa && !t.qa.results && !t.qa.runError) {
         t.qa.runError = { code: 'qa_interrupted', message: 'the board restarted while this Browser QA was running', at: new Date().toISOString() };
       }
+      // A phone replay the restart cut: the captures of an earlier one stay.
+      if (t.qa?.replay?.running) {
+        const { startedAt, ...about } = t.qa.replay.running;
+        t.qa.replay = { ...t.qa.replay, running: null, error: { ...about, code: 'interrupted', detail: null, at: new Date().toISOString() } };
+      }
       t.qaBusy = false;
       delete t.qaProgress;
       for (const cr of t.changeRequests ?? []) {
@@ -539,6 +544,11 @@ class Store extends EventEmitter {
    * distrusts everything the task has and serializes it again.
    */
   persist(task = null, hint = null, changed = null) {
+    // A trial of a start recipe (`startrial.js`) is on no board: it only hears of its changes.
+    if (task?.kind === 'trial') {
+      task.changed?.();
+      return;
+    }
     this.#version += 1;
     if (task?.kind === 'project') {
       this.#holderPersister?.(task, hint, changed);
@@ -1076,6 +1086,7 @@ class Store extends EventEmitter {
   touch(task, hint = null) {
     task.updatedAt = new Date().toISOString();
     this.persist(task, hint);
+    if (task.kind === 'trial') return;
     if (task.kind === 'project') this.emit('project-chat', task);
     else this.emit('task', task);
   }
@@ -1101,6 +1112,7 @@ class Store extends EventEmitter {
     if (task.log.length > MAX_LOG_LINES) task.log.splice(0, task.log.length - MAX_LOG_LINES);
     task.updatedAt = entry.ts;
     this.persist(task, 'append');   // a new line: nothing already serialized changed
+    if (task.kind === 'trial') return;
     if (task.kind === 'project') {
       this.emit('log', null, entry, task.project, Store.#holderExtra(task));
       this.emit('project-chat', task);

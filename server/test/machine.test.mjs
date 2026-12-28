@@ -99,6 +99,21 @@ test('abortar mata también lo que el comando lanzó', { skip: process.platform 
   assert.equal(await goneWithin(pid, 2000), true, 'el sleep nieto ha muerto');
 });
 
+// On Windows only with `killTree`: a browser, for one, is a process of its own.
+test('con killTree, abortar mata también en Windows lo que el comando lanzó', async () => {
+  const ac = new AbortController();
+  let pid = null;
+  const code = "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }); console.log(c.pid); setTimeout(() => {}, 30000)";
+  const r = await run(process.execPath, ['-e', code], {
+    signal: ac.signal,
+    killTree: true,
+    onLine: (l) => { if (pid === null) { pid = Number(l); ac.abort(); } },
+  });
+  assert.equal(r.code, -3);
+  assert.ok(pid > 0);
+  assert.equal(await goneWithin(pid, 2000), true, 'el nieto ha muerto');
+});
+
 test('el timeout mata también lo que el comando lanzó', { skip: process.platform === 'win32' }, async () => {
   let pid = null;
   const r = await run('sh', ['-c', 'sleep 30 & echo $!; wait'], {
@@ -175,6 +190,29 @@ test('un puerto ocupado no está libre; uno al azar sí', async () => {
     await new Promise((r) => srv.close(r));
   }
   assert.equal(await m.portFree(port), true, 'liberado');
+});
+
+test('a port held on one loopback address only is not free', async (t) => {
+  const m = new LocalMachine('here');
+  const net = await import('node:net');
+  for (const host of ['127.0.0.1', '::1', '::']) {
+    const srv = net.createServer();
+    const up = await new Promise((r) => { srv.once('error', () => r(false)); srv.listen({ port: 0, host, ipv6Only: true }, () => r(true)); });
+    if (!up) { t.diagnostic(`${host} is not available here`); continue; }
+    const { port } = srv.address();
+    assert.equal(await m.portFree(port), false, host);
+    await new Promise((r) => srv.close(r));
+    assert.equal(await m.portFree(port), true, host);
+  }
+});
+
+test('startedAt tells a process from another, and a gone one from both', async () => {
+  const { daemon } = new LocalMachine('here');
+  const mine = await daemon.startedAt(process.pid);
+  assert.ok(mine);
+  assert.equal(await daemon.startedAt(process.pid), mine);
+  assert.equal(await daemon.startedAt(2 ** 30), null);
+  assert.equal(await daemon.startedAt('1; whoami'), null);
 });
 
 test('sin config.machines hay exactamente local, hecha de config.project', () => {

@@ -73,8 +73,6 @@ const DIRECT_READERS = new Map([
   ['effort.test.mjs', 'validates the shipped config on purpose'],
   ['models.test.mjs', 'validates the shipped config on purpose'],
   ['docs-secrets.test.mjs', 'needs the real secrets to look for them in the docs'],
-  ['restart-ps1.test.mjs', 'reads a sandbox copy, not the real file'],
-  ['upgrade-ps1.test.mjs', 'reads a sandbox copy, not the real file'],
 ]);
 
 test('only the known tests read config.json straight from disk', () => {

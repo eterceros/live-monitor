@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BOARD_TOOL_NAMES, MAX_TASKS, DEFAULT_TAIL, MAX_TAIL, MAX_CHARS, MAX_LINE_CHARS,
-  redact, listTasks, readTaskLog, boardTools, boardMcpServers,
+  listTasks, readTaskLog, boardTools, boardMcpServers,
 } from '../src/boardlogs.js';
+import { redact } from '../src/secrets.js';
 
 const entry = (line, over = {}) => ({ ts: '2026-01-01T00:00:00.000Z', phase: 'fix', line, ...over });
 const task = (issue, over = {}) => ({

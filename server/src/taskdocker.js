@@ -1,3 +1,4 @@
+import { ONE_SHOT } from './composecheck.js';
 import { store } from './store.js';
 import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
@@ -22,6 +23,8 @@ import { DOCKER_LABEL, worktreeId, composeName } from './taskenv.js';
 
 const COMPOSE_PROJECT = 'com.docker.compose.project';
 const WORKING_DIR = 'com.docker.compose.project.working_dir';
+/** The one label docker itself puts, on a volume without a name: `compose down` leaves those behind. */
+const ANONYMOUS = 'com.docker.volume.anonymous';
 /** Docker makes a missing volume while it creates the container: seconds apart. */
 const BORN_WITH_MS = 10_000;
 
@@ -78,6 +81,46 @@ function ownsContainer(task, machine, wt, c) {
     && bindsOnlyThisWorktree(machine, wt, c);
 }
 
+/** The name of the container that publishes a port, or null. Never throws. */
+export async function containerOnPort(machine, port) {
+  try {
+    return (await docker(machine, ['ps', '--filter', `publish=${port}`, '--format', '{{.Names}}'], 10_000)).trim().split(/\r?\n/)[0] || null;
+  } catch { return null; }
+}
+
+/** The folder outside `wt` that containers of a compose project were started from, or null. Throws when docker does not answer. */
+export async function composeElsewhere(machine, name, wt) {
+  try {
+    const dirs = await ids(machine, ['ps', '-a', '--filter', `label=${COMPOSE_PROJECT}=${name}`, '--format', `{{.Label "${WORKING_DIR}"}}`]);
+    return dirs.find((dir) => !within(machine, dir, wt)) ?? null;
+  } catch (e) {
+    throw Object.assign(new Error(`docker does not answer, so nothing was started: ${e.message}`), { code: e.exit === -1 ? 'docker_missing' : 'docker_stopped', info: {} });
+  }
+}
+
+/**
+ * What the containers of a compose project still have to do before it can be
+ * said to work: `{ failed, pending }`, a text with the end of its log (or null)
+ * and the services waited for. Throws when docker does not answer.
+ */
+export async function composeOwes(machine, project) {
+  const list = await inspect(machine, ['inspect', '--type', 'container'], await ids(machine, ['ps', '-aq', '--no-trunc', '--filter', `label=${COMPOSE_PROJECT}=${project}`]));
+  const pending = [];
+  for (const c of list) {
+    const name = c.Config?.Labels?.['com.docker.compose.service'] ?? c.Name;
+    const { Status: status, ExitCode: code, Health: health } = c.State ?? {};
+    const restarts = !['', 'no', undefined].includes(c.HostConfig?.RestartPolicy?.Name);
+    const how = status === 'exited' && code !== 0 && !restarts ? `ended with code ${code}` : status === 'running' && health?.Status === 'unhealthy' ? 'is running, but its own health check fails' : null;
+    if (how) {
+      const r = await dockerHooks.exec(machine, ['logs', '--tail', '8', c.Id], { timeoutMs: 20_000 });
+      return { failed: `the container ${name} ${how}: ${`${r.stdout}\n${r.stderr}`.trim().slice(-500)}`, pending };
+    }
+    const done = status === 'exited' ? code === 0 : status === 'running' && (health?.Status ?? 'healthy') === 'healthy' && (restarts || !ONE_SHOT.test(name));
+    if (!done) pending.push(name);
+  }
+  return { failed: null, pending: [...new Set(pending)].sort() };
+}
+
 const mounted = (c) => (c.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => m.Name);
 const volumeNames = (machine) => ids(machine, ['volume', 'ls', '-q']);
 
@@ -90,7 +133,7 @@ async function recordVolumes(task, machine, mine) {
   if (!wanted.size) return;
   const there = (await volumeNames(machine)).filter((name) => wanted.has(name));
   const born = (await inspect(machine, ['volume', 'inspect'], there))
-    .filter((v) => !Object.keys(v.Labels ?? {}).length && mine.some((c) => {
+    .filter((v) => Object.keys(v.Labels ?? {}).every((l) => l === ANONYMOUS) && mine.some((c) => {
       // A volume's date has no fraction of a second.
       const after = Date.parse(v.CreatedAt) - Math.floor(Date.parse(c.Created) / 1000) * 1000;
       return mounted(c).includes(v.Name) && after >= 0 && after <= BORN_WITH_MS;

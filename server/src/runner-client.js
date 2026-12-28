@@ -55,7 +55,7 @@ const OFFLINE_CODES = new Set([
  */
 const RETRYABLE_ROUTES = new Set([
   '/info', '/fs/exists', '/fs/read', '/fs/readdir', '/fs/readdir-deep', '/fs/realpath',
-  '/fs/download', '/port/free', '/daemon/find', '/exec', '/shell',
+  '/fs/download', '/port/free', '/daemon/find', '/exec', '/shell', '/env/withheld',
 ]);
 
 /**
@@ -295,9 +295,14 @@ export class RunnerMachine {
     return this.#streamed('/exec', { file, args, cwd, env, timeoutMs }, onLine, signal);
   }
 
-  shell(command, { cwd, env, onLine, timeoutMs, signal } = {}) {
-    return this.#streamed('/shell', { command, cwd, env, timeoutMs }, onLine, signal);
+  // An older runner does not know `passEnv` and gives the command its whole
+  // environment; `withheldEnv` is how the board finds out.
+  shell(command, { cwd, env, onLine, timeoutMs, signal, passEnv } = {}) {
+    return this.#streamed('/shell', { command, cwd, env, timeoutMs, passEnv }, onLine, signal);
   }
+
+  /** As the local machine's; throws on a runner that does not hold anything back yet. */
+  async withheldEnv(passEnv) { return (await this.#json('/env/withheld', { passEnv })).value; }
 
   // The runner is Linux: bash there is the sessions' shell. Over `/exec`, so
   // an un-upgraded runner already serves it (and `/bin/sh` may be dash).
@@ -428,10 +433,10 @@ class RemoteDaemons {
   constructor(m) { this.m = m; }
 
   /** Same handle as the local one: `pid`, `on('line')`, `on('exit')`, `kill()`. */
-  spawn(bin, { cwd, env, args = [] }) {
+  spawn(bin, { cwd, env, args = [], passEnv }) {
     const handle = new EventEmitter();
     handle.pid = null;
-    const socket = this.m.ws('/daemon', { spawn: { bin, cwd, env, args } });
+    const socket = this.m.ws('/daemon', { spawn: { bin, cwd, env, args, passEnv } });
     socket.on('message', (raw) => {
       let msg;
       try { msg = JSON.parse(raw.toString()); } catch { return; }

@@ -5,6 +5,7 @@ import { appState } from '../../appBand.js';
 import { hhmm } from '../../time.js';
 import { useStrings } from '../../i18n/useStrings.js';
 import { fill } from '../../i18n/index.js';
+import { sayError } from '../../startRecipe.js';
 
 /** The longest «Iniciar app» stays in «Iniciando…» without hearing back from the server. */
 const SENDING_MAX_MS = 15000;
@@ -42,7 +43,8 @@ export function ServiceLink({ service, machine, className = '' }) {
  * running, and the start button with why it cannot be pressed.
  */
 export default function AppBand({ task, machine, hideStopped = false, onPhone = null, onStartStack, onStopStack }) {
-  const { env: t, phone: tp } = useStrings().card;
+  const strings = useStrings();
+  const { env: t, phone: tp } = strings.card;
   const whyId = useId();
   const app = appState(task);
   // «Iniciar app» pressed: held as sending until the server's push changes the
@@ -78,12 +80,12 @@ export default function AppBand({ task, machine, hideStopped = false, onPhone = 
     stopFailed: t.appStopFailed,
     stopped: t.appStopped,
   }[kind] ?? t.appError;
-  // The cause, in the band itself: the server's own words for a failure, ours
-  // for a restart that lost the servers (the server's text names a button by
+  // The cause, in the band itself: ours for a failure with a code we know, else
+  // the server's own words; ours too for a restart that lost the servers (the server's text names a button by
   // its old name).
   const detail = kind === 'starting' ? t.stackStarting
     : kind === 'lost' ? t.appLostDetail
-      : kind === 'error' || kind === 'stopFailed' ? (app.error ?? t.stackError) : null;
+      : kind === 'error' || kind === 'stopFailed' ? (sayError(strings.topbar.startRecipe, app.code, app.info) ?? app.error ?? t.stackError) : null;
   const striped = kind === 'starting' || kind === 'stopping';
   const action = kind === 'stopped' ? (
     <button type="button" className="btn btn-xs btn-app tc-app-start" disabled={Boolean(why) || sending}
@@ -112,6 +114,8 @@ export default function AppBand({ task, machine, hideStopped = false, onPhone = 
       </div>
       {why && <p className="tc-app-detail tc-app-why" id={whyId}>{why}</p>}
       {detail && <p className="tc-app-detail">{detail}</p>}
+      {app.withheld?.length > 0 && <p className="tc-app-detail">{fill(strings.topbar.startRecipe.withheld, { names: app.withheld.join(', ') })}</p>}
+      {app.wholeEnv && <p className="tc-app-detail">{fill(strings.topbar.startRecipe.wholeEnv, { name: app.wholeEnv })}</p>}
       {services.length > 0 && (
         <div className="tc-app-ports">
           {services.map((s) => <ServiceLink key={s.label} service={s} machine={machine} />)}

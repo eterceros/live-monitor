@@ -372,8 +372,9 @@ test('a second request during a local install joins it, although node_modules is
   const { repo, calls } = useLocal();
   let release;
   const hold = new Promise((r) => { release = r; });
-  machines().local.shell = async (command) => {
+  machines().local.shell = async (command, opts) => {
     calls.push(['shell', command]);
+    assert.deepEqual(opts.passEnv, [], 'a package gets none of the board keys');
     mkdirSync(path.join(repo, 'node_modules'));
     await hold;
     return { ok: true, code: 0, stdout: '', stderr: '' };

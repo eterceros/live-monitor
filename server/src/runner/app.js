@@ -147,8 +147,10 @@ export function createRunner({
   };
   app.post('/exec', streamed(({ file, args = [], cwd, env, timeoutMs }, onLine, signal) =>
     machine.exec(file, args, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal })));
-  app.post('/shell', streamed(({ command, cwd, env, timeoutMs }, onLine, signal) =>
-    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal })));
+  app.post('/shell', streamed(({ command, cwd, env, timeoutMs, passEnv }, onLine, signal) =>
+    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, passEnv })));
+  // Names only: a value of this machine's environment is never answered.
+  app.post('/env/withheld', async (req, res) => res.json({ value: await machine.withheldEnv(req.body?.passEnv) }));
 
   // --- fs -------------------------------------------------------------------
   const fsOp = (fn) => async (req, res) => {
@@ -308,7 +310,7 @@ function serveDaemon(ws, machine, hosting) {
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.spawn && !handle) {
       try {
-        handle = machine.daemon.spawn(msg.spawn.bin, { cwd: msg.spawn.cwd, env: msg.spawn.env, args: msg.spawn.args ?? [] });
+        handle = machine.daemon.spawn(msg.spawn.bin, { cwd: msg.spawn.cwd, env: msg.spawn.env, args: msg.spawn.args ?? [], passEnv: msg.spawn.passEnv });
       } catch (e) {
         send({ error: e.message });
         ws.close();

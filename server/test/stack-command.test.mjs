@@ -1,8 +1,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { removeTreeReported } from './teardown.mjs';
 
@@ -14,6 +15,7 @@ import { removeTreeReported } from './teardown.mjs';
  */
 const DIR = mkdtempSync(path.join(tmpdir(), 'hfsmon-stackcmd-'));
 process.env.HFSMON_DATA_DIR = DIR;
+process.env.HFSMON_STACKS_DIR = path.join(DIR, 'stacks');
 const { store } = await import('../src/store.js');
 const { config } = await import('../src/config.js');
 const { ensureStackRunning, startStack, stopStack, stackProblem, stackHooks, publicStack, refreshStackHealth } = await import('../src/stack.js');
@@ -661,4 +663,394 @@ test('a late exit from a replaced stack leaves the new one alone', async () => {
     assert.equal(t.stack.services.app.exited, undefined);
     await stopStack(t.issue);
   });
+});
+
+test('{port:<service>} hands one service the port of the other, whichever starts first, in two tasks at once', async () => {
+  const stack = {
+    healthTimeoutMinutes: 1, portRange: PORTS,
+    services: {
+      web: { label: 'Web', command: 'node srv.cjs web {port} {port:api}', env: { SEEN_PORT: 'http://127.0.0.1:{port:api}/api' } },
+      api: { label: 'Api', command: 'node srv.cjs api', portEnv: 'MOCK_PORT', env: { SEEN_PORT: '{port:web}' } },
+    },
+  };
+  const wts = [worktree('wt-pair-1'), worktree('wt-pair-2')];
+  const pair = wts.map(taskIn);
+  await withStack(stack, async () => {
+    await Promise.all(pair.map((t) => ensureStackRunning(t.issue, { timeoutMs: START_MS })));
+    const ports = pair.flatMap((t) => Object.values(t.stack.services).map((s) => s.port));
+    assert.equal(new Set(ports).size, 4, 'no two services share a port');
+    for (const [i, t] of pair.entries()) {
+      const { web, api } = t.stack.services;
+      const seen = await rec(wts[i], 'web');
+      assert.deepEqual(seen.argv, [String(web.port), String(api.port)]);
+      assert.equal(seen.seen, `http://127.0.0.1:${api.port}/api`);
+      assert.equal((await rec(wts[i], 'api')).seen, String(web.port));
+    }
+    for (const t of pair) await stopStack(t.issue);
+    for (const port of ports) assert.ok(await until(() => closed(port)), `${port} is free after the stop`);
+  });
+});
+
+test('a port taken for a service that never started is given back', async () => {
+  const t = taskIn(worktree('wt-pair-fail'));
+  // Only two ports, out of every other test's range: a leaked one leaves none for the next start.
+  const from = 29200 + (process.pid % 40) * 2;
+  await withStack({
+    portRange: { from, to: from + 1 },
+    services: { web: { label: 'Web', binName: 'nope', env: { SEEN_PORT: '{port:api}' } }, api: { label: 'Api', command: 'x' } },
+  }, async () => {
+    for (let round = 0; round < 2; round++) {
+      startStack(t.issue);
+      assert.ok(await until(() => t.stack.status === 'error'));
+      assert.match(t.stack.error, /not found after building/);
+      await stopStack(t.issue);
+    }
+  });
+});
+
+test('healthAny: a 404 is an answer, a 500 is not; without it only a success counts', async () => {
+  const wt = worktree('wt-health-any');
+  writeFileSync(path.join(wt, 'code.cjs'), "const c = Number(process.argv[3]); require('http').createServer((q, r) => { r.statusCode = c; r.end(); }).listen(process.argv[2], '127.0.0.1');");
+  for (const [code, healthAny, healthy] of [[404, true, true], [500, true, false], [404, undefined, false]]) {
+    const t = taskIn(wt);
+    await withStack({ healthTimeoutMinutes: healthy ? 1 : 0.03, portRange: PORTS, services: { app: { label: 'App', command: `node code.cjs {port} ${code}`, healthAny } } }, async () => {
+      startStack(t.issue);
+      assert.ok(await until(() => t.stack.status !== 'starting', 60_000), 'the start ended');
+      assert.equal(t.stack.services.app.healthy, healthy, `${code} ${healthAny}`);
+      await stopStack(t.issue);
+    });
+  }
+});
+
+test('installFolders: a lockfile that changes in one of them installs again', async () => {
+  const wt = worktree('wt-install-folders');
+  const t = taskIn(wt);
+  const stack = { ...base(), installFolders: ['svc'] };
+  const count = () => readFileSync(path.join(wt, 'app', 'installs.txt'), 'utf8').length;
+  const cycle = async () => { await ensureStackRunning(t.issue, { timeoutMs: START_MS }); collect(wt); await stopStack(t.issue); };
+  writeFileSync(path.join(wt, 'app', 'svc', 'yarn.lock'), '1');
+  await withStack(stack, async () => {
+    await cycle();
+    await cycle();
+    assert.equal(count(), 1);
+    writeFileSync(path.join(wt, 'app', 'svc', 'yarn.lock'), '2');
+    await cycle();
+    assert.equal(count(), 2);
+  });
+});
+
+test('the validation covers what a front end and its backend declare', () => {
+  const services = { web: { command: 'x {port:api}' }, api: { command: 'y', healthAny: true } };
+  assert.equal(stackProblem({ services, installFolders: ['a', 'b/c'] }), null);
+  assert.match(stackProblem({ services: { web: services.web } }), /\{port:api\}/);
+  assert.match(stackProblem({ services: { web: { command: 'x', env: { A: '{port:nope}' } } } }), /nope/);
+  assert.match(stackProblem({ services: { web: { command: 'x', healthAny: 'yes' } } }), /healthAny/);
+  assert.match(stackProblem({ services, installFolders: ['../x'] }), /installFolders/);
+  assert.match(stackProblem({ services, installFolders: 'x' }), /installFolders/);
+  assert.match(stackProblem({ services, requireHealthy: 1 }), /requireHealthy/);
+});
+
+/** Starts a server outside this board's handles, as a crash leaves it. */
+async function orphan(wt, port) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [path.join(wt, 'srv.cjs'), 'orphan', String(port)], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
+  pids.add(child.pid);
+  await rec(wt, 'orphan');
+  return { pid: child.pid, startedAt: await localMachine().daemon.startedAt(child.pid) };
+}
+
+test('Stop ends a server a board crash left behind, and never a process that only shares its pid', async () => {
+  const wt = worktree('wt-orphan');
+  const t = taskIn(wt);
+  const process_ = await orphan(wt, PORTS.to);
+  const crashed = (process) => ({ status: 'error', error: 'The board restarted', lost: true, services: { app: { label: 'App', port: PORTS.to, healthy: false, process } } });
+  await withStack(only('node srv.cjs app {port}'), async () => {
+    t.stack = crashed({ ...process_, startedAt: 'another time' });
+    await stopStack(t.issue);
+    assert.equal(alive(process_.pid), true, 'not the process the board started: left alone');
+    t.stack = crashed(process_);
+    assert.equal(publicStack(t.stack).services.app.process, undefined);
+    await stopStack(t.issue);
+    assert.ok(await until(() => !alive(process_.pid)), 'the orphan is gone');
+  });
+});
+
+test('a started service keeps which process it is', async () => {
+  const t = taskIn(worktree('wt-process'));
+  await withStack(only('node srv.cjs app {port}'), async () => {
+    await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+    assert.ok(await until(() => t.stack.services.app.process), 'recorded');
+    const { process: p } = t.stack.services.app;
+    assert.equal(await localMachine().daemon.startedAt(p.pid), p.startedAt);
+    assert.ok(t.stack.services.app.seconds >= 0, 'and how long it took to answer');
+    await stopStack(t.issue);
+  });
+});
+
+test('requireHealthy: a server that never listens or only answers 500 is a failed start, and is stopped', async () => {
+  const wt = worktree('wt-required');
+  writeFileSync(path.join(wt, 'bad.cjs'), "const [, , port, mode] = process.argv; require('fs').writeFileSync('rec-bad.json', JSON.stringify({ pid: process.pid })); if (mode === 'mute') setInterval(() => {}, 1000); else require('http').createServer((q, r) => { r.statusCode = 500; r.end(); }).listen(port, '127.0.0.1');");
+  for (const mode of ['mute', '500']) {
+    const t = taskIn(wt);
+    const stack = { requireHealthy: true, healthTimeoutMinutes: 0.1, portRange: PORTS, services: { api: { label: 'Api', command: `node bad.cjs {port} ${mode}`, healthAny: true } } };
+    await withStack(stack, async () => {
+      await assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /no good answer from Api/);
+      assert.equal(t.stack.status, 'error', mode);
+      const { pid } = await rec(wt, 'bad');
+      assert.ok(await until(() => !alive(pid)), 'it is not left running');
+      await stopStack(t.issue);
+    });
+  }
+});
+
+test('a lost stack with healthAny is taken back only from the process the board started', async () => {
+  const wt = worktree('wt-foreign');
+  const t = taskIn(wt);
+  const process_ = await orphan(wt, PORTS.to);
+  const lost = (process) => ({ status: 'error', error: 'The board restarted', lost: true, services: { app: { label: 'App', port: PORTS.to, url: `http://127.0.0.1:${PORTS.to}`, healthy: false, process } } });
+  await withStack(only('x', { healthAny: true }), async () => {
+    for (const process of [undefined, { ...process_, startedAt: 'another time' }]) {
+      t.stack = lost(process);
+      assert.equal(await refreshStackHealth(t), false, 'somebody else answers on that port');
+      assert.equal(t.stack.status, 'error');
+    }
+    t.stack = lost(process_);
+    assert.equal(await refreshStackHealth(t), true);
+    assert.equal(t.stack.status, 'running');
+    await stopStack(t.issue);
+    assert.ok(await until(() => !alive(process_.pid)));
+  });
+});
+
+test('fixedPort: the service gets that port, and a second start is refused naming who has it', async () => {
+  const [a, b] = [taskIn(worktree('wt-fixed-a')), taskIn(worktree('wt-fixed-b'))];
+  const port = PORTS.to - 1;
+  const stack = only('node srv.cjs app {port}', { fixedPort: port, usesPorts: [PORTS.to - 2] });
+  await withStack(stack, async () => {
+    await ensureStackRunning(a.issue, { timeoutMs: START_MS });
+    assert.equal((await rec(a.worktreePath, 'app')).port, port);
+    assert.deepEqual(a.stack.services.app.usesPorts, [PORTS.to - 2]);
+    await assert.rejects(ensureStackRunning(b.issue, { timeoutMs: START_MS }), new RegExp(`port ${port} is taken by task`));
+    assert.equal(b.stack.errorCode, 'port_busy');
+    assert.deepEqual(b.stack.errorInfo, { port, who: { kind: 'task', key: `hfs#${a.issue}`, issue: a.issue, title: a.title } });
+    assert.equal(a.stack.status, 'running', 'the refused start touches nothing of the other');
+    await stopStack(a.issue);
+    await ensureStackRunning(b.issue, { timeoutMs: START_MS });
+    await rec(b.worktreePath, 'app');
+    await stopStack(b.issue);
+  });
+});
+
+test('fixedPort: another program on it, or on a port the service also uses, is a refusal too', async () => {
+  const t = taskIn(worktree('wt-fixed-other'));
+  const srv = net.createServer().listen(PORTS.to, '127.0.0.1');
+  await new Promise((resolve) => { srv.once('listening', resolve); });
+  stackHooks.portRetryMs = 10;
+  try {
+    for (const spec of [{ fixedPort: PORTS.to }, { usesPorts: [PORTS.to] }]) {
+      await withStack(only('node srv.cjs app {port}', spec), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /another program/));
+      assert.deepEqual(t.stack.errorInfo, { port: PORTS.to, who: null });
+      t.stack = null;
+    }
+    assert.ok(!existsSync(path.join(t.worktreePath, 'rec-app.json')), 'nothing was started');
+  } finally { srv.close(); }
+});
+
+test('oneAtATime: refused while another task of the project runs, whatever the port', async () => {
+  const [a, b] = [taskIn(worktree('wt-alone-a')), taskIn(worktree('wt-alone-b'))];
+  await withStack({ ...only('node srv.cjs app {port}'), oneAtATime: true }, async () => {
+    await ensureStackRunning(a.issue, { timeoutMs: START_MS });
+    await rec(a.worktreePath, 'app');
+    await assert.rejects(ensureStackRunning(b.issue, { timeoutMs: START_MS }), /once at a time/);
+    assert.equal(b.stack.errorCode, 'one_at_a_time');
+    assert.equal(b.stack.errorInfo.who.issue, a.issue);
+    await stopStack(a.issue);
+    await ensureStackRunning(b.issue, { timeoutMs: START_MS });
+    await rec(b.worktreePath, 'app');
+    await stopStack(b.issue);
+  });
+});
+
+/** What tells the board's projects apart in a compose name. */
+const HFS = createHash('sha256').update('hfs').digest('hex').slice(0, 6);
+
+test('{value:NAME} reaches the process and the stop, and nothing the board keeps', async () => {
+  const { saveValues, valuesFile } = await import('../src/recipevalues.js');
+  const t = taskIn(worktree('wt-values'));
+  assert.ok(valuesFile('hfs').startsWith(DIR), 'never the real folder');
+  const stack = only('node -e "console.log(process.env.SECRET)" && node srv.cjs app {port}', { env: { SECRET: '{value:MY_SECRET}', SEEN_PORT: '{value:MY_SECRET}' }, stopCommand: 'node stop.cjs {task} ok' });
+  await withStack(stack, async () => {
+    assert.throws(() => startStack(t.issue), (e) => e.code === 'values_missing' && e.status === 409 && e.names[0] === 'MY_SECRET');
+    assert.equal(t.stack, null);
+    saveValues('hfs', { values: { MY_SECRET: 'swordfish-4711' } });
+    await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+    assert.equal((await rec(t.worktreePath, 'app')).seen, 'swordfish-4711');
+    assert.equal(t.stack.services.app.stop.env.SECRET, '{value:MY_SECRET}');
+    saveValues('hfs', { values: { MY_SECRET: '' } });   // gone meanwhile: the stop runs all the same
+    await stopStack(t.issue);
+    assert.equal(stopLog(t.worktreePath, `hfs-wt-values-${HFS}`)[0].seen, 'unset');
+    assert.doesNotMatch(JSON.stringify(store.get(t.issue)), /swordfish/);
+  });
+});
+
+/** Docker as the board asks it: every question is answered by `answer(args)`, a text. */
+async function withDocker(answer, fn) {
+  const { dockerHooks } = await import('../src/taskdocker.js');
+  const real = dockerHooks.exec;
+  dockerHooks.exec = async (_m, args) => ({ ok: true, code: 0, stderr: '', stdout: '', ...await answer(args) });
+  try { return await fn(); } finally { dockerHooks.exec = real; }
+}
+
+/**
+ * A docker of its own on the PATH: it resolves any file to an empty project, and
+ * its `up` serves the page at once, as a container does, then goes on with its
+ * migrations for FAKE_MS and ends with FAKE_CODE.
+ */
+async function withFakeDocker(fn) {
+  const bin = path.join(DIR, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'fake.cjs'), `const args = process.argv.slice(2);
+if (args.includes('config')) { console.log(JSON.stringify({ name: args[2], services: { web: { image: 'x' } } })); return; }
+if (args.includes('down')) { require('fs').appendFileSync('down.log', String(process.env.SEEN_PORT) + ' ' + args[2] + '\\n'); return; }
+require('child_process').spawn(process.execPath, ['srv.cjs', 'app', process.env.PORT], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+const wait = setInterval(() => {
+  if (!require('fs').existsSync('rec-app.json')) return;
+  clearInterval(wait);
+  setTimeout(() => { console.log('migrations over'); process.exit(Number(process.env.FAKE_CODE)); }, Number(process.env.FAKE_MS));
+}, 50);`);
+  writeFileSync(path.join(bin, 'docker.cmd'), '@node "%~dp0fake.cjs" %*\r\n');
+  writeFileSync(path.join(bin, 'docker'), '#!/bin/sh\nexec node "$(dirname "$0")/fake.cjs" "$@"\n', { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  try { return await fn(); } finally { process.env.PATH = before; }
+}
+/** A recipe with docker, over {@link withFakeDocker}. */
+const composed = ({ code = 0, ms = 300, ...more } = {}) => only('docker compose -p {task} -f compose.yaml up -d', { portEnv: 'PORT', env: { FAKE_CODE: String(code), FAKE_MS: String(ms) }, stopCommand: 'docker compose -p {task} -f compose.yaml down', ...more });
+/** A worktree with a compose file. */
+const composeTree = (label) => { const wt = worktree(label); writeFileSync(path.join(wt, 'compose.yaml'), 'services: {}\n'); return wt; };
+
+test('a command gets none of the board own keys, with docker compose or without, nor does its stop', async () => {
+  process.env.SEEN_PORT = 'the-owner-key';
+  try {
+    await withFakeDocker(() => withDocker(() => ({}), async () => {
+      const t = taskIn(composeTree('wt-bare'));
+      await withStack(composed(), async () => {
+        await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+        const { seen, pid } = await rec(t.worktreePath, 'app');
+        assert.equal(seen, undefined);
+        t.stack = JSON.parse(JSON.stringify(t.stack));   // as after a restart
+        await stopStack(t.issue);
+        assert.equal(readFileSync(path.join(t.worktreePath, 'down.log'), 'utf8'), `undefined hfs-wt-bare-${HFS}\n`);
+        try { process.kill(pid); } catch { /* ended with its folder */ }
+      });
+    }));
+    const t = taskIn(worktree('wt-not-bare'));
+    await withStack(only('node srv.cjs app {port}', { stopCommand: 'node stop.cjs bare ok' }), async () => {
+      await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+      assert.equal((await rec(t.worktreePath, 'app')).seen, undefined);
+      await stopStack(t.issue);
+      assert.equal(stopLog(t.worktreePath, 'bare').at(-1).seen, undefined);
+    });
+  } finally { delete process.env.SEEN_PORT; }
+});
+
+test('a line with docker that cannot be read is refused, and a values file that cannot be read stops only who uses it', async () => {
+  const { valuesFile } = await import('../src/recipevalues.js');
+  const t = taskIn(composeTree('wt-unread'));
+  await withDocker(() => ({}), () => withStack(composed({ command: '@cd app && docker compose -p {task} -f compose.yaml up -d' }), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /nothing was started/)));
+  assert.equal(t.stack.errorCode, 'compose_command');
+  t.stack = null;
+  const file = valuesFile('hfs');
+  assert.ok(file.startsWith(DIR), 'never the real folder');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, 'broken');
+  try {
+    await withStack(only('node srv.cjs app {port}', { env: { A: '{value:A}' } }), () => assert.throws(() => startStack(t.issue), /not a JSON object of values/));
+    await withStack(only('node srv.cjs app {port}'), async () => { await ensureStackRunning(t.issue, { timeoutMs: START_MS }); await rec(t.worktreePath, 'app'); await stopStack(t.issue); });
+  } finally { rmSync(file); }
+});
+
+test('containers of that compose name made from another folder: the start is refused, nothing is run', async () => {
+  const { dockerHooks } = await import('../src/taskdocker.js');
+  const real = dockerHooks.exec;
+  const t = taskIn(worktree('wt-taken'));
+  dockerHooks.exec = async (_m, args) => ({ ok: true, code: 0, stderr: '', stdout: args.includes(`label=com.docker.compose.project=hfs-wt-taken-${HFS}`) ? `${t.worktreePath}\n${path.join(DIR, 'other')}\n` : '' });
+  try {
+    await withStack(composed(), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), new RegExp(`already has containers called hfs-wt-taken-${HFS}`)));
+    assert.equal(t.stack.errorCode, 'compose_taken');
+    assert.ok(!existsSync(path.join(t.worktreePath, 'rec-app.json')));
+  } finally { dockerHooks.exec = real; }
+});
+
+test('docker does not answer: a compose start is refused, nothing is run', async () => {
+  const t = taskIn(worktree('wt-silent'));
+  await withStack(composed(), async () => {
+    for (const [code, said] of [[1, 'docker_stopped'], [-1, 'docker_missing']]) {
+      await withDocker(() => ({ ok: false, code }), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /docker does not answer/));
+      assert.equal(t.stack.errorCode, said);
+      assert.ok(!existsSync(path.join(t.worktreePath, 'rec-app.json')));
+    }
+  });
+});
+
+test('a compose file that reaches out is refused right before the start, with nothing to stop', async (ctx) => {
+  try { execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' }); } catch { ctx.skip('there is no docker compose here'); return; }
+  const t = taskIn(worktree('wt-reaches'));
+  writeFileSync(path.join(t.worktreePath, 'compose.yaml'), 'services: {web: {image: lmtest-no-such-image, volumes: ["${LM_WHERE:-.}:/x"]}}\n');
+  const stack = only('docker compose -p {task} -f compose.yaml up -d --no-build', { env: { LM_WHERE: '..' }, stopCommand: 'node stop.cjs app ok' });
+  await withDocker(() => ({}), () => withStack(stack, () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /mounts something outside/)));
+  assert.deepEqual([t.stack.errorCode, t.stack.errorInfo], ['compose_outside', { file: 'compose.yaml' }]);
+  assert.deepEqual(stopLog(t.worktreePath, 'app'), []);
+});
+
+test('a launcher is started when its whole command ended well and its containers are done', async () => {
+  const askedEvery = stackHooks.containersMs;
+  const box = (name, State, policy = 'no') => ({ Id: name, Config: { Labels: { 'com.docker.compose.service': name } }, HostConfig: { RestartPolicy: { Name: policy } }, State });
+  const running = { Status: 'running', ExitCode: 0 };
+  let boxes = [];
+  const answer = (args) => ({ stdout: args[0] === 'ps' ? (args.includes('-aq') ? boxes.map((b) => b.Id).join('\n') : '') : args[0] === 'logs' ? 'relation "users" does not exist' : JSON.stringify(boxes) });
+  /** Starts it and answers how it ended and the steps it said. */
+  const go = async (label, code) => {
+    const t = taskIn(composeTree(label));
+    const died = await withStack({ ...composed({ code, ms: 2500 }), requireHealthy: true }, () => ensureStackRunning(t.issue, { timeoutMs: START_MS }).then(() => null, (e) => e.message));
+    const steps = t.log.map((l) => /^App: (.*(?:running|waiting for).*)$/.exec(l.line)?.[1]).filter(Boolean);
+    assert.ok(existsSync(path.join(t.worktreePath, 'rec-app.json')), `its page never opened: ${died}`);
+    const { pid } = await rec(t.worktreePath, 'app');
+    await stopStack(t.issue);   // its port goes back: this file has ten
+    try { process.kill(pid); } catch { /* ended with its folder */ }
+    return { t, died, steps };
+  };
+  stackHooks.containersMs = 0;
+  try {
+    await withFakeDocker(() => withDocker(answer, async () => {
+      const slow = await go('wt-launch-bad', 7);
+      assert.match(slow.died, /exited \(code 7\)/, 'the page answered all along');
+
+      let asked = 0;
+      boxes = [box('web', running, 'always'), box('migrate', running), box('db', { ...running, Health: { Status: 'starting' } })];
+      const done = withDocker((args) => {
+        if (args[0] === 'inspect' && (asked += 1) === 3) boxes = [box('web', running, 'always'), box('migrate', { Status: 'exited', ExitCode: 0 }), box('db', { ...running, Health: { Status: 'healthy' } })];
+        return answer(args);
+      }, () => go('wt-launch-good', 0));
+      const { died, steps } = await done;
+      assert.equal(died, null);
+      assert.deepEqual(steps, ['its command is still running', 'waiting for db, migrate', 'waiting for its page']);
+
+      for (const [label, state, why] of [['wt-launch-seed', { Status: 'exited', ExitCode: 1 }, /container seed ended with code 1: relation "users"/], ['wt-launch-sick', { ...running, Health: { Status: 'unhealthy' } }, /container seed is running, but its own health check fails/]]) {
+        boxes = [box('web', running, 'always'), box('seed', state)];
+        assert.match((await go(label, 0)).died, why);
+      }
+    }));
+  } finally { stackHooks.containersMs = askedEvery; }
+});
+
+test('stackProblem: fixed ports and values', () => {
+  const p = (spec, over = {}) => stackProblem({ services: { a: { command: 'x', ...spec } }, ...over });
+  assert.equal(p({ fixedPort: 3000, usesPorts: [5432], env: { A: '{value:A_1}' } }), null);
+  assert.match(p({ fixedPort: '3000' }), /fixedPort/);
+  assert.match(p({ usesPorts: [70000] }), /usesPorts/);
+  assert.match(p({ fixedPort: 3000, usesPorts: [3000] }), /dos veces/);
+  assert.match(p({ command: 'x {value:A}' }), /dentro de env/);
+  assert.match(p({}, { buildCommand: 'x {value:A}' }), /dentro de env/);
+  assert.match(p({ env: { A: '{value:no-good}' } }), /no nombra/);
 });
