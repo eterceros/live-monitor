@@ -1,4 +1,4 @@
-// «Rebase + squash» where `rewrite.test.mjs` does not go: signing with no key,
+// «Rebase + squash» where `rewrite-*.test.mjs` does not go: signing with no key,
 // an upgrade waiting, what the PR watcher makes of the forced push, an approved
 // PR, a task on a runner, and «Ready locally» turned off in the middle of one.
 // Real git against a local bare origin; GitHub is a fake `gh`.

@@ -407,7 +407,7 @@ export function idleReasons() {
     if (task.prewarm && !task.prewarm.endedAt) add(`se está precompilando en ${task.prewarm.machine}`);
     // A warning keeps the shape it has today, `{ issue, text }`, and takes the
     // project in its text like everything else. It is deliberately NOT gaining
-    // a `project` field: `upgrade.test.mjs:614` compares the whole array with
+    // a `project` field: `upgrade-board-requests.test.mjs` compares the whole array with
     // `deepEqual`, and that line is not this package's to edit.
     if (task.stack?.status === 'running') warnings.push({ issue: task.issue, text: label('el stack de HFS se parará') });
   }
