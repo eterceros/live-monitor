@@ -84,7 +84,7 @@ test('one thing to do next, for every state', () => {
   assert.equal(step({}, { ...off, level: 'needs_ai', stack: null }), 'recheck');
   assert.equal(step({}, {}, { tried: { at: 'x' } }), 'use');
   assert.equal(step(failed()), 'ai');
-  for (const code of ['port_busy', 'docker_stopped', 'trial_board_stopped', 'values_missing']) assert.equal(step(failed(code)), 'try', code);
+  for (const code of ['port_busy', 'one_at_a_time', 'docker_stopped', 'trial_board_stopped', 'values_missing']) assert.equal(step(failed(code)), 'try', code);
   assert.equal(step({ trial: { state: 'done', ok: false, cancelled: true } }), 'try');
   assert.equal(step({ trial: { state: 'installing' } }), 'stop');
   const mine = { source: 'board', stack: STACK };
@@ -110,6 +110,7 @@ test('what stops or limits a recipe is said: Docker, a fixed port, a question, a
   assert.match(sayError(s, 'port_busy', { port: 8080, who: null }), /^Otro programa.*8080/);
   assert.match(sayError(s, 'port_busy', { port: 8080, who: { kind: 'container', name: 'db-1' } }), /el contenedor db-1/);
   assert.match(notesOf(s, { notes: [{ code: 'compose_env_copied', params: { file: '.env', example: '.env.example', left: ['DB_URL'], blank: [] } }, { code: 'new_one' }] }).join(), /^[^,]*, [^,]*\.env\.example, sin valor para: DB_URL\./);
+  assert.match(sayError(s, 'one_at_a_time', { who: { kind: 'task', issue: 12 } }), /en la tarea #12\./);
   assert.match(sayError(s, 'values_missing', { names: ['A', 'B'] }), /A, B/);
   assert.equal(sayError(s, 'new_one'), null);
 });

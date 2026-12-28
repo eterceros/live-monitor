@@ -4,6 +4,7 @@ import { serviceUrl } from '../../serviceUrl.js';
 import { appState } from '../../appBand.js';
 import { useStrings } from '../../i18n/useStrings.js';
 import { fill } from '../../i18n/index.js';
+import { sayError } from '../../startRecipe.js';
 
 /** The longest «Iniciar app» stays in «Iniciando…» without hearing back from the server. */
 const SENDING_MAX_MS = 15000;
@@ -41,7 +42,8 @@ export function ServiceLink({ service, machine, className = '' }) {
  * running, and the start button with why it cannot be pressed.
  */
 export default function AppBand({ task, machine, hideStopped = false, onStartStack, onStopStack }) {
-  const t = useStrings().card.env;
+  const strings = useStrings();
+  const t = strings.card.env;
   const whyId = useId();
   const app = appState(task);
   // «Iniciar app» pressed: held as sending until the server's push changes the
@@ -77,12 +79,12 @@ export default function AppBand({ task, machine, hideStopped = false, onStartSta
     stopFailed: t.appStopFailed,
     stopped: t.appStopped,
   }[kind] ?? t.appError;
-  // The cause, in the band itself: the server's own words for a failure, ours
-  // for a restart that lost the servers (the server's text names a button by
+  // The cause, in the band itself: ours for a failure with a code we know, else
+  // the server's own words; ours too for a restart that lost the servers (the server's text names a button by
   // its old name).
   const detail = kind === 'starting' ? t.stackStarting
     : kind === 'lost' ? t.appLostDetail
-      : kind === 'error' || kind === 'stopFailed' ? (app.error ?? t.stackError) : null;
+      : kind === 'error' || kind === 'stopFailed' ? (sayError(strings.topbar.startRecipe, app.code, app.info) ?? app.error ?? t.stackError) : null;
   const striped = kind === 'starting' || kind === 'stopping';
   const action = kind === 'stopped' ? (
     <button type="button" className="btn btn-xs btn-app tc-app-start" disabled={Boolean(why) || sending}

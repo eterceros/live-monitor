@@ -31,7 +31,7 @@ const slash = (p) => p.replaceAll('\\', '/');
 const orDefault = (text) => text.replace(/^\$\{\w+:?-([^${}]*)\}$/, '$1');
 const uniq = (list) => [...new Set(list)];
 /** A path that can stand in a command as it is, in cmd and in sh. */
-const plainPath = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('-');
+export const plainPath = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('-');
 
 /** Whether a text names a server that is not this machine nor a neighbour of the same compose. */
 export function pointsAway(text) {
@@ -90,11 +90,64 @@ function portOf(p) {
 }
 
 /** Another file joined to this one: docker would fetch it, from the network even. */
-const joinsFiles = (text) => {
+export const joinsFiles = (text) => {
   const bare = text.replace(/^\s*#.*$/gm, '');
   return /(^|[\s{,])["']?include["']?\s*:/.test(bare) || /\\[xuU]/.test(bare)
-    || (/(^|[\s{,])["']?extends["']?\s*:/.test(bare) && /(^|[\s{,])["']?file["']?\s*:\s*\S+\.ya?ml/.test(bare));
+    || (/(^|[\s{,])["']?extends["']?\s*:/.test(bare) && /(^|[\s{,])["']?file["']?\s*:/.test(bare));
 };
+
+/** On unless it is written off; a variable may turn it on. */
+const isOn = (v) => (Array.isArray(v) || (v && typeof v === 'object') ? Object.keys(v).length > 0 : Boolean(v) && String(v) !== 'false');
+/** What docker gives every container: a file that drops all of them adds some back. */
+const USUAL_CAPS = /^(CAP_)?(AUDIT_WRITE|CHOWN|DAC_OVERRIDE|FOWNER|FSETID|KILL|MKNOD|NET_BIND_SERVICE|NET_RAW|SETFCAP|SETGID|SETPCAP|SETUID|SYS_CHROOT)$/i;
+/** Another container's or this machine's own, or a variable that may say so. */
+const elsewhere = (v) => /^(host$|container:)|\$/.test(String(v ?? ''));
+
+/**
+ * What a compose asks for that reaches past its own containers, into this
+ * machine: `[{ service, what }]`, empty when nothing. Paths are looked at apart.
+ */
+export function risksOf(model, names = Object.keys(model.services ?? {})) {
+  const out = [];
+  for (const service of names) {
+    const s = model.services[service];
+    const found = [
+      ...['privileged', 'devices', 'device_cgroup_rules', 'use_api_socket', 'provider', 'credential_spec', 'runtime', 'cgroup_parent'].filter((k) => isOn(s[k])),
+      ...((s.cap_add ?? []).some((c) => !USUAL_CAPS.test(c)) ? ['cap_add'] : []),
+      ...['network_mode', 'pid', 'ipc', 'uts', 'userns_mode', 'cgroup'].filter((k) => elsewhere(s[k])),
+      ...(s.security_opt ?? []).some((o) => /unconfined|disable|\$/.test(o)) ? ['security_opt'] : [],
+      ...(s.volumes_from ?? []).some(elsewhere) ? ['volumes_from'] : [],
+      ...['privileged', 'entitlements', 'ssh'].filter((k) => isOn(s.build?.[k])).map((k) => `build.${k}`),
+      ...(elsewhere(s.build?.network) ? ['build.network'] : []),
+    ];
+    for (const v of s.volumes ?? []) {
+      const source = String(v.source ?? v);
+      if (/docker(\.raw)?\.sock|docker_engine/i.test(source)) found.push('docker.sock');
+      else if (['npipe', 'cluster', 'image'].includes(v.type)) found.push(`volumes: ${v.type}`);
+      const volume = model.volumes?.[source.replace(/:.*$/, '')];
+      if (isOn(volume?.driver_opts) || (volume?.driver && volume.driver !== 'local')) found.push('driver_opts');
+    }
+    out.push(...uniq(found).map((what) => ({ service, what })));
+  }
+  return out;
+}
+
+/**
+ * The start of a command that gives each task's build a name of its own, or ''.
+ * With the name the file fixes, a build would take that tag from whoever has it:
+ * another task, or an image the person made by hand. It is piped as one more
+ * compose file, written so that cmd and sh echo the same.
+ *
+ * @param {object} model
+ * @param {string[]} [names] the services that start.
+ */
+export function ownImages(model, names = Object.keys(model.services ?? {})) {
+  const of = (n) => model.services[n];
+  const maker = new Map();
+  for (const n of names) if (of(n).build && of(n).image && !maker.has(of(n).image)) maker.set(of(n).image, n);
+  const lines = names.filter((n) => maker.has(of(n).image)).map((n) => `${n}: {image: {task}-${maker.get(of(n).image).toLowerCase()}}`);
+  return lines.length ? `echo {services: {${lines.join(', ')}}} | ` : '';
+}
 
 // ---- reading
 
@@ -227,7 +280,8 @@ async function lookAround(repoPath, one, exec) {
   for (const s of one.active) {
     for (const e of [s.spec.env_file ?? []].flat()) {
       const rel = one.inside(e.path ?? e);
-      if (!rel || (e.required ?? true) === false || has(rel) !== false || envFiles.some((x) => x.file === rel)) continue;
+      if (!rel) { envFiles.push({ outside: true }); continue; }
+      if ((e.required ?? true) === false || has(rel) !== false || envFiles.some((x) => x.file === rel)) continue;
       const example = exampleOf(rel);
       const ignored = (await exec('git', ['check-ignore', '-q', '--no-index', rel], { cwd: repoPath, timeoutMs: 10_000 })).ok;
       envFiles.push({ file: rel, example, ignored, values: example ? await read(example) : {} });
@@ -241,7 +295,7 @@ async function lookAround(repoPath, one, exec) {
 
 /** What a browser cannot call. Any other port may be written inside the page, so it stays where it is. */
 const DATABASE_PORTS = [5432, 3306, 27017, 6379, 1433, 1521, 5672];
-const DATABASE = /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|sqlserver|oracle)[\w:+]*:\/\//i;
+export const DATABASE = /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|sqlserver|oracle)[\w:+]*:\/\//i;
 /** Blank, these stop the program that reads them. */
 const NEEDED = /PASSW|SECRET|ISSUER/i;
 const PLACEHOLDER = /change|cambia|your|tu[-_ ]|example|ejemplo|xxx|todo|<|>|\$/i;
@@ -281,10 +335,13 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   const external = [];
   const shared = [];
   // A task and a trial get what git has, and docker would make an empty folder of the rest.
-  const check = (p) => {
+  const resolved = (p) => String(p).replace(/\$(?:\{(\w+)(?::?-([^${}]*))?\}|(\w+))/g, (all, a, otherwise, b) => c.dotenv[a ?? b] ?? otherwise ?? all);
+  const check = (path_) => {
+    const p = resolved(path_);
     const rel = c.inside(p);
-    if (rel === undefined) outside.push(p);
-    else if (rel && c.has(rel) === false) missing.push(rel);
+    // With a variable still in it, where it leads is not known.
+    if (!rel) outside.push(p);
+    else if (c.has(rel) === false) missing.push(rel);
   };
   const own = (kind, key) => {
     const o = c.model[kind]?.[key];
@@ -298,6 +355,7 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   for (const s of c.active) {
     if (s.spec.build) {
       check(s.spec.build.context);
+      for (const p of Object.values(s.spec.build.additional_contexts ?? {})) if (!/^service:/.test(p)) check(String(p).replace(/^\w+=/, ''));
       if (s.dockerfile && c.has(s.dockerfile) === false) missing.push(s.dockerfile);
     }
     for (const v of s.spec.volumes ?? []) {
@@ -309,7 +367,7 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
     }
     for (const key of Object.keys(s.spec.networks ?? {})) own('networks', key);
     for (const kind of ['secrets', 'configs']) {
-      for (const used of s.spec[kind] ?? []) {
+      for (const used of [...s.spec[kind] ?? [], ...s.spec.build?.[kind] ?? []]) {
         const o = c.model[kind]?.[used.source ?? used];
         if (o?.external) external.push(used.source ?? used);
         else if (o?.file) check(o.file);
@@ -319,6 +377,9 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
       if (DATABASE.test(String(value)) && pointsAway(value)) reason('compose_remote_data', { service: s.name, name });
     }
   }
+  outside.push(...c.envFiles.filter((e) => e.outside));
+  const risks = risksOf(c.model, c.active.map((s) => s.name));
+  if (risks.length) reason('compose_unsafe', { service: uniq(risks.map((r) => r.service)), what: uniq(risks.map((r) => r.what)) });
   if (missing.length) reason('compose_missing_file', { files: uniq(missing) });
   if (outside.length) reason('compose_outside', { count: uniq(outside).length });
   if (external.length) reason('compose_external', { names: uniq(external) });
@@ -328,7 +389,7 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   const dotenv = { ...c.dotenv };
   const cwd = mixed ? native.cwd ?? '.' : '.';
   const from = (file) => path.posix.relative(cwd, file);
-  for (const e of c.envFiles) {
+  for (const e of c.envFiles.filter((x) => !x.outside)) {
     // An example that names a server somewhere else is never used: that line stays out.
     const away = Object.keys(e.values).filter((n) => pointsAway(e.values[n]));
     if (!e.example || !e.ignored || !plainPath(e.file) || !plainPath(e.example)) {
@@ -373,9 +434,7 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   // ---- names the machine has one of
   const names = c.active.map((s) => s.spec.container_name).filter((n) => n && !n.includes('$'));
   if (names.length) note('compose_container_name', { names, taken: names.filter((n) => c.names.includes(n)) });
-  const images = c.active.filter((s) => s.spec.build && s.spec.image && !s.spec.image.includes('$')).map((s) => s.spec.image);
-  if (images.length) note('compose_image_name', { names: uniq(images) });
-  const alone = names.length > 0 || images.length > 0 || out.notes.some((n) => n.code === 'compose_network_name');
+  const alone = names.length > 0 || out.notes.some((n) => n.code === 'compose_network_name');
 
   // ---- what has no value
   const stores = variablesOf(JSON.stringify(c.active.filter((s) => s.role === 'db').map((s) => s.spec)));
@@ -394,9 +453,10 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   // `--wait` takes for a failure the clean end of a service nobody waits for.
   const wait = c.active.every((s) => !s.oneShot || completed.has(s.name));
   const launcher = `docker compose -p {task} -f ${from(c.file)}${c.profile ? ` --profile ${c.profile}` : ''}`;
+  const images = ownImages(c.model, c.active.map((s) => s.name));
   const service = {
     label: main.label,
-    command: `${launcher} up -d --build${wait ? ' --wait' : ''}`,
+    command: `${images}${launcher}${images && ' -f -'} up -d --build${wait ? ' --wait' : ''}`,
     stopCommand: `${launcher} down`,
     stopTimeoutSeconds: 180,
     ...(page ? { healthPath: '/' } : { healthAny: true }),

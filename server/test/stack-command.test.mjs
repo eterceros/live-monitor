@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -884,9 +884,38 @@ test('{value:NAME} reaches the process and the stop, and nothing the board keeps
     assert.equal(t.stack.services.app.stop.env.SECRET, '{value:MY_SECRET}');
     saveValues('hfs', { values: { MY_SECRET: '' } });   // gone meanwhile: the stop runs all the same
     await stopStack(t.issue);
-    assert.equal(stopLog(t.worktreePath, 'wt-values')[0].seen, 'unset');
+    assert.equal(stopLog(t.worktreePath, 'hfs-wt-values')[0].seen, 'unset');
     assert.doesNotMatch(JSON.stringify(store.get(t.issue)), /swordfish/);
   });
+});
+
+test('a docker compose command gets none of the board own environment, nor does its stop', async () => {
+  const t = taskIn(worktree('wt-bare'));
+  process.env.SEEN_PORT = 'the-owner-key';
+  try {
+    for (const [docker, seen] of [['docker {task}', undefined], ['', 'the-owner-key']]) {
+      await withStack(only(`node srv.cjs app {port} ${docker}`, { stopCommand: 'node stop.cjs bare ok' }), async () => {
+        rmSync(path.join(t.worktreePath, 'rec-app.json'), { force: true });
+        await ensureStackRunning(t.issue, { timeoutMs: START_MS });
+        assert.equal((await rec(t.worktreePath, 'app')).seen, seen);
+        t.stack = JSON.parse(JSON.stringify(t.stack));   // as after a restart
+        await stopStack(t.issue);
+        assert.equal(stopLog(t.worktreePath, 'bare').at(-1).seen, seen);
+      });
+    }
+  } finally { delete process.env.SEEN_PORT; }
+});
+
+test('containers of that compose name made from another folder: the start is refused, nothing is run', async () => {
+  const { dockerHooks } = await import('../src/taskdocker.js');
+  const real = dockerHooks.exec;
+  const t = taskIn(worktree('wt-taken'));
+  dockerHooks.exec = async (_m, args) => ({ ok: true, code: 0, stderr: '', stdout: args.includes('label=com.docker.compose.project=hfs-wt-taken') ? `${t.worktreePath}\n${path.join(DIR, 'other')}\n` : '' });
+  try {
+    await withStack(only('node srv.cjs app {port} docker {task}'), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /already has containers called hfs-wt-taken/));
+    assert.equal(t.stack.errorCode, 'compose_taken');
+    assert.ok(!existsSync(path.join(t.worktreePath, 'rec-app.json')));
+  } finally { dockerHooks.exec = real; }
 });
 
 test('stackProblem: fixed ports and values', () => {

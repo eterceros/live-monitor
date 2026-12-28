@@ -181,7 +181,7 @@ test('the hint about other projects is never clipped, and stays as «+N» on a n
 
 test('a notice shows why, names its task on the buttons and keeps them together', () => {
   const notices = read('components/kpi/AppNotices.jsx');
-  assert.match(notices, /n\.kind === 'lost' \? env\.appLostDetail : n\.error \?\? env\.stackError/);
+  assert.match(notices, /n\.kind === 'lost' \? env\.appLostDetail : sayError\([^)]*\) \?\? n\.error \?\? env\.stackError/);
   assert.match(notices, /className="kpi-notice-reason" aria-expanded=\{Boolean\(open\[n\.key\]\)\}/);
   assert.match(notices, /t\.retryStopAria : t\.stopStackAria, \{ issue: n\.task\.issue \}/);
   assert.match(notices, /<span className="kpi-notice-actions">[^]*btn-stop[^]*t\.dismiss\}/);
@@ -389,7 +389,7 @@ test('«Iniciar app» sends once: «Iniciando…» until the push changes the ba
   assert.match(band, /disabled=\{Boolean\(why\) \|\| sending\}/);
   assert.match(band, /\{sending \? t\.startSending : t\.startApp\}/);
   // The board's handler rethrows after saying the error, or the band could not tell a failure.
-  assert.match(app, /onStartStack=\{\(issue\) => api\.startStack\(activeProject, issue\)\.catch\(\(e\) => \{ say\(e\); throw e; \}\)\}/);
+  assert.match(app, /onStartStack=\{\(issue\) => api\.startStack\(activeProject, issue\)\.catch\(\(e\) => \{ sayStart\(e\); throw e; \}\)\}/);
   for (const cat of [es, en, fr, de]) assert.ok(cat.card.env.startSending);
 });
 

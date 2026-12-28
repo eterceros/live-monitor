@@ -87,6 +87,14 @@ export async function containerOnPort(machine, port) {
   } catch { return null; }
 }
 
+/** The folder outside `wt` that containers of a compose project were started from, or null. Never throws. */
+export async function composeElsewhere(machine, name, wt) {
+  try {
+    const dirs = await ids(machine, ['ps', '-a', '--filter', `label=${COMPOSE_PROJECT}=${name}`, '--format', `{{.Label "${WORKING_DIR}"}}`]);
+    return dirs.find((dir) => !within(machine, dir, wt)) ?? null;
+  } catch { return null; }
+}
+
 const mounted = (c) => (c.Mounts ?? []).filter((m) => m.Type === 'volume' && m.Name).map((m) => m.Name);
 const volumeNames = (machine) => ids(machine, ['volume', 'ls', '-q']);
 

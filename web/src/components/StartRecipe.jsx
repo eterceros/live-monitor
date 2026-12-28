@@ -499,7 +499,7 @@ export default function StartRecipe({ project, recipe, onChange, foot, onClose }
   const reasons = [...new Set((proposal.reasons ?? []).filter((r) => !r.code.startsWith('docker_')).map((r) => sayCode(s.reasons, r, s.reasons.unclear)))];
   const notes = inUse ? [] : notesOf(s, proposal);
   const fixed = ports.length > 0 ? fill(ports.length > 1 ? s.fixedPorts : s.fixedPort, { ports: ports.join(', ') })
-    : !inUse && proposal.notes?.some((n) => ['compose_container_name', 'compose_network_name'].includes(n.code)) ? s.fixedNames : null;
+    : seen?.oneAtATime ? s.fixedNames : null;
 
   return (
     <section className="start-recipe" aria-label={s.title} aria-busy={busy}>

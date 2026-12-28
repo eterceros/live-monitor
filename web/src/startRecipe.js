@@ -54,7 +54,7 @@ export const fixedPortsOf = (recipe, stack) => [...new Set([
 export const aiWorking = (ai) => ['writing', 'trying'].includes(ai?.state);
 export const trialFailed = (trial) => trial?.state === 'done' && trial.ok === false && !trial.cancelled;
 /** Reasons a trial failed that say nothing against the recipe: trying again is what helps. */
-const NOT_THE_RECIPE = /^(trial_board_stopped|port_|docker_|values_)/;
+const NOT_THE_RECIPE = /^(trial_board_stopped|one_at_a_time|compose_taken|port_|docker_|values_)/;
 
 /**
  * The one thing to do now, and so the dialog's solid button; null is to close.

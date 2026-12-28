@@ -4,7 +4,7 @@ import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';
 import { serviceEnv, fillPorts, portsNamed } from './stack-env.js';
 import { taskEnv, isTaskWorktree, composeName } from './taskenv.js';
-import { recordComposeProjects, containerOnPort } from './taskdocker.js';
+import { recordComposeProjects, containerOnPort, composeElsewhere } from './taskdocker.js';
 import { readValues, maskValues } from './recipevalues.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
@@ -292,11 +292,23 @@ const valuesToStop = (projectId) => { try { return readValues(projectId); } catc
 const fixedOf = (spec) => [spec.fixedPort, ...(spec.usesPorts ?? [])].filter((p) => p !== undefined);
 
 /**
- * The name `{task}` stands for: what compose calls this task's project. It is the
- * worktree's folder, as compose itself would name it, so the volumes are found
- * again on the next start and `taskdocker.js` knows them as the task's.
+ * The name `{task}` stands for: what compose calls this task's project. Always the
+ * same for a task, so its volumes are found again on the next start, and with the
+ * worktree's folder in it, so `taskdocker.js` knows them as the task's. The board's
+ * project goes first: two made from one template can both have a `feat-1-login`.
  */
-const projectName = (task, machine) => composeName(task.env?.COMPOSE_PROJECT_NAME ?? machine.path.basename(task.worktreePath));
+const projectName = (task, machine) => composeName(task.env?.COMPOSE_PROJECT_NAME ?? `${task.project}-${machine.path.basename(task.worktreePath)}`);
+
+/** A command the board wrote for docker compose: it names its project `{task}`. */
+const composes = (spec) => /\bdocker\b.*\{task\}/.test(spec.command ?? '');
+/** What a system and docker need to work, and says nothing of the person's accounts. */
+const NEEDED_ENV = /^(path|pathext|system(root|drive)|windir|comspec|os|te?mp|tmpdir|home|homedrive|homepath|userprofile|user(name)?|logname|computername|shell|lang|lc_\w+|tz|(local)?appdata|program(data|files|files\(x86\)|w6432)|commonprogram\w*(\(x86\))?|number_of_processors|processor_\w+|xdg_(runtime_dir|config_home)|docker_(host|context|config|cert_path|tls_verify|api_version))$/i;
+/**
+ * The rest of the board's own environment, taken out: a `${OPENAI_API_KEY:-}` in a
+ * project's compose would put the person's real key in a container. (`undefined`
+ * leaves a variable out of what a process gets. A runner's own is not the board's.)
+ */
+export const withoutOwn = () => Object.fromEntries(Object.keys(process.env).filter((k) => !NEEDED_ENV.test(k)).map((k) => [k, undefined]));
 
 /** The service names in launch order: `primary` first, then the declared order. */
 function serviceOrder(stack) {
@@ -536,6 +548,11 @@ export function startStack(issue) {
       await freeWorktree(task, machine, log, stack);
       releaseFixedPorts(key, machine);
       await claimFixedPorts(task, machine, stack);
+      if (Object.values(stack.services).some(composes)) {
+        const name = projectName(task, machine);
+        const dir = await composeElsewhere(machine, name, task.worktreePath);
+        if (dir) throw Object.assign(new Error(`docker already has containers called ${name}, started from ${dir}: remove those first`), { code: 'compose_taken', info: { name, dir } });
+      }
       // Where install, build and services run: the worktree, or a folder in it.
       const stackCwd = stack.cwd ? underWorktree(machine, task.worktreePath, stack.cwd) : task.worktreePath;
       const owned = await ownEnv(task, machine);
@@ -732,6 +749,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
       command: fill(spec.stopCommand),
       cwd,
       env,
+      ...(composes(spec) ? { bare: true } : {}),
       timeoutMs: (spec.stopTimeoutSeconds ?? DEFAULT_STOP_SECONDS) * 1000,
       machine: machine.name,
     };
@@ -739,7 +757,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   // This launch's own record. An exit can arrive after a newer start replaced
   // it (a runner's `kill` returns before the process is gone).
   const own = task.stack.services[name];
-  const handle = await machine.daemon.spawn(bin, { cwd, env: withValues(env, readValues(task.project)), args });
+  const handle = await machine.daemon.spawn(bin, { cwd, env: { ...(composes(spec) ? withoutOwn() : {}), ...withValues(env, readValues(task.project)) }, args });
   const mask = maskValues(task.project);
   // A trial keeps each service's output apart: it shows it service by service.
   const say = task.kind === 'trial'
@@ -1063,7 +1081,7 @@ async function runStopRecords(task, records, log) {
         timer.unref?.();
       });
       const res = await Promise.race([
-        machine.shell(rec.command, { cwd, env: withValues(rec.env, valuesToStop(task.project)), timeoutMs: rec.timeoutMs, signal: ctl.signal, onLine: (l) => log(`[stop ${rec.name}] ${l}`) }),
+        machine.shell(rec.command, { cwd, env: { ...(rec.bare ? withoutOwn() : {}), ...withValues(rec.env, valuesToStop(task.project)) }, timeoutMs: rec.timeoutMs, signal: ctl.signal, onLine: (l) => log(`[stop ${rec.name}] ${l}`) }),
         deadline,
       ]);
       if (res.ok) { reasons.push(null); continue; }

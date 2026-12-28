@@ -61,7 +61,7 @@ import { listAssignedIssues, repoLabels, issueOrPrRef, searchRepoUsers } from '.
 import { hasCommits, isProjectWorktree, pendingWork } from './worktree.js';
 import { checkRewrite, draftRewriteMessage, runRewrite } from './rewrite.js';
 import { startStackFresh, stopStack, publicStack, stackConfig, stackProblem } from './stack.js';
-import { machineStackHint, repoStackEvents, repoStackText, SOURCES } from './repo-stack.js';
+import { repoStackEvents, repoStackText, SOURCES } from './repo-stack.js';
 import { saveAttachment, acceptedAttachments } from './attachments.js';
 import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
@@ -822,8 +822,6 @@ async function startRecipeOf(projectId, scan = null) {
     trial: trialOf(projectId),
     ai: aiOf(projectId),
     team: await teamFile(projectId),
-    machineFile: machineStackHint(projectId),
-    guide: path.resolve(import.meta.dirname, '..', '..', 'docs', 'project-stack.md'),
   };
 }
 
@@ -876,7 +874,7 @@ const recipeRoute = (handler) => async (req, res) => {
   try {
     return await handler(project, req, res);
   } catch (e) {
-    return res.status(e.status ?? 400).json({ ...errorBody(e), ...(e.names ? { names: e.names } : {}) });
+    return res.status(e.status ?? 400).json(errorBody(e));
   }
 };
 const SR = '/api/projects/:project/start-recipe';

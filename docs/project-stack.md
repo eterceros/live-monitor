@@ -47,7 +47,7 @@ cancelled or, on the next start, if the board died halfway. With Docker missing 
 stopped it says so before trying. The first build of the images can take long: 40
 minutes are allowed when the recipe does not say.
 
-**Terminar con IA** has a model write the recipe and the board try it, up to three
+**Que la IA la prepare y la pruebe** has a model write the recipe and the board try it, up to three
 times. The model only reads a copy of the last commit. You see and accept the commands
 before anything runs, and again if a later attempt changes a command, a folder or a
 variable. It ends in a recipe that was tried, or in the reason why not.
@@ -88,6 +88,8 @@ values that look like secrets and any value the board does not show.
 - `fixedPort`: the port, when the project cannot be told one; `usesPorts`: others its
   command takes. The start is refused while something else holds one, so only one task
   at a time runs the app.
+- `oneAtATime: true`: the project fixes names the machine has one of (containers,
+  networks), so a start is refused while another task of the project runs.
 - `healthPath` (`/` by default) has to answer well. `healthAny: true`: any answer but a
   5xx counts, for an API with nothing at `/`.
 - `requireHealthy: true`: a service with no good answer within `healthTimeoutMinutes`
@@ -96,7 +98,10 @@ values that look like secrets and any value the board does not show.
 - The first service is the page Browser QA opens, and the only one shared with a phone.
 
 Docker Compose is one service, with `{task}` as the project name, so that each task has
-its own containers and data:
+its own containers and data. A command with `{task}` gets only the system's and Docker's
+variables of this machine, plus the recipe's `env`: never the keys in the board's own
+environment. An image name fixed in the file is replaced by one per task (`echo … | docker
+compose … -f -`), so that no image of yours is built over:
 
 ```json
 { "healthTimeoutMinutes": 40, "services": { "web": {

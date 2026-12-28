@@ -162,14 +162,14 @@ test('what a task cannot have for itself, or would reach outside, is left to AI'
   volumes: { data: { name: 'fixed-data' }, theirs: { external: true, name: 'theirs' }, fine: { name: 'own_fine' } }, networks: { net: { name: 'fixed-net' } }, secrets: { key: { file: 'secrets/key' } } } }, DOCKERFILES, { names: ['mine'] });
   const r = await recipe(p);
   assert.equal(r.stack, null);
-  assert.deepEqual(codes(r.reasons), ['compose_remote_data', 'compose_missing_file', 'compose_outside', 'compose_external', 'compose_shared_volume']);
-  assert.deepEqual(r.reasons[1].params.files, ['conf/a.yml', 'certs', 'made', 'secrets/key']);
+  assert.deepEqual(codes(r.reasons), ['compose_remote_data', 'compose_unsafe', 'compose_missing_file', 'compose_outside', 'compose_external', 'compose_shared_volume']);
+  assert.deepEqual(r.reasons[2].params.files, ['conf/a.yml', 'certs', 'made', 'secrets/key']);
   assert.deepEqual(r.notes, [{ code: 'compose_network_name', params: { name: 'fixed-net' } }, { code: 'compose_container_name', params: { names: ['mine'], taken: ['mine'] } }]);
   assert.doesNotMatch(JSON.stringify(r.reasons), /p4ss|remote-host/);
 });
 
 test('files joined from elsewhere are not even handed to docker', async () => {
-  for (const text of ['include:\n  - https://x.test/a.git\nservices: {}\n', 'services:\n  a:\n    extends:\n      file: ../b.yaml\n      service: b\n', '{"incl\\u0075de": ["a.yaml"]}']) {
+  for (const text of ['include:\n  - https://x.test/a.git\nservices: {}\n', 'services:\n  a:\n    extends:\n      file: ../b.yaml\n      service: b\n', 'services:\n  a:\n    extends:\n      file: ../b\n', '{"incl\\u0075de": ["a.yaml"]}']) {
     const p = project({ 'compose.yaml': { text, model: {} } });
     assert.deepEqual(codes((await recipe(p)).reasons), ['compose_include'], text);
     assert.ok(!p.calls.some((c) => c.includes(' config ')), text);
@@ -209,7 +209,37 @@ test('a name the machine has one of means one task at a time', async () => {
   const of = async (more) => (await recipe(project({ 'compose.yaml': { services: { web: web(['${P:-80}:80'], more) } } }, DOCKERFILES))).stack.oneAtATime;
   assert.equal(await of({}), undefined);
   assert.equal(await of({ container_name: 'x' }), true);
-  assert.equal(await of({ image: 'x:1' }), true);
+  assert.equal(await of({ image: 'x:1' }), undefined, 'an image gets a name per task');
+});
+
+test('what would reach into this machine is left to AI, said by name', async () => {
+  const of = async (more, top = {}) => {
+    const r = await recipe(project({ 'compose.yaml': { services: { web: web(['80:80'], more) }, ...top } }, { ...DOCKERFILES, 'data/x': '' }));
+    return r.stack ? null : r.reasons.map((x) => x.params.what?.join() ?? x.code).join();
+  };
+  const volume = (source, type = 'bind') => ({ volumes: [{ type, source, target: '/x' }] });
+  assert.equal(await of({ privileged: true }), 'privileged');
+  assert.equal(await of({ privileged: '${P:-true}' }), 'privileged');
+  for (const k of ['network_mode', 'pid', 'ipc']) assert.equal(await of({ [k]: 'host' }), k);
+  assert.equal(await of({ network_mode: '${MODE:-bridge}' }), 'network_mode');
+  assert.equal(await of({ devices: [{ source: '/dev/sda', target: '/dev/sda' }] }), 'devices');
+  assert.equal(await of({ cap_add: ['SYS_ADMIN'] }), 'cap_add');
+  assert.equal(await of({ security_opt: ['seccomp:unconfined'] }), 'security_opt');
+  assert.equal(await of({ volumes_from: ['container:theirs'] }), 'volumes_from');
+  assert.equal(await of(volume('/var/run/docker.sock')), 'docker.sock,compose_outside');
+  assert.equal(await of(volume('all', 'volume'), { volumes: { all: { name: 'own_all', driver_opts: { type: 'none', o: 'bind', device: '/' } } } }), 'driver_opts');
+  assert.equal(await of(volume('${HOME}/.ssh')), 'compose_outside');
+  assert.equal(await of(volume('${DATA:-../../else}')), 'compose_outside');
+  assert.equal(await of({ env_file: [{ path: '../../else/.env' }] }), 'compose_outside');
+  assert.equal(await of({ build: { context: 'web', dockerfile: 'Dockerfile', additional_contexts: { all: '/' } } }), 'compose_outside');
+  assert.equal(await of({ ...volume('${DATA:-./data}'), cap_drop: ['ALL'], cap_add: ['NET_BIND_SERVICE'], security_opt: ['no-new-privileges:true'], network_mode: 'service:web' }), null);
+});
+
+test('an image name the file fixes becomes one per task, also where it is reused', async () => {
+  const p = project({ 'compose.yaml': { services: { web: web(['80:80'], { image: 'shop/web:1' }), api: api({ image: 'shop/api:1' }), seed: { image: 'shop/api:1' }, db: { image: 'postgres:17' } } } }, DOCKERFILES);
+  const { command, stopCommand } = (await recipe(p)).stack.services.web;
+  assert.equal(command, 'echo {services: {web: {image: {task}-web}, api: {image: {task}-api}, seed: {image: {task}-api}}} | docker compose -p {task} -f compose.yaml -f - up -d --build');
+  assert.equal(stopCommand, 'docker compose -p {task} -f compose.yaml down');
 });
 
 test('pointsAway', () => {
