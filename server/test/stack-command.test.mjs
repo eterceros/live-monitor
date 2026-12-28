@@ -855,6 +855,21 @@ test('fixedPort: another program on it, or on a port the service also uses, is a
   } finally { srv.close(); }
 });
 
+test('oneAtATime: refused while another task of the project runs, whatever the port', async () => {
+  const [a, b] = [taskIn(worktree('wt-alone-a')), taskIn(worktree('wt-alone-b'))];
+  await withStack({ ...only('node srv.cjs app {port}'), oneAtATime: true }, async () => {
+    await ensureStackRunning(a.issue, { timeoutMs: START_MS });
+    await rec(a.worktreePath, 'app');
+    await assert.rejects(ensureStackRunning(b.issue, { timeoutMs: START_MS }), /once at a time/);
+    assert.equal(b.stack.errorCode, 'one_at_a_time');
+    assert.equal(b.stack.errorInfo.who.issue, a.issue);
+    await stopStack(a.issue);
+    await ensureStackRunning(b.issue, { timeoutMs: START_MS });
+    await rec(b.worktreePath, 'app');
+    await stopStack(b.issue);
+  });
+});
+
 test('{value:NAME} reaches the process and the stop, and nothing the board keeps', async () => {
   const { saveValues, valuesFile } = await import('../src/recipevalues.js');
   const t = taskIn(worktree('wt-values'));

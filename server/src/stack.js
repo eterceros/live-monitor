@@ -36,7 +36,7 @@ const reserved = new Map();   // machine name -> Set<port>
  * have shared an entry.
  */
 const children = new Map();
-/** Ports a recipe fixes, while its stack holds them: `<machine>:<port>` -> { key, task }. */
+/** Ports a recipe fixes, while its stack holds them, and projects that run once at a time: `<machine>:<port or project>` -> { key, task }. */
 const claims = new Map();
 /** Task keys whose stack is being built right now. */
 const starting = new Set();
@@ -209,6 +209,7 @@ export function stackProblem(stack) {
     if (stack[key] !== undefined && !str(stack[key])) return `${key} debe ser un texto no vacío`;
   }
   if (stack.requireHealthy !== undefined && typeof stack.requireHealthy !== 'boolean') return 'requireHealthy debe ser true o false';
+  if (stack.oneAtATime !== undefined && typeof stack.oneAtATime !== 'boolean') return 'oneAtATime debe ser true o false';
   if (stack.installFolders !== undefined) {
     if (!Array.isArray(stack.installFolders)) return 'installFolders debe ser una lista de carpetas';
     for (const dir of stack.installFolders) if (badRelativeDir(dir)) return `installFolders ${badRelativeDir(dir)}`;
@@ -384,12 +385,14 @@ export function releasePorts(machine, ports) {
   for (const p of ports) taken.delete(p);
 }
 
+const nameOf = (task) => (task.kind === 'trial' ? { kind: 'trial', project: task.project }
+  : { kind: 'task', key: keyOf(task), issue: task.issue, title: task.title ?? null });
+
 /** Who holds a port, as far as the board knows: a task, a trial, a container, or null. */
 async function holderOf(machine, port, claim) {
   const task = claim?.task ?? store.all().find((t) => (t.machine ?? 'local') === machine.name
     && Object.values(t.stack?.services ?? {}).some((s) => s.port === port || s.usesPorts?.includes(port)));
-  if (task?.kind === 'trial') return { kind: 'trial', project: task.project };
-  if (task) return { kind: 'task', key: keyOf(task), issue: task.issue, title: task.title ?? null };
+  if (task) return nameOf(task);
   const name = await containerOnPort(machine, port);
   return name ? { kind: 'container', name } : null;
 }
@@ -402,6 +405,17 @@ const WHO = { task: (w) => `task ${w.key}`, trial: (w) => `a trial of ${w.projec
  */
 async function claimFixedPorts(task, machine, stack) {
   const key = keyOf(task);
+  if (stack.oneAtATime) {
+    // Names the machine has one of (containers, images): not even with other ports.
+    const at = `${machine.name}:${task.project}`;
+    const other = claims.get(at)?.task ?? store.all().find((t) => t !== task && t.project === task.project
+      && (t.machine ?? 'local') === machine.name && ['running', 'starting', 'stopping'].includes(t.stack?.status));
+    if (other) {
+      const who = nameOf(other);
+      throw Object.assign(new Error(`${WHO[who.kind](who)} has this project started, and its recipe runs once at a time: stop that first`), { code: 'one_at_a_time', info: { who } });
+    }
+    claims.set(at, { key, task });
+  }
   for (const port of Object.values(stack.services).flatMap(fixedOf)) {
     const at = `${machine.name}:${port}`;
     const claim = claims.get(at);
@@ -424,7 +438,8 @@ function releaseFixedPorts(key, machine) {
   for (const [at, claim] of claims) {
     if (claim.key !== key) continue;
     claims.delete(at);
-    releasePorts(machine, [Number(at.slice(at.lastIndexOf(':') + 1))]);
+    const port = Number(at.slice(at.indexOf(':') + 1));
+    if (port) releasePorts(machine, [port]);
   }
 }
 

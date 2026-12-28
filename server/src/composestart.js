@@ -239,6 +239,8 @@ async function lookAround(repoPath, one, exec) {
 
 // ---- the recipe
 
+/** What a browser cannot call. Any other port may be written inside the page, so it stays where it is. */
+const DATABASE_PORTS = [5432, 3306, 27017, 6379, 1433, 1521, 5672];
 const DATABASE = /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|sqlserver|oracle)[\w:+]*:\/\//i;
 /** Blank, these stop the program that reads them. */
 const NEEDED = /PASSW|SECRET|ISSUER/i;
@@ -346,8 +348,6 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   const uses = [];
   const text = JSON.stringify(c.active.map((s) => s.spec));
   const timesUsed = (name) => (text.match(new RegExp(`\\$\\{?${name}\\b`, 'g')) ?? []).length;
-  const pageText = JSON.stringify(c.active.filter((s) => s.role === 'front' || s.role === 'proxy').map((s) => s.spec));
-  const callsHost = /(localhost|127\.0\.0\.1):(\d|\$)/.test(pageText.replace(/"healthcheck":\{.*?\}(,|\})/g, ''));
   const numberOf = (p) => p.number ?? (Number(dotenv[p.name]) || null);
   const mine = main.ports.find((p) => !p.odd && [80, 8080, 3000].includes(p.target)) ?? main.ports.find((p) => !p.odd);
   if (!mine) reason('compose_no_port');
@@ -361,8 +361,8 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
         else spec.fixedPort = number;
         if (p.loopback) note('compose_loopback');
         uses.push(...(p.more ?? []));
-      } else if (p.name && timesUsed(p.name) === 1 && (!number || s.role !== 'back' || (page?.role === 'proxy' || pageText.includes(`//${s.name}:`)) && !callsHost)) {
-        env[p.name] = '0';   // docker picks a free one: nobody outside looks for it
+      } else if (p.name && timesUsed(p.name) === 1 && DATABASE_PORTS.includes(p.target)) {
+        env[p.name] = '0';   // docker picks a free one: no page talks to a database
       } else if (number) uses.push(number, ...(p.more ?? []));
     }
   }
@@ -375,6 +375,7 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   if (names.length) note('compose_container_name', { names, taken: names.filter((n) => c.names.includes(n)) });
   const images = c.active.filter((s) => s.spec.build && s.spec.image && !s.spec.image.includes('$')).map((s) => s.spec.image);
   if (images.length) note('compose_image_name', { names: uniq(images) });
+  const alone = names.length > 0 || images.length > 0 || out.notes.some((n) => n.code === 'compose_network_name');
 
   // ---- what has no value
   const stores = variablesOf(JSON.stringify(c.active.filter((s) => s.role === 'db').map((s) => s.spec)));
@@ -409,6 +410,9 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
     ...(mixed ? native : {}),
     ...(build ? { buildCommand: build } : {}),
     healthTimeoutMinutes: MINUTES,
+    // `--wait` says nothing of a service with no health check: the board asks its address.
+    requireHealthy: true,
+    ...(alone ? { oneAtATime: true } : {}),
     primary: mixed ? native.primary ?? Object.keys(native.services)[0] : 'web',
     services: mixed ? { compose: service, ...native.services } : { web: service },
   };

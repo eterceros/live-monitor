@@ -79,7 +79,7 @@ test('ports written as numbers, ranges and objects are fixed; a port nobody name
 test('the port of an API the page calls from the browser stays where the page looks for it', async () => {
   const model = (url) => ({ services: { web: web(['${WEB_PORT:-3000}:3000'], { environment: { API: url } }), api: api({ ports: ['${API_PORT:-3001}:3001'] }) } });
   assert.deepEqual((await recipe(project({ 'compose.yaml': model('http://localhost:3001') }, DOCKERFILES))).fixedPorts, [3001]);
-  assert.deepEqual((await recipe(project({ 'compose.yaml': model('http://api:3001') }, DOCKERFILES))).fixedPorts, []);
+  assert.deepEqual((await recipe(project({ 'compose.yaml': model('http://api:3001') }, DOCKERFILES))).fixedPorts, [3001], 'its address may be written in the page');
 });
 
 test('a published proxy is the page; one in front of an API alone is not the page of a front it lacks', async () => {
@@ -203,6 +203,13 @@ test('no page and no front: the API alone; no docker, docker stopped, no compose
   assert.deepEqual([missing.how, codes(missing.reasons)], [null, ['docker_missing']]);
   const none = await recipe(project({}, DOCKERFILES));
   assert.deepEqual([none.compose.files, none.how, none.reasons], [[], null, []]);
+});
+
+test('a name the machine has one of means one task at a time', async () => {
+  const of = async (more) => (await recipe(project({ 'compose.yaml': { services: { web: web(['${P:-80}:80'], more) } } }, DOCKERFILES))).stack.oneAtATime;
+  assert.equal(await of({}), undefined);
+  assert.equal(await of({ container_name: 'x' }), true);
+  assert.equal(await of({ image: 'x:1' }), true);
 });
 
 test('pointsAway', () => {
