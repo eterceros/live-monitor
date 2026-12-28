@@ -699,14 +699,14 @@ function dispatchSystem(message, ctx) {
     case 'task_started':
       if (message.ambient) break;
       onEvent?.({
-        kind: 'task_started', taskId: message.task_id, toolUseId: message.tool_use_id ?? null,
+        kind: 'task_started', taskId: message.task_id, runId: message.run_id ?? null, toolUseId: message.tool_use_id ?? null,
         description: message.description, background: message.is_backgrounded === true,
         taskType: message.task_type ?? null,
       });
       break;
     case 'task_progress':
       onEvent?.({
-        kind: 'task_progress', taskId: message.task_id, toolUseId: message.tool_use_id ?? null,
+        kind: 'task_progress', taskId: message.task_id, runId: message.run_id ?? null, toolUseId: message.tool_use_id ?? null,
         description: message.description, lastTool: message.last_tool_name ?? null,
         summary: message.summary ?? null,
       });
@@ -714,7 +714,7 @@ function dispatchSystem(message, ctx) {
     case 'task_notification':
       if (message.ambient) break;
       onEvent?.({
-        kind: 'task_done', taskId: message.task_id, toolUseId: message.tool_use_id ?? null,
+        kind: 'task_done', taskId: message.task_id, runId: message.run_id ?? null, toolUseId: message.tool_use_id ?? null,
         status: message.status, summary: message.summary ?? '', outputFile: message.output_file ?? null,
       });
       break;
@@ -785,27 +785,51 @@ function phasePrompt(text, sessionId) {
  * `task_started`/`task_notification` for the same transition is unspecified.
  * Ambient entries (watchers, `skip_transcript` work) are not activity and are
  * skipped here, exactly as `dispatchSystem` skips them.
+ *
+ * A resumed task keeps its id and gets a new run. `runs` (task id → its latest
+ * run) outlives the task: run ids sort, as plain strings, in the order the runs
+ * opened, so a frame of an earlier run is late and must neither end the newer
+ * run nor bring a finished task back. Without a run id nothing is late.
+ *
+ * The level lists background tasks only, so it also drops a foreground one.
+ * That is kept on purpose: a foreground task blocks the turn (or the listed
+ * background agent) that started it, and that is what holds the channel. Kept
+ * here after a lost notification, it would hold a finished phase until the cap.
  */
-function trackTasks(message, tasks, toolNames) {
+function trackTasks(message, tasks, toolNames, runs) {
   if (message.type !== 'system') return;
   // `tasks` maps id → «is a subagent». A task of unknown type counts as a
   // command: the seal rule only bends for work known to be a subagent.
   const isAgent = (t, was) => was || t.task_type === 'local_agent' || t.task_type === 'agent'
     || Boolean(t.subagent_type) || SUBAGENT_TOOLS.includes(toolNames?.get(t.tool_use_id));
+  const isLate = ({ task_id: id, run_id: run }) => Boolean(run) && runs.has(id) && run < runs.get(id);
+  const remember = ({ task_id: id, run_id: run }) => { if (run) runs.set(id, run); };
   switch (message.subtype) {
     case 'background_tasks_changed': {
       const before = new Map(tasks);
       tasks.clear();
       for (const t of message.tasks ?? []) {
-        if (!t?.ambient && t?.task_id) tasks.set(t.task_id, isAgent(t, before.get(t.task_id) ?? false));
+        if (t?.ambient || !t?.task_id) continue;
+        // A row of an earlier run says nothing about the newer one: it stays as it was.
+        if (isLate(t) && !before.has(t.task_id)) continue;
+        if (!isLate(t)) remember(t);
+        tasks.set(t.task_id, isAgent(t, before.get(t.task_id) ?? false));
       }
       break;
     }
-    case 'task_started':
-      if (!message.ambient && message.task_id) tasks.set(message.task_id, isAgent(message, false));
+    case 'task_started': {
+      const { task_id: id, run_id: run } = message;
+      if (message.ambient || !id || isLate(message)) break;
+      // The level can name a run before its `task_started`: by now it may be over.
+      if (run && run === runs.get(id) && !tasks.has(id)) break;
+      remember(message);
+      tasks.set(id, isAgent(message, tasks.get(id) ?? false));
       break;
+    }
     case 'task_notification':
-      if (!message.ambient && message.task_id) tasks.delete(message.task_id);
+      if (message.ambient || !message.task_id || isLate(message)) break;
+      remember(message);
+      tasks.delete(message.task_id);
       break;
     default:
       break;
@@ -916,6 +940,7 @@ export async function runClaude({
   let results = 0;
   let openTurn = false;    // a turn is in flight (`init` opens one, `result` closes it)
   const tasks = new Map();   // task id → is a subagent (see `trackTasks`)
+  const runs = new Map();    // task id → its latest run, kept after the task ends
   const net = createSealNet();   // the later results that may replace a sealed waiting sentence
   let grace = null;
   let settle = null;       // the short wait for the turn that follows an owed report
@@ -1072,7 +1097,7 @@ export async function runClaude({
       // (the result of our own interrupt) does not touch the answer.
       if (graceFired) continue;
       if (message.user_message_uuid !== undefined || message.user_message_uuids !== undefined) sawStamp = true;
-      trackTasks(message, tasks, ctx.toolNames);
+      trackTasks(message, tasks, ctx.toolNames, runs);
       net.observe(message, tasks);
       if (message.type === 'system' && message.subtype === 'init') openTurn = true;
       if (message.type === 'result') {
