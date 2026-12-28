@@ -16,6 +16,7 @@ import {
   gitBusyReason, gitMutex, movingReason, isPublished, carryMarks, hasNoVerification, startRewriteResolution, refreshBranchStatus, restoreInterruptedRebase,
   tunedSession, withInfraRetries, markRunning, mayPush, assertMayPush, mergeHooks, ghGateHooks, noGitHubWriteHooks,
 } from './pipeline.js';
+import { withStaleLockRecovery } from './stalelock.js';
 import { combineMessages, completeMessage, parseMessage, MESSAGE_MAX } from './squashmessage.js';
 
 /**
@@ -73,7 +74,9 @@ async function inspect(task, { mine = false } = {}) {
   const on = (await git(['symbolic-ref', '--quiet', 'HEAD'])).stdout.trim();
   if (on !== `refs/heads/${branch}`) throw refuse('other_branch', `the worktree is not on ${branch}`);
 
-  const fetched = await machine.exec('git', ['fetch', 'origin', '--prune'], { cwd, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' } });
+  const fetched = await withStaleLockRecovery(machine, cwd, () => machine.exec('git', ['fetch', 'origin', '--prune'], {
+    cwd, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
+  }));
   if (!fetched.ok) throw refuse('fetch_failed', `could not read origin: ${fetched.stderr.trim().split('\n').pop()}`);
 
   const head = await resolveRef(machine, cwd, 'HEAD');

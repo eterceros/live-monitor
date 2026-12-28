@@ -2,6 +2,7 @@ import { machineFor, requireProject } from './machine.js';
 import { shared } from './inflight.js';
 import { assertPushIdentity } from './gh-account.js';
 import { fetchRetry, gitError } from './gitfetch.js';
+import { withStaleLockRecovery } from './stalelock.js';
 import { canTrash, moveToTrash, reapTrash, clearHeavyDirs, trashHooks } from './trash.js';
 
 /**
@@ -93,9 +94,9 @@ const branchInflight = new Map();   // project | project:force -> in-flight fetc
 
 /** Brings origin's refs up to date from a worktree. Null, or why it could not. */
 export async function fetchOrigin(machine, cwd) {
-  const r = await fetchRetry(() => machine.exec('git', ['fetch', 'origin', '--prune'], {
+  const r = await withStaleLockRecovery(machine, cwd, () => fetchRetry(() => machine.exec('git', ['fetch', 'origin', '--prune'], {
     cwd, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
-  }));
+  })));
   return r.ok ? null : gitError(r) || 'git fetch failed';
 }
 
@@ -103,7 +104,7 @@ async function fetchBranches(project) {
   const cached = branchCaches.get(project) ?? EMPTY;
   const m = machineFor('local', project);
   const repo = m.repoPath;
-  await m.exec('git', ['fetch', 'origin', '--prune'], { cwd: repo, timeoutMs: 3 * 60 * 1000 });
+  await withStaleLockRecovery(m, repo, () => m.exec('git', ['fetch', 'origin', '--prune'], { cwd: repo, timeoutMs: 3 * 60 * 1000 }));
   const r = await m.exec('git', [
     'for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes/origin',
   ], { cwd: repo, timeoutMs: 60_000 });
@@ -274,7 +275,7 @@ export async function createWorktree(machine, branch, { onLine, adopt = false, b
     throw new Error(`${wtPath} exists but is not a worktree of this project: delete it by hand and try again`);
   }
 
-  const fetch = await machine.exec('git', ['fetch', 'origin'], { cwd: repo, onLine });
+  const fetch = await withStaleLockRecovery(machine, repo, () => machine.exec('git', ['fetch', 'origin'], { cwd: repo, onLine }), { onLine });
   if (!fetch.ok) {
     // No `origin` at all makes the fetch fail; say that instead of git's text.
     const state = await classifyRepoState(machine, base);
@@ -286,10 +287,10 @@ export async function createWorktree(machine, branch, { onLine, adopt = false, b
   // rather than cutting a second one. Local branch wins; otherwise track the
   // remote. If neither is there any more, fall through to a fresh branch.
   if (adopt) {
-    const attach = await localBranchExists(machine, branch)
+    // Asked again on a retry: an add that failed on the config lock leaves the branch behind.
+    const r = await withStaleLockRecovery(machine, repo, async () => machine.exec('git', await localBranchExists(machine, branch)
       ? ['worktree', 'add', wtPath, branch]
-      : ['worktree', 'add', '--track', '-b', branch, wtPath, `origin/${branch}`];
-    const r = await machine.exec('git', attach, { cwd: repo, onLine });
+      : ['worktree', 'add', '--track', '-b', branch, wtPath, `origin/${branch}`], { cwd: repo, onLine }), { onLine });
     if (r.ok) {
       onLine?.(`worktree adopting the existing branch ${branch}`);
       return wtPath;
@@ -297,9 +298,9 @@ export async function createWorktree(machine, branch, { onLine, adopt = false, b
     onLine?.(`could not adopt ${branch} (${r.stderr.trim().split('\n').pop()}); creating it from origin/${base}`);
   }
 
-  const add = await machine.exec('git', [
+  const add = await withStaleLockRecovery(machine, repo, () => machine.exec('git', [
     'worktree', 'add', wtPath, '-b', branch, `origin/${base}`,
-  ], { cwd: repo, onLine });
+  ], { cwd: repo, onLine }), { onLine });
   if (!add.ok) {
     if (/already exists/.test(add.stderr)) {
       const retry = await machine.exec('git', ['worktree', 'add', wtPath, branch], { cwd: repo, onLine });
@@ -339,7 +340,7 @@ export async function ensureDetachedWorktree(machine, base, dirName, { onLine } 
     throw new Error(`${wtPath} exists but is not a worktree of this project: delete it by hand and try again`);
   }
 
-  const fetch = await machine.exec('git', ['fetch', 'origin', base], { cwd: repo, onLine });
+  const fetch = await withStaleLockRecovery(machine, repo, () => machine.exec('git', ['fetch', 'origin', base], { cwd: repo, onLine }), { onLine });
   if (!fetch.ok) throw new Error(`git fetch failed: ${fetch.stderr}`);
 
   // A registration whose folder is gone makes `worktree add` refuse the path.
@@ -365,7 +366,7 @@ export async function ensureDetachedWorktree(machine, base, dirName, { onLine } 
  * @returns {Promise<{moved: boolean, note: string|null, head: {branch: string|null, sha: string|null}}>}
  */
 export async function refreshDetachedWorktree(machine, wtPath, base) {
-  const fetch = await machine.exec('git', ['fetch', 'origin', base], { cwd: wtPath });
+  const fetch = await withStaleLockRecovery(machine, wtPath, () => machine.exec('git', ['fetch', 'origin', base], { cwd: wtPath }));
   await machine.exec('git', ['update-index', '-q', '--refresh'], { cwd: wtPath });
   const status = await machine.exec('git', [RO, 'status', '--porcelain', '--untracked-files=no'], { cwd: wtPath });
   const dirty = !status.ok || status.stdout.trim() !== '';
@@ -435,9 +436,9 @@ export async function pushBranch(machine, wtPath, branch, { onLine, integrate = 
   // Pushed as the project's GitHub account, or not at all (`gh-account.js`).
   // Only a local worktree can be asked; a runner's paths are not this machine's.
   if (machine.kind === 'local') await assertPushIdentity(wtPath);
-  const push = () => machine.exec('git', ['push', '-u', 'origin', branch], {
+  const push = () => withStaleLockRecovery(machine, wtPath, () => machine.exec('git', ['push', '-u', 'origin', branch], {
     cwd: wtPath, onLine, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
-  });
+  }), { onLine, evenIfOk: true });
   const r = await push();
   if (r.ok) return { merged: false, remoteOnly: [] };
   if (!integrate || !PUSH_DIVERGED.test(r.stderr ?? '')) throw new Error(`git push failed: ${r.stderr}`);
@@ -475,9 +476,9 @@ export async function remoteOnlyCommits(machine, wtPath, branch) {
  * the commits and files involved: the person decides, nothing is overwritten.
  */
 async function integrateRemoteBranch(machine, wtPath, branch, { onLine, replaceOwn = false } = {}) {
-  const fetched = await machine.exec('git', ['fetch', 'origin', branch], {
+  const fetched = await withStaleLockRecovery(machine, wtPath, () => machine.exec('git', ['fetch', 'origin', branch], {
     cwd: wtPath, onLine, timeoutMs: 3 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' },
-  });
+  }), { onLine });
   if (!fetched.ok) throw new Error(`git push failed: rejected, and fetching origin/${branch} failed: ${lastLine(fetched)}`);
   // Origin still has what this branch was before a rewrite: merging it would
   // bring back, twice, the commits that were rebased or squashed.
@@ -1183,7 +1184,7 @@ export function dirtyPaths(dirtyLines) {
  * reads it as "everything is still to push".
  */
 export async function fetchBranch(machine, cwd, branch, { onLine } = {}) {
-  const r = await machine.exec('git', ['fetch', 'origin', branch], { cwd, onLine, ...GIT_WRITE });
+  const r = await withStaleLockRecovery(machine, cwd, () => machine.exec('git', ['fetch', 'origin', branch], { cwd, onLine, ...GIT_WRITE }), { onLine });
   if (r.ok) return { ok: true, missing: false };
   if (/couldn't find remote ref/i.test(r.stderr)) return { ok: true, missing: true };
   throw new Error(`git fetch origin ${branch} failed: ${lastLine(r)}`);
@@ -1239,7 +1240,7 @@ export async function fastForwardTo(machine, wtPath, branch, { discardLocal = fa
       : `could not advance ${branch} to origin/${branch} (diverged branches or local changes in the way): ${lastLine(r)}`);
   }
 
-  const up = await machine.exec('git', ['branch', `--set-upstream-to=origin/${branch}`, branch], { cwd: wtPath, ...GIT_WRITE });
+  const up = await withStaleLockRecovery(machine, wtPath, () => machine.exec('git', ['branch', `--set-upstream-to=origin/${branch}`, branch], { cwd: wtPath, ...GIT_WRITE }), { onLine });
   if (!up.ok) onLine?.(`could not set origin/${branch} as upstream: ${lastLine(up)}`);
 
   const after = await resolveRef(machine, wtPath, 'HEAD');
