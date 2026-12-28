@@ -201,7 +201,7 @@ function Trial({ s, trial, builds, docker }) {
             const name = serviceTitle(v.name, v.label);
             return (
               <li key={v.name} className={v.ok === null ? '' : v.ok ? 'is-ok' : 'is-failed'}>
-                <span><Icon name={v.ok === null ? 'hourglass' : v.ok ? 'check-circle' : 'x-circle'} /> {v.ok ? answered(name, v.seconds) : fill(v.ok === null ? x.waiting : x.silent, { name })}</span>
+                <span><Icon name={v.ok === null ? 'hourglass' : v.ok ? 'check-circle' : 'x-circle'} /> {v.ok ? answered(name, v.seconds) : fill(v.ok === null ? x.waitingFor[v.waiting?.code] ?? x.waiting : x.silent, { name, list: v.waiting?.names?.join(', ') })}</span>
                 {v.ok === false && v.log?.length > 0 && <Log label={fill(x.log, { name })} lines={v.log} />}
               </li>
             );
@@ -222,7 +222,14 @@ function AiLoop({ s, ai }) {
   const now = ai.state === 'review' ? (again ? a.reviewAgain : a.review) : ai.state === 'writing' && ai.attempt > 1 ? a.fixing : a.now[ai.state];
   const tried = ['trying', 'done', 'failed'].includes(ai.state) && ai.trial;
   const result = tried && <Trial s={s} trial={ai.trial} builds={Boolean(ai.stack?.buildCommand)} docker={usesDocker(ai.stack)} />;
-  if (ai.state === 'done') return result;
+  // Its own words, as plain text: they are not the board's, and nothing in them is a link.
+  const warns = ['review', 'done', 'failed'].includes(ai.state) && ai.warnings?.length > 0 && (
+    <div className="start-recipe-warnings">
+      <p><Icon name="bot" /> {a.warnings}</p>
+      <ul>{ai.warnings.map((x, i) => <li key={i}>{x}</li>)}</ul>
+    </div>
+  );
+  if (ai.state === 'done') return <>{result}{warns}</>;
   return (
     <>
       <div className={`start-recipe-trial${ai.state === 'failed' ? ' is-failed' : ''}`}>
@@ -236,6 +243,7 @@ function AiLoop({ s, ai }) {
         {ai.reason && ai.code !== 'trial' && <Log label={a.why} lines={[ai.reason]} />}
       </div>
       {result}
+      {warns}
     </>
   );
 }

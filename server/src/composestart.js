@@ -1,5 +1,6 @@
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { DATABASE, insideOf, joinsFiles, ONE_SHOT, pointsAway, risksOf } from './composecheck.js';
 import { run } from './exec.js';
 import { secretsIn } from './recipefile.js';
 
@@ -24,7 +25,6 @@ const STORE = /(postgres|pgvector|postgis|mysql|mariadb|mongo|redis|valkey|mssql
 const TOOL = /(grafana|tempo|loki|lgtm|otel|opentelemetry|prometheus|jaeger|zipkin|mailpit|mailhog|smtp|adminer|phpmyadmin|pgadmin|k6|playwright|toxiproxy|keycloak|ollama|storybook)/i;
 const PROXY = /(^|[-_/])(nginx|caddy|traefik|haproxy|envoy|httpd|proxy|gateway|edge|ingress)($|[-_])/i;
 const FRONT = /(^|[-_])(web|webapp|front|frontend|fe|ui|client|spa|portal|dashboard)($|[-_])/i;
-const ONE_SHOT = /(^|[-_])(migrat\w*|migrar\w*|seed\w*|init|setup|tests?|semilla)($|[-_])/i;
 
 const slash = (p) => p.replaceAll('\\', '/');
 /** `${NAME:-x}` says x when nobody sets it. */
@@ -32,15 +32,6 @@ const orDefault = (text) => text.replace(/^\$\{\w+:?-([^${}]*)\}$/, '$1');
 const uniq = (list) => [...new Set(list)];
 /** A path that can stand in a command as it is, in cmd and in sh. */
 export const plainPath = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('-');
-
-/** Whether a text names a server that is not this machine nor a neighbour of the same compose. */
-export function pointsAway(text) {
-  const local = (host) => !host.includes('.') || /^(127\.|0\.0\.0\.0$)|(^|\.)(localhost|local|test|internal)$/i.test(host);
-  const hosts = [...String(text).matchAll(/:\/\/(?:[^/\s@"']*@)?([\w.-]+)/g)].map((m) => m[1]);
-  const bare = /^([\w-]+(?:\.[\w-]+)+)(?::\d+)?$/.exec(String(text).trim());
-  if (bare && (/^\d+(\.\d+){3}$/.test(bare[1]) || /\.[a-z]{2,}$/i.test(bare[1]))) hosts.push(bare[1]);
-  return hosts.some((h) => !local(h));
-}
 
 /** `NAME=value` lines, quotes off. */
 function envLines(text) {
@@ -89,49 +80,6 @@ function portOf(p) {
   return { ...at, number: from, more: range[2] ? Array.from({ length: Math.min(200, Number(range[2]) - from) }, (_, i) => from + 1 + i) : [] };
 }
 
-/** Another file joined to this one: docker would fetch it, from the network even. */
-export const joinsFiles = (text) => {
-  const bare = text.replace(/^\s*#.*$/gm, '');
-  return /(^|[\s{,])["']?include["']?\s*:/.test(bare) || /\\[xuU]/.test(bare)
-    || (/(^|[\s{,])["']?extends["']?\s*:/.test(bare) && /(^|[\s{,])["']?file["']?\s*:/.test(bare));
-};
-
-/** On unless it is written off; a variable may turn it on. */
-const isOn = (v) => (Array.isArray(v) || (v && typeof v === 'object') ? Object.keys(v).length > 0 : Boolean(v) && String(v) !== 'false');
-/** What docker gives every container: a file that drops all of them adds some back. */
-const USUAL_CAPS = /^(CAP_)?(AUDIT_WRITE|CHOWN|DAC_OVERRIDE|FOWNER|FSETID|KILL|MKNOD|NET_BIND_SERVICE|NET_RAW|SETFCAP|SETGID|SETPCAP|SETUID|SYS_CHROOT)$/i;
-/** Another container's or this machine's own, or a variable that may say so. */
-const elsewhere = (v) => /^(host$|container:)|\$/.test(String(v ?? ''));
-
-/**
- * What a compose asks for that reaches past its own containers, into this
- * machine: `[{ service, what }]`, empty when nothing. Paths are looked at apart.
- */
-export function risksOf(model, names = Object.keys(model.services ?? {})) {
-  const out = [];
-  for (const service of names) {
-    const s = model.services[service];
-    const found = [
-      ...['privileged', 'devices', 'device_cgroup_rules', 'use_api_socket', 'provider', 'credential_spec', 'runtime', 'cgroup_parent'].filter((k) => isOn(s[k])),
-      ...((s.cap_add ?? []).some((c) => !USUAL_CAPS.test(c)) ? ['cap_add'] : []),
-      ...['network_mode', 'pid', 'ipc', 'uts', 'userns_mode', 'cgroup'].filter((k) => elsewhere(s[k])),
-      ...(s.security_opt ?? []).some((o) => /unconfined|disable|\$/.test(o)) ? ['security_opt'] : [],
-      ...(s.volumes_from ?? []).some(elsewhere) ? ['volumes_from'] : [],
-      ...['privileged', 'entitlements', 'ssh'].filter((k) => isOn(s.build?.[k])).map((k) => `build.${k}`),
-      ...(elsewhere(s.build?.network) ? ['build.network'] : []),
-    ];
-    for (const v of s.volumes ?? []) {
-      const source = String(v.source ?? v);
-      if (/docker(\.raw)?\.sock|docker_engine/i.test(source)) found.push('docker.sock');
-      else if (['npipe', 'cluster', 'image'].includes(v.type)) found.push(`volumes: ${v.type}`);
-      const volume = model.volumes?.[source.replace(/:.*$/, '')];
-      if (isOn(volume?.driver_opts) || (volume?.driver && volume.driver !== 'local')) found.push('driver_opts');
-    }
-    out.push(...uniq(found).map((what) => ({ service, what })));
-  }
-  return out;
-}
-
 /**
  * The start of a command that gives each task's build a name of its own, or ''.
  * With the name the file fixes, a build would take that tag from whoever has it:
@@ -165,11 +113,13 @@ async function readOne(repoPath, file, fronts, exec) {
   let model;
   try { model = JSON.parse(r.stdout); } catch { return fail('compose_unreadable'); }
 
+  const within = insideOf(repoPath);
   const inside = (p) => {
     if (typeof p !== 'string' || p.includes('$')) return null;
     if (/^[\w+.-]{2,}:\/\/|^git@/.test(p)) return undefined;
-    const rel = path.relative(repoPath, path.resolve(repoPath, path.dirname(file), p));
-    return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? undefined : slash(rel) || '.';
+    const full_ = path.resolve(repoPath, path.dirname(file), p);
+    // A link that leaves the repository is outside too; what git has is asked by the path as written.
+    return within(full_) ? slash(path.relative(repoPath, full_)) || '.' : undefined;
   };
   const built = new Set(Object.values(model.services ?? {}).filter((s) => s.build && s.image).map((s) => s.image));
   const services = Object.entries(model.services ?? {}).map(([name, s]) => {
@@ -295,7 +245,13 @@ async function lookAround(repoPath, one, exec) {
 
 /** What a browser cannot call. Any other port may be written inside the page, so it stays where it is. */
 const DATABASE_PORTS = [5432, 3306, 27017, 6379, 1433, 1521, 5672];
-export const DATABASE = /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|sqlserver|oracle)[\w:+]*:\/\//i;
+/** Known databases and where they keep their data: with nothing mounted there, `down` ends it. */
+const KEEPS_IN = [
+  [/(^|\/)(postgres|postgis|pgvector|timescaledb(-ha)?)(:|@|$)/i, /\/postgres|pgdata|\$/i],
+  [/(^|\/)(mysql|mariadb|percona)(-server)?(:|@|$)/i, /lib\/mysql|\$/i],
+  [/(^|\/)mongo(db)?(:|@|$)/i, /\/data|\$/i],
+  [/mssql/i, /mssql|\$/i],
+];
 /** Blank, these stop the program that reads them. */
 const NEEDED = /PASSW|SECRET|ISSUER/i;
 const PLACEHOLDER = /change|cambia|your|tu[-_ ]|example|ejemplo|xxx|todo|<|>|\$/i;
@@ -359,11 +315,12 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
       if (s.dockerfile && c.has(s.dockerfile) === false) missing.push(s.dockerfile);
     }
     for (const v of s.spec.volumes ?? []) {
-      const source = orDefault(String(v.source ?? (typeof v === 'string' ? v : v.target ?? '').replace(/:(?!-)[^}]*$/, '')));
+      const source = resolved(v.source ?? (typeof v === 'string' ? v : v.target ?? '').replace(/:(?!-)[^}]*$/, ''));
       // No source and no `source:target` text: a volume without a name, which is each task's own.
-      if (v.type === 'tmpfs' || (!v.source && !/:/.test(v.target ?? v))) continue;
+      if (v.type === 'tmpfs' || (!v.source && !/[:$]/.test(v.target ?? v))) continue;
+      // Uninterpolated, docker calls `${X:-c:/Users}` a volume: what is not declared is a path.
       if (c.model.volumes?.[source]) own('volumes', source);
-      else if (v.type === 'bind' || /^[./~]/.test(source)) check(source.startsWith('~') ? '/~' : source);
+      else check(source.startsWith('~') ? '/~' : source);
     }
     for (const key of Object.keys(s.spec.networks ?? {})) own('networks', key);
     for (const kind of ['secrets', 'configs']) {
@@ -379,6 +336,8 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
   }
   outside.push(...c.envFiles.filter((e) => e.outside));
   const risks = risksOf(c.model, c.active.map((s) => s.name));
+  // Compose reads these from `.env`, and they change what starts.
+  risks.push(...Object.keys(c.dotenv).filter((n) => /^COMPOSE_(?!PROJECT_NAME$|FILE$)/.test(n)).map((what) => ({ service: '.env', what })));
   if (risks.length) reason('compose_unsafe', { service: uniq(risks.map((r) => r.service)), what: uniq(risks.map((r) => r.what)) });
   if (missing.length) reason('compose_missing_file', { files: uniq(missing) });
   if (outside.length) reason('compose_outside', { count: uniq(outside).length });
@@ -464,6 +423,11 @@ export function composeRecipe(compose, { front = null, native = null, filled = [
     ...(Object.keys(env).length ? { env } : {}),
   };
   if (!page && !mixed) note('compose_api_only');
+  const loses = c.active.filter((s) => {
+    const [, dir] = KEEPS_IN.find(([image]) => image.test(orDefault(String(s.spec.image ?? '')))) ?? [];
+    return dir && !(s.spec.volumes ?? []).some((v) => (v.source || /:/.test(String(v))) && dir.test(String(v.target ?? v)));
+  }).map((s) => s.name);
+  if (loses.length) note('compose_data_lost', { names: loses });
   out.how = mixed ? 'mixed' : 'compose';
   const build = [...steps, ...(mixed && native.buildCommand ? [native.buildCommand] : [])].join(' && ');
   out.stack = {

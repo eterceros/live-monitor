@@ -112,5 +112,8 @@ test('what stops or limits a recipe is said: Docker, a fixed port, a question, a
   assert.match(notesOf(s, { notes: [{ code: 'compose_env_copied', params: { file: '.env', example: '.env.example', left: ['DB_URL'], blank: [] } }, { code: 'new_one' }] }).join(), /^[^,]*, [^,]*\.env\.example, sin valor para: DB_URL\./);
   assert.match(sayError(s, 'one_at_a_time', { who: { kind: 'task', issue: 12 } }), /en la tarea #12\./);
   assert.match(sayError(s, 'values_missing', { names: ['A', 'B'] }), /A, B/);
+  assert.equal(sayError(s, 'compose_unsafe', { service: 'db', what: 'privileged', file: 'compose.yaml' }), 'El archivo de Docker pide permisos sobre este equipo que el tablero no da (privileged): compose.yaml.');
+  assert.match(sayError(s, 'compose_shared_volume', { names: ['shop'], file: 'c' }), /: shop\.$/);
+  assert.match(sayError(s, 'compose_runner', { name: 'taller' }), /no en taller/);
   assert.equal(sayError(s, 'new_one'), null);
 });

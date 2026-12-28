@@ -1,6 +1,7 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DATABASE, joinsFiles, ownImages, plainPath, pointsAway, risksOf } from './composestart.js';
+import { insideOf, joinsFiles, reachOf } from './composecheck.js';
+import { ownImages, plainPath } from './composestart.js';
 import { run } from './exec.js';
 import { withoutOwn } from './stack.js';
 
@@ -171,38 +172,6 @@ const settings = (model) => JSON.stringify([model.volumes, model.networks, model
 /** Whether a value the board hides decides one of them: nobody could say what it does. */
 const hidden = (model) => new RegExp(`${VALUE}|•`).test(settings(model));
 
-/** Why a resolved compose reaches out of its project, or null. `inside(path)`: whether it stays in the folder. */
-function reach(model, inside) {
-  const [risk] = risksOf(model);
-  if (risk) return `the service ${risk.service} uses ${risk.what}`;
-  for (const [name, v] of Object.entries(model.volumes ?? {})) {
-    if (v?.external || (v?.name && v.name !== `${TASK}_${name}`)) return `the volume ${name} has a name of its own or is external: it could be somebody else's data`;
-  }
-  for (const [name, n] of Object.entries(model.networks ?? {})) if (n?.external) return `the network ${name} is external`;
-  for (const kind of ['secrets', 'configs']) {
-    for (const [name, o] of Object.entries(model[kind] ?? {})) {
-      if (o?.external) return `${kind} ${name} is external`;
-      if (o?.file && !inside(o.file)) return `${kind} ${name} is a file outside the project`;
-    }
-  }
-  for (const [name, s] of Object.entries(model.services ?? {})) {
-    if (s.external_links?.length) return `the service ${name} uses external_links`;
-    for (const v of s.volumes ?? []) {
-      if (v.type === 'bind' ? !inside(v.source) : !['volume', 'tmpfs'].includes(v.type)) return `the service ${name} mounts something outside the project at ${v.target}`;
-      if (v.type === 'volume' && v.source && !Object.hasOwn(model.volumes ?? {}, v.source)) return `the service ${name} mounts a volume it does not declare`;
-    }
-    for (const e of s.env_file ?? []) if (!inside(e.path ?? e)) return `the service ${name} reads an env_file outside the project`;
-    if (s.build) {
-      const { context, dockerfile, additional_contexts: more } = s.build;
-      if (!inside(context) || (dockerfile && !inside(path.resolve(context, dockerfile)))) return `the service ${name} is built from outside the project`;
-      if (Object.values(more ?? {}).some((c) => !/^(docker-image:\/\/|service:)/.test(c) && !inside(c))) return `the service ${name} is built with a folder outside the project`;
-    }
-    const away = Object.entries(s.environment ?? {}).find(([, value]) => DATABASE.test(String(value)) && pointsAway(value));
-    if (away) return `the service ${name} uses a database of another machine (${away[0]})`;
-  }
-  return null;
-}
-
 /** The machine's things that a compose holds under one name. */
 function fixedOf(model, given) {
   const own = (text) => String(text).includes(TASK) || given.some((n) => String(text).includes(n));
@@ -228,10 +197,12 @@ function fixedOf(model, given) {
  * @returns {Promise<{ stack: object } | { problem: string }>}
  */
 export async function guardRecipe({ oneAtATime: _said, ...stack }, dir, { links = [], exec = run } = {}) {
+  const within = insideOf(dir);
   const inside = (file) => {
-    if (typeof file !== 'string' || !path.isAbsolute(file)) return false;
+    if (!within(file)) return false;
+    // Windows may have a link of the repository as a plain file.
     const rel = path.relative(dir, file).replaceAll('\\', '/');
-    return !leaves(rel) && !links.some((l) => rel === l || rel.startsWith(`${l}/`));
+    return !links.some((l) => rel === l || rel.startsWith(`${l}/`));
   };
   const packages = await packagesOf(dir);
   for (const { at, command, cwd } of commandsOf(stack)) {
@@ -272,7 +243,7 @@ export async function guardRecipe({ oneAtATime: _said, ...stack }, dir, { links 
       models.push(other.model);
     }
     for (const m of models) {
-      const why = hidden(m) ? 'a hidden value decides a name, a folder or a port in it' : reach(m, inside);
+      const why = hidden(m) ? 'a hidden value decides a name, a folder or a port in it' : reachOf(m, inside, TASK)?.why;
       if (why) return no(why);
     }
     // A command that writes the .env that compose reads could change what was just looked at.

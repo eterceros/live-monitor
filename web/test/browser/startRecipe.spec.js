@@ -541,3 +541,17 @@ test('importing: the path gives way to how the app starts', async ({ page }) => 
   await press(page, 'Importar');
   await expect(page.locator('#closed')).toBeVisible();
 });
+
+test('the AI\'s warnings are its own words, never a link; a docker service says what it waits for', async ({ page }) => {
+  const warnings = ['The login needs https://example.com, <b>not</b> set up'];
+  await open(page, { get: recipe({ ai: loop({ state: 'review', stack: AI_STACK, hash: 'a1', warnings }) }, NEEDS_AI) });
+  const box = page.locator('.start-recipe-warnings');
+  await expect(box).toContainText('Lo que la IA avisa');
+  await expect(box.locator('li')).toHaveText(warnings);
+  await expect(box.locator('a, b')).toHaveCount(0);
+  const waiting = (names) => trial({ state: 'starting', services: [{ name: 'web', label: 'web', ok: null, seconds: null, log: [], waiting: names ? { code: 'containers', names } : { code: 'command' } }] });
+  await open(page, { get: recipe({ trial: waiting(['migrate', 'db']) }) });
+  await expect(page.locator('.start-recipe-answers')).toContainText('web: esperando a migrate, db');
+  await open(page, { get: recipe({ trial: waiting() }) });
+  await expect(page.locator('.start-recipe-answers')).toContainText('sus comandos todavía no terminan');
+});

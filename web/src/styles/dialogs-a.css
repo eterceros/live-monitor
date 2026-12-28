@@ -210,6 +210,8 @@
 .start-recipe textarea { font-family: var(--font-mono); font-size: var(--fs-sm); resize: vertical; }
 
 /* One trial: its phases while it runs, then how each service answered. */
+.start-recipe-warnings { display: grid; gap: 6px; padding-left: 12px; border-left: 3px solid var(--line); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.start-recipe-warnings ul { display: grid; gap: 4px; padding-left: 18px; list-style: disc; font-style: italic; }
 .start-recipe-trial { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-3); }
 .start-recipe-trial.is-ok { border-color: var(--ok-border); }
 .start-recipe-trial.is-failed { border-color: var(--danger-border); }

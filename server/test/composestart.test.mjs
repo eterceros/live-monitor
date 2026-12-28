@@ -8,7 +8,8 @@ import { removeTreeReported } from './teardown.mjs';
 /** Docker is never run: each file's model is what `docker compose config` would answer. */
 const DIR = mkdtempSync(path.join(tmpdir(), 'hfsmon-compose-'));
 process.env.HFSMON_DATA_DIR = path.join(DIR, 'data');
-const { readCompose, composeRecipe, pointsAway } = await import('../src/composestart.js');
+const { readCompose, composeRecipe } = await import('../src/composestart.js');
+const { pointsAway } = await import('../src/composecheck.js');
 after(() => removeTreeReported('composestart', DIR));
 
 const FRONT = [{ dir: 'web', label: 'web' }];
@@ -61,7 +62,8 @@ test('a compose with the page and a port in a variable: one service, the board g
     label: 'web', command: 'docker compose -p {task} -f compose.yaml up -d --build --wait', stopCommand: 'docker compose -p {task} -f compose.yaml down',
     stopTimeoutSeconds: 180, healthPath: '/', env: { WEB_PORT: '{port}', DB_PORT: '0' },
   } });
-  assert.deepEqual(codes(r.notes), ['compose_loopback']);
+  assert.deepEqual(codes(r.notes), ['compose_loopback', 'compose_data_lost'], 'a volume with no name goes with `down`');
+  assert.deepEqual(r.notes[1].params, { names: ['db'] });
   assert.ok(p.calls.filter((c) => c.startsWith('docker')).every((c) => /^docker (ps|compose -f \S+ config) /.test(c)), 'only reads');
 });
 

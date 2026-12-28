@@ -4,7 +4,8 @@ import { machineOf, machineViewFor } from './machine.js';
 import { isRunnerOffline } from './runner-client.js';
 import { serviceEnv, fillPorts, portsNamed } from './stack-env.js';
 import { taskEnv, isTaskWorktree, composeName } from './taskenv.js';
-import { recordComposeProjects, containerOnPort, composeElsewhere } from './taskdocker.js';
+import { recordComposeProjects, containerOnPort, composeElsewhere, composeOwes } from './taskdocker.js';
+import { checkStart } from './composecheck.js';
 import { readValues, maskValues } from './recipevalues.js';
 import { configSectionFor, projectOf } from './projects.js';
 import { config } from './config.js';
@@ -296,11 +297,15 @@ const fixedOf = (spec) => [spec.fixedPort, ...(spec.usesPorts ?? [])].filter((p)
  * same for a task, so its volumes are found again on the next start, and with the
  * worktree's folder in it, so `taskdocker.js` knows them as the task's. The board's
  * project goes first: two made from one template can both have a `feat-1-login`.
+ * Its hash goes last: `a-b` with `c` and `a` with `b-c` read the same.
  */
-const projectName = (task, machine) => composeName(task.env?.COMPOSE_PROJECT_NAME ?? `${task.project}-${machine.path.basename(task.worktreePath)}`);
+const projectName = (task, machine) => composeName(task.env?.COMPOSE_PROJECT_NAME
+  ?? `${task.project}-${machine.path.basename(task.worktreePath)}-${createHash('sha256').update(task.project).digest('hex').slice(0, 6)}`);
 
 /** A command the board wrote for docker compose: it names its project `{task}`. */
 const composes = (spec) => /\bdocker\b.*\{task\}/.test(spec.command ?? '');
+/** One of those that leaves nothing in front: its end is the end of its last step. */
+const launches = (spec) => composes(spec) && /^(echo [^|]*\| *)?docker\b/.test(spec.command.split('&&').at(-1).trim());
 /** What a system and docker need to work, and says nothing of the person's accounts. */
 const NEEDED_ENV = /^(path|pathext|system(root|drive)|windir|comspec|os|te?mp|tmpdir|home|homedrive|homepath|userprofile|user(name)?|logname|computername|shell|lang|lc_\w+|tz|(local)?appdata|program(data|files|files\(x86\)|w6432)|commonprogram\w*(\(x86\))?|number_of_processors|processor_\w+|xdg_(runtime_dir|config_home)|docker_(host|context|config|cert_path|tls_verify|api_version))$/i;
 /**
@@ -549,6 +554,8 @@ export function startStack(issue) {
       releaseFixedPorts(key, machine);
       await claimFixedPorts(task, machine, stack);
       if (Object.values(stack.services).some(composes)) {
+        // Its environment and its files are only looked at here, not on another machine.
+        if (machine.kind !== 'local') throw Object.assign(new Error(`a recipe with docker compose -p {task} runs only on the board's own machine, not on ${machine.name}`), { code: 'compose_runner', info: { name: machine.name } });
         const name = projectName(task, machine);
         const dir = await composeElsewhere(machine, name, task.worktreePath);
         if (dir) throw Object.assign(new Error(`docker already has containers called ${name}, started from ${dir}: remove those first`), { code: 'compose_taken', info: { name, dir } });
@@ -722,6 +729,9 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   const fill = (text) => fillPorts(String(text), port, ports).replaceAll('{task}', projectName(task, machine));
   const tag = (spec.label ?? name).toLowerCase();
   const cwd = spec.cwd ? underWorktree(machine, stackCwd, spec.cwd) : stackCwd;
+  const full = { ...(composes(spec) ? withoutOwn() : {}), ...withValues(env, readValues(task.project)) };
+  // Before anything is written down: what is refused has nothing to stop.
+  if (composes(spec)) await checkStart(machine, { command: fill(spec.command), cwd, env: full, root: task.worktreePath, signal: task.signal });
   let bin;
   let args = [];
   if (spec.command !== undefined) {
@@ -757,7 +767,7 @@ async function launch(task, machine, name, spec, port, log, extra, stack, stackC
   // This launch's own record. An exit can arrive after a newer start replaced
   // it (a runner's `kill` returns before the process is gone).
   const own = task.stack.services[name];
-  const handle = await machine.daemon.spawn(bin, { cwd, env: { ...(composes(spec) ? withoutOwn() : {}), ...withValues(env, readValues(task.project)) }, args });
+  const handle = await machine.daemon.spawn(bin, { cwd, env: full, args });
   const mask = maskValues(task.project);
   // A trial keeps each service's output apart: it shows it service by service.
   const say = task.kind === 'trial'
@@ -831,10 +841,10 @@ async function stopOrphans(machine, services, held, log) {
  * looks more often: it tells the person the seconds), and how much longer the
  * other services of a trial are waited for once one of them ended.
  */
-export const stackHooks = { pollMs: 3000, trialPollMs: 500, trialRestMs: 30_000, stopGraceMs: 5000, portRetryMs: 500 };
+export const stackHooks = { pollMs: 3000, trialPollMs: 500, trialRestMs: 30_000, containersMs: 2000, stopGraceMs: 5000, portRetryMs: 500 };
 
 /** Whether a service ended while it should be up: a launcher with a `stopCommand` may exit 0. */
-const died = (svc, spec) => Boolean(svc?.exited) && !(spec.stopCommand !== undefined && svc.exitCode === 0);
+const died = (svc, spec) => Boolean(svc?.failed) || Boolean(svc?.exited) && !(spec.stopCommand !== undefined && svc.exitCode === 0);
 
 /**
  * Throws when a service ended while the stack was starting. Whatever answers on
@@ -849,7 +859,25 @@ function assertStillStarting(task, stack) {
   for (const [name] of dead) Object.assign(task.stack.services[name], { healthy: false, seconds: null });
   const [name, spec] = dead[0];
   const svc = task.stack.services[name];
+  if (svc.failed) throw new Error(`${spec.label ?? name}: ${svc.failed}`);
   throw new Error(`${spec.label ?? name} exited (code ${svc.exitCode}) while the stack was starting; its log says why (port ${svc.port} may have been taken)`);
+}
+
+/**
+ * What a docker compose service still has to do before its page counts, as
+ * `{ code: 'command' | 'containers', names }`, or null. A page can answer while
+ * the command is still at its migrations, or while a seed fails beside it: what
+ * failed is written in `svc.failed`.
+ */
+async function stillToDo(task, svc, spec) {
+  if (!composes(spec)) return null;
+  if (launches(spec) && !svc.exited) return { code: 'command' };
+  const machine = hostOf(task);
+  if (Date.now() - (svc.askedAt ?? 0) < stackHooks.containersMs) return svc.waiting ?? null;
+  const { failed, pending } = await composeOwes(machine, projectName(task, machine)).catch(() => ({ pending: ['docker'] }));
+  svc.askedAt = Date.now();
+  if (failed) svc.failed = failed;
+  return pending.length ? { code: 'containers', names: pending } : null;
 }
 
 /**
@@ -866,7 +894,13 @@ async function waitHealthy(task, log, stack) {
     for (const [name, spec] of [...pending]) {
       task.signal?.throwIfAborted();
       const svc = task.stack.services[name];
-      const up = await answers(svc, spec);
+      const step = await stillToDo(task, svc, spec);
+      if (JSON.stringify(step) !== JSON.stringify(svc.waiting ?? null)) {
+        svc.waiting = step;
+        log(`${spec.label}: ${!step ? 'waiting for its page' : step.code === 'command' ? 'its command is still running' : `waiting for ${step.names.join(', ')}`}`);
+        store.touch(task);
+      }
+      const up = !step && await answers(svc, spec);
       // After asking, not before: the answer counts only if ours is still alive.
       if (!trial) assertStillStarting(task, stack);
       else if (died(svc, spec)) {

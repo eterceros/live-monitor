@@ -167,6 +167,7 @@ function restored(projectId, { repoPath, worktreeRoot, worktreePath, createdAt, 
 /** Per service: it answered (`seconds`), it did not (null), or it was never asked (undefined). */
 const verdicts = (services) => Object.entries(services ?? {}).map(([name, svc]) => ({
   name, label: svc.label ?? name, ok: svc.seconds === undefined ? null : svc.seconds !== null, seconds: svc.seconds ?? null,
+  ...(svc.seconds === undefined && svc.waiting ? { waiting: svc.waiting } : {}),
 }));
 
 /**

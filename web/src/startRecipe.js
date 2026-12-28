@@ -54,7 +54,7 @@ export const fixedPortsOf = (recipe, stack) => [...new Set([
 export const aiWorking = (ai) => ['writing', 'trying'].includes(ai?.state);
 export const trialFailed = (trial) => trial?.state === 'done' && trial.ok === false && !trial.cancelled;
 /** Reasons a trial failed that say nothing against the recipe: trying again is what helps. */
-const NOT_THE_RECIPE = /^(trial_board_stopped|one_at_a_time|compose_taken|port_|docker_|values_)/;
+const NOT_THE_RECIPE = /^(trial_board_stopped|one_at_a_time|compose_(taken|runner)|port_|docker_|values_)/;
 
 /**
  * The one thing to do now, and so the dialog's solid button; null is to close.
@@ -147,7 +147,9 @@ export const envAsRead = (env, stored) => envToText(env).replace(/\{value:[^{}]+
 export function sayError(s, code, info) {
   const { names, who, ...rest } = info ?? {};
   const holder = who && sayCode(s.holders, { code: who.kind, params: who });
-  return sayCode(s.errors, { code: code === 'port_busy' && holder ? 'port_busy_by' : code, params: { ...rest, who: holder, list: names?.join(', ') } });
+  return sayCode(s.errors, { code: code === 'port_busy' && holder ? 'port_busy_by' : code, params: { ...rest, who: holder, list: names?.join(', ') } })
+    // What a compose file asks for is said the same whether it was read or about to start.
+    ?? (code?.startsWith('compose_') ? sayCode(s.reasons, { code, params: info, file: info?.file }) : null);
 }
 
 /** Why a trial failed: the board's reasons in the reader's language, else as the process said it. */
