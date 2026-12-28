@@ -142,7 +142,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
   }, [stopError]);
   // The task on screen now: a refusal that arrives late is not another task's.
   const shownTask = useRef(null);
-  shownTask.current = `${task.project}#${task.issue}`;
+  const taskKey = `${task.project}#${task.issue}`;
+  shownTask.current = taskKey;
   const stopping = busy && (stopSent || Boolean(info?.stopping));
   const stop = async () => {
     const { project, issue } = task;
@@ -465,7 +466,8 @@ function QaPanelBody({ task, onClose, onStartStack, maximized = false, onMaximiz
         )}
 
         {info?.phone && (results || qa?.ui !== false) && (
-          <QaPhone key={shownTask.current} task={task} info={info} busy={busy} stopping={stopping} onStarted={setInfo} onStop={stop} />
+          <QaPhone key={taskKey} task={task} info={info} busy={busy} stopping={stopping} onStop={stop}
+            onStarted={(r) => { if (shownTask.current === taskKey) setInfo(r); }} />
         )}
 
         {plan && (

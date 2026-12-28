@@ -68,7 +68,9 @@ test('asked by keyboard with the setting off, stopped without a dialog, and the 
   await expect(page.locator('.qa-run')).toHaveText('Run again');
   await expect(page.locator('.qa-stop')).toHaveCount(0);
   await page.keyboard.press('Enter');
-  await expect(row(page).getByRole('alert')).toContainText('It was stopped before it finished');
+  // The person's own stop is told, not raised as an error.
+  await expect(row(page)).toContainText('It was stopped before it finished');
+  await expect(row(page).getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(button(page)).toHaveText('Capture on phone');
   await expect(button(page)).toBeFocused();

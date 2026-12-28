@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import Icon from './Icon.jsx';
 import SegmentedBar from './SegmentedBar.jsx';
 import { DateStamp } from './Stamp.jsx';
@@ -27,6 +27,10 @@ export default function QaPhone({ task, info, busy, stopping, onStarted, onStop 
   const { auto, blocked, codeChanged, testedCommit, appRunning } = info.phone;
   const { running = null, result = null, error = null } = info.qa?.replay ?? {};
 
+  // A refusal speaks of the moment of the click: it goes when that changes.
+  const active = Boolean(running);
+  useEffect(() => setRefused(null), [active, busy]);
+
   const take = () => {
     setSending(true);
     setRefused(null);
@@ -42,6 +46,8 @@ export default function QaPhone({ task, info, busy, stopping, onStarted, onStop 
         : blocked && (w.blocked[blocked] ?? w.failed);
   const { stepsDone: done = 0, stepsTotal: total = 0 } = running ?? result ?? {};
   const all = done === total;
+  // The person's own stop is news, not an error.
+  const stopped = !refused && error?.code === 'stopped';
   const failure = refused ?? (error && (w.errors[error.code] ?? w.failed));
   const technical = (detail) => detail && (
     <details className="qa-phone-detail"><summary>{w.detail}</summary><code>{detail}</code></details>
@@ -59,7 +65,7 @@ export default function QaPhone({ task, info, busy, stopping, onStarted, onStop 
           {!running && result && (
             <p className={`qa-phone-${result.status}`}>
               <Icon name={result.status === 'complete' ? 'check-circle' : 'alert-triangle'} />{' '}
-              <b>{result.status === 'complete' && all ? plural(total, w.complete)
+              <b>{total === 0 ? w.phone : result.status === 'complete' && all ? plural(total, w.complete)
                 : fill(result.stoppedAt ? w.stoppedAt : w.some, { n: done, total, step: result.stoppedAt })}</b>
               {result.at && <span className="muted"> · <DateStamp ts={result.at} /></span>}
             </p>
@@ -76,7 +82,7 @@ export default function QaPhone({ task, info, busy, stopping, onStarted, onStop 
           </div>
         )}
         {!running && result && technical(result.detail)}
-        {!running && failure && <p className="sp-error" role="alert">{failure}{result && ` ${w.earlier}`}</p>}
+        {!running && failure && <p className={stopped ? undefined : 'sp-error'} role={stopped ? 'status' : 'alert'}>{failure}{!refused && result && ` ${w.earlier}`}</p>}
         {!running && !refused && technical(error?.detail)}
         {!running && codeChanged && testedCommit && (
           <p className="qa-phone-partial">{fill(w.codeChanged, { sha: testedCommit.slice(0, 7) })}</p>
