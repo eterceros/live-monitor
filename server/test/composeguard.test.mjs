@@ -21,6 +21,7 @@ test('only up and down of the task\'s own compose project, read whole', () => {
     [UP, DOWN],
     ['docker compose -p {task} -f a/c.yaml -f a/c.dev.yaml --profile web up -d --wait --wait-timeout 90 db api', 'docker compose -p {task} -f a/c.yaml -f a/c.dev.yaml --profile web down -t 20 --remove-orphans'],
     [`${UP} db && npx prisma migrate deploy && npm start`, DOWN],
+    [`node write.js && ${UP} && docker compose -p {task} -f c.yaml exec -T web php artisan migrate --force && docker compose -p {task} -f c.yaml run --rm seed`, DOWN],
     ['npm start -- --name docker-less', null],
   ]) assert.equal(dockerProblem(recipe(up, down)), null, up);
 
@@ -38,6 +39,13 @@ test('only up and down of the task\'s own compose project, read whole', () => {
     'docker compose -p {task} -f c.yaml run -v C:/Users:/h web',
     'docker compose -p {task} -f c.yaml rm -fsv',
     'docker compose -p {task} -f c.yaml exec -T db sh',
+    `${UP} && docker compose -p {task} -f c.yaml run --rm -v C:/Users:/h web ls`,
+    `${UP} && docker compose -p {task} -f c.yaml run web ls`,
+    `${UP} && docker compose -p {task} -f c.yaml exec --privileged -T web ls`,
+    `${UP} && docker compose -p {task} -f other.yaml exec -T web ls`,
+    `${UP} && docker compose -p {task} -f c.yaml exec -T web docker ps`,
+    `${UP} && cd x && docker compose -p {task} -f c.yaml run --rm web ls`,
+    `${UP} && ${UP}`,
     'docker compose -p {task} -f c.yaml up -d --env-file x',
     'docker compose -p {task} -f c.yaml up -d -V',
     'docker compose -p {task} -f c.yaml up web',
@@ -118,6 +126,18 @@ test('the board, not the model, says what two tasks cannot share', async () => {
   assert.equal(free.calls[0].env.PW, 'lm-value', 'the person\'s value goes nowhere');
   assert.deepEqual(free.stack.services.web, { ...recipe(UP, DOWN, { env: { WEB: '{port}', PW: '{value:PW}' } }).services.web, command: `echo {services: {web: {image: {task}-web}}} | ${UP.replace(' up', ' -f - up')}` });
   assert.equal(free.stack.oneAtATime, undefined);
+  const mine = web({ build: { context: DIR }, image: 'mine' });
+  const steps = recipe(`node w.js up && ${UP} && docker compose -p {task} -f c.yaml run --rm web seed`);
+  const built = (await guard(mine, steps)).stack;
+  const echo = 'echo {services: {web: {image: {task}-web}}} | docker compose -p {task} -f c.yaml -f -';
+  assert.equal(built.services.web.command, `node w.js up && ${echo} up -d --build --wait && ${echo} run --rm web seed`);
+  assert.equal(withoutImages(built).services.web.command, steps.services.web.command);
+
+  const seeded = await guard(web(), recipe(`${UP} && docker compose -p {task} -f c.yaml run --rm seed`));
+  assert.deepEqual(seeded.calls.map((c) => c.args.at(-1)), ['json', 'seed'], 'what a step runs is looked at too');
+  const later = recipe(`node -e "fs.writeFileSync('.env','D=C:/Users')" && ${UP}`);
+  assert.match((await guard(web({ volumes: [{ type: 'bind', source: path.join(DIR, 'x${D}'), target: '/x' }] }), later)).problem, /D decides a name/);
+  assert.equal((await guard(web({ environment: { A: '${A}' } }), later)).problem, undefined);
 
   const only = await guard(web(), recipe(`${UP} db && npm start`, DOWN, { fixedPort: 3000 }));
   assert.equal(only.calls[0].args.at(-1), 'db', 'only the containers that start are looked at');

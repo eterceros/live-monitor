@@ -24,7 +24,7 @@ const INSTALLS = /^(ci|i|install|add)$/i;
 const HOOKS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
 const UP = ['-d', '--detach', '--build', '--no-build', '--wait', '--remove-orphans', '--force-recreate', '--quiet-pull'];
 
-const FORM = 'the only docker command allowed is «docker compose -p {task} -f <file> up -d ...», first in a service\'s command, and the same with «down» as its stopCommand';
+const FORM = 'the only docker commands allowed are «docker compose -p {task} -f <file> up -d ...» in a service\'s command, after it «... exec -T <service> <command>» or «... run --rm <service> <command>» with the same files, and «... down» as its stopCommand';
 const partsOf = (command) => String(command).split(/&&|\|\||[;&|\r\n]/).map((s) => s.trim()).filter(Boolean);
 /** Its words as a program would see them, however they are quoted or nested. */
 const wordsOf = (part) => part.replace(/[\^"'`]/g, '').split(/[\s=(){}[\],:<>@$]+/).filter(Boolean);
@@ -32,11 +32,11 @@ const namesEngine = (part) => wordsOf(part).some((w) => ENGINE.test(w.split(/[\\
 const join = (...dirs) => path.posix.normalize(dirs.map((d) => String(d ?? '.').replaceAll('\\', '/')).join('/')).replace(/\/$/, '') || '.';
 const leaves = (dir) => dir === '..' || dir.startsWith('../') || /^([a-z]:|\/|~)/i.test(dir);
 
-/** One `docker compose` command, read whole: `{ files, profiles, services }`, or null when it is anything else. */
-function readCall(part, verb) {
+/** One `docker compose` command, read whole: `{ verb, files, profiles, services }`, or null when it is anything else. */
+function readCall(part, ...verbs) {
   const words = part.split(/\s+/);
   if (words.splice(0, 4).join(' ') !== 'docker compose -p {task}') return null;
-  const call = { files: [], profiles: [], services: [] };
+  const call = { verb: null, files: [], profiles: [], services: [] };
   while (['-f', '--file', '--profile'].includes(words[0])) {
     const [flag, value = ''] = words.splice(0, 2);
     if (!plainPath(value)) return null;
@@ -44,7 +44,16 @@ function readCall(part, verb) {
     else if (leaves(value) || value.split('/').includes('..')) return null;
     else call.files.push(value);
   }
-  if (!call.files.length || words.shift() !== verb) return null;
+  const verb = words.shift();
+  if (!call.files.length || !verbs.includes(verb)) return null;
+  call.verb = verb;
+  if (verb === 'exec' || verb === 'run') {
+    const flags = words.splice(0, Math.max(0, words.findIndex((w) => !w.startsWith('-'))));
+    // What follows the service runs inside its container, which was looked at.
+    const fine = flags.includes(verb === 'exec' ? '-T' : '--rm') && flags.every((f) => f === '-T' || (verb === 'run' && ['--rm', '--no-deps'].includes(f)));
+    if (!fine || !/^\w[\w.-]*$/.test(words[0] ?? '') || words.length < 2 && verb === 'exec' || namesEngine(words.slice(1).join(' '))) return null;
+    return { ...call, services: [words[0]] };
+  }
   for (let word = words.shift(); word !== undefined; word = words.shift()) {
     if ((verb === 'up' ? word === '--wait-timeout' : ['-t', '--timeout'].includes(word)) && /^\d+$/.test(words[0] ?? '')) words.shift();
     else if (verb === 'up' ? UP.includes(word) : word === '--remove-orphans') { if (word === '-d' || word === '--detach' || word === '--wait') call.detached = true; }
@@ -59,29 +68,38 @@ const commandsOf = (stack) => [
   ...Object.entries(stack.services).flatMap(([name, spec]) => ['command', 'stopCommand'].map((key) => ({ at: `services.${name}.${key}`, name, key, command: spec[key], cwd: join(stack.cwd, spec.cwd) }))),
 ].filter((c) => c.command);
 
+/** The docker commands in one command: `[{ verb, files, profiles, services }]`; null when one is not allowed there. */
+function callsIn(command, key) {
+  const parts = partsOf(command);
+  const calls = parts.flatMap((part, i) => (namesEngine(part) ? [{ i, ...(key === 'command' ? readCall(part, 'up', 'exec', 'run') : key === 'stopCommand' ? readCall(part, 'down') : null) }] : []));
+  const same = (call) => JSON.stringify([call.files, call.profiles]) === JSON.stringify([calls[0].files, calls[0].profiles]);
+  // One `up` before the rest, all of the same project, and in the folder that is said.
+  const fine = calls.every((call, n) => call.verb && same(call) && (n === 0) === ['up', 'down'].includes(call.verb))
+    && (!calls.length || !parts.slice(0, calls.at(-1).i).some((part) => /^(cd|chdir|pushd)\b/i.test(part)));
+  return fine ? calls : null;
+}
+
 /** The docker commands of a recipe, by service. Only for one that `dockerProblem` accepts. */
 const callsOf = (stack) => commandsOf(stack).filter((c) => c.key === 'command').flatMap((c) => {
-  const [first] = partsOf(c.command);
-  return namesEngine(first) ? [{ ...readCall(first, 'up'), name: c.name, cwd: c.cwd }] : [];
+  const [up, ...then] = callsIn(c.command, 'command');
+  return up ? [{ ...up, then, name: c.name, cwd: c.cwd }] : [];
 });
 
 /** A recipe without the names for its images, which the board writes itself (`ownImages`): a model may copy them from its draft. */
 export const withoutImages = (stack) => (stack.services && typeof stack.services === 'object' ? { ...stack,
   services: Object.fromEntries(Object.entries(stack.services).map(([name, spec]) => [name, typeof spec?.command === 'string'
-    ? { ...spec, command: spec.command.replace(/^echo \{services: \{[\w.:{}, -]*\}\} \| (docker compose [^&|;]*?) -f - up /, '$1 up ') } : spec])) } : stack);
+    ? { ...spec, command: spec.command.replace(/echo \{services: \{[\w.:{}, -]*\}\} \| (docker compose [^&|;]*? )-f - (?=up |run )/g, '$1') } : spec])) } : stack);
 
 /** Why the commands of a recipe ask docker for something they may not, or null. */
 export function dockerProblem(stack) {
   const commands = commandsOf(stack);
   for (const { at, key, command } of commands) {
     if (/\b(COMPOSE|DOCKER)_\w+\s*=/i.test(command)) return `${at}: COMPOSE_* and DOCKER_* may not be set`;
-    for (const [i, part] of partsOf(command).entries()) {
-      if (namesEngine(part) && (!key || i || !readCall(part, key === 'command' ? 'up' : 'down'))) return `${at}: ${FORM}`;
-    }
+    if (!callsIn(command, key)) return `${at}: ${FORM}`;
   }
   for (const [name, spec] of Object.entries(stack.services)) {
-    const up = namesEngine(partsOf(spec.command)[0] ?? '') && readCall(partsOf(spec.command)[0], 'up');
-    const down = namesEngine(partsOf(spec.stopCommand ?? '')[0] ?? '') && readCall(partsOf(spec.stopCommand)[0], 'down');
+    const [up] = callsIn(spec.command, 'command');
+    const [down] = callsIn(spec.stopCommand ?? '', 'stopCommand');
     const what = (call) => call && JSON.stringify([call.files, call.profiles]);
     if (what(up) !== what(down)) return `service ${name}: a docker compose command needs its stopCommand, with down and the same files and profiles`;
     if (!up) continue;
@@ -147,9 +165,11 @@ const FIRST_PORT = 61001;   // stand for the ports the board will choose
 const VALUE = 'lm-value';
 const TASK = 'lm-guard';
 
-/** Whether a value the board hides decides more than what a container is told: nobody could say what it does. */
-const hidden = (model) => new RegExp(`${VALUE}|•`).test(JSON.stringify([model.volumes, model.networks, model.secrets, model.configs, Object.values(model.services ?? {})
-  .map(({ environment: _env, command: _c, entrypoint: _e, healthcheck: _h, labels: _l, build, ...rest }) => [rest, { ...build, args: null, labels: null }])]));
+/** The part of a compose that says more than what a container is told: names, folders, ports, privileges. */
+const settings = (model) => JSON.stringify([model.volumes, model.networks, model.secrets, model.configs, Object.values(model.services ?? {})
+  .map(({ environment: _env, command: _c, entrypoint: _e, healthcheck: _h, labels: _l, build, ...rest }) => [rest, { ...build, args: null, labels: null }])]);
+/** Whether a value the board hides decides one of them: nobody could say what it does. */
+const hidden = (model) => new RegExp(`${VALUE}|•`).test(settings(model));
 
 /** Why a resolved compose reaches out of its project, or null. `inside(path)`: whether it stays in the folder. */
 function reach(model, inside) {
@@ -236,28 +256,48 @@ export async function guardRecipe({ oneAtATime: _said, ...stack }, dir, { links 
     }
     const env = Object.fromEntries(Object.entries({ ...(spec.portEnv ? { [spec.portEnv]: '{port}' } : {}), ...spec.env }).map(([k, v]) => [k, String(v)
       .replace(/\{port(?::([^{}]+))?\}/g, (_, other) => portOf(other ?? call.name)).replace(/\{value:\w+\}/g, VALUE).replaceAll('{task}', TASK)]));
-    const args = ['compose', '-p', TASK, ...call.files.flatMap((f) => ['-f', f]), ...call.profiles.flatMap((p) => ['--profile', p]), 'config', '--no-env-resolution', '--format', 'json', ...call.services];
-    const r = await exec('docker', args, { cwd: folder, env: { ...withoutOwn(), ...env }, timeoutMs: 20_000 });
-    if (r.code === -1) return { problem: 'docker is not installed on this machine: start the application without it', docker: false };
-    if (!r.ok) return { problem: `service ${call.name}: docker cannot read ${call.files.join(', ')}: ${r.stderr.split(/\r?\n/).filter((l) => l && !/level=warning/.test(l)).join(' ').slice(0, 300)}` };
-    let model;
-    try { model = JSON.parse(r.stdout); } catch { return { problem: `service ${call.name}: docker cannot read ${call.files.join(', ')}` }; }
-    const why = hidden(model) ? 'a hidden value decides a name, a folder or a port in it' : reach(model, inside);
-    if (why) return no(why);
+    const read = async (services_, ...how) => {
+      const args = ['compose', '-p', TASK, ...call.files.flatMap((f) => ['-f', f]), ...call.profiles.flatMap((p) => ['--profile', p]), 'config', '--no-env-resolution', ...how, '--format', 'json', ...services_];
+      const r = await exec('docker', args, { cwd: folder, env: { ...withoutOwn(), ...env }, timeoutMs: 20_000 });
+      if (r.code === -1) return { problem: 'docker is not installed on this machine: start the application without it' };
+      try { if (r.ok) return { model: JSON.parse(r.stdout) }; } catch { /* said below */ }
+      return { problem: `service ${call.name}: docker cannot read ${call.files.join(', ')}: ${r.stderr.split(/\r?\n/).filter((l) => l && !/level=warning/.test(l)).join(' ').slice(0, 300)}` };
+    };
+    const { model, problem } = await read(call.services);
+    if (problem) return { problem };
+    const models = [model];
+    for (const { services: used } of call.then) {
+      const other = await read(used);
+      if (other.problem) return other;
+      models.push(other.model);
+    }
+    for (const m of models) {
+      const why = hidden(m) ? 'a hidden value decides a name, a folder or a port in it' : reach(m, inside);
+      if (why) return no(why);
+    }
+    // A command that writes the .env that compose reads could change what was just looked at.
+    if (commandsOf(stack).some((c) => wordsOf(c.command).some((w) => /(^|[\\/])\.env$/.test(w)))) {
+      for (const list of [call.services, ...call.then.map((c) => c.services)]) {
+        const raw = await read(list, '--no-interpolate');
+        if (raw.problem) return raw;
+        const open = [...settings(raw.model).matchAll(/\$\{?(\w+)/g)].map((m) => m[1]).find((name) => !Object.hasOwn(env, name));
+        if (open) return { problem: `service ${call.name}: ${open} decides a name, a folder or a port of its compose file: set it in env, not in a .env` };
+      }
+    }
 
     const fixed = fixedOf(model, given);
     alone ||= fixed.alone;
     const more = fixed.ports.filter((p) => !given.includes(p) && p !== spec.fixedPort);
     // Nothing after docker in its command: what answers is a container.
-    if (partsOf(spec.command).length === 1 && !fixed.ports.includes(portOf(call.name))) {
+    if (namesEngine(partsOf(spec.command).at(-1)) && !fixed.ports.includes(portOf(call.name))) {
       if (more.length !== 1) return { problem: `service ${call.name}: its compose file publishes ${more.join(', ') || 'no port'}; "fixedPort" has to say which one is the page, or a variable of the file has to take {port}` };
       services[call.name] = { ...spec, fixedPort: more[0] };
     }
     const { usesPorts: _uses, ...bare } = services[call.name];
     const uses = more.filter((p) => p !== bare.fixedPort).sort((a, b) => a - b);
     // An image with a fixed name is somebody else's too: this build gets its own.
-    const images = ownImages(model);
-    const command = images ? `${images}${bare.command.replace(' up ', ' -f - up ')}` : bare.command;
+    const images = ownImages({ services: Object.assign({}, ...models.map((m) => m.services)) });
+    const command = images ? bare.command.replace(/docker compose -p \{task\}(?: (?:-f|--file|--profile) \S+)+ (?=up |run )/g, (start) => `${images}${start}-f - `) : bare.command;
     services[call.name] = { ...bare, command, ...(uses.length ? { usesPorts: uses } : {}) };
   }
   return { stack: { ...stack, ...(alone ? { oneAtATime: true } : {}), services } };

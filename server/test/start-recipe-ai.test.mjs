@@ -206,6 +206,7 @@ test('what a model may not write', () => {
   const up = 'docker compose -p {task} -f compose.yaml up -d --build --wait';
   assert.equal(recipeProblem(compose(up)), null);
   assert.equal(recipeProblem(compose(up, undefined, { DB: '{value:DB}', URL: 'postgres://app:{value:DB}@db:5432/x', API: 'http://127.0.0.1:{port}/a' })), null);
+  assert.equal(recipeProblem(compose(up, undefined, { JWT_SECRET: '{value:J}{value:J}' })), null);
   for (const [stack, why] of [
     [compose('docker compose up -d'), /only docker command/],
     [compose('docker compose -p mine -f a.yaml up -d'), /only docker command/],

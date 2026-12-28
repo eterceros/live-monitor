@@ -82,7 +82,8 @@ export function recipeProblem(stack) {
   }
   const first = stack.primary ?? Object.keys(stack.services)[0];
   if (stack.services[first].healthAny) return `service ${first} is the page: healthAny is only for the others`;
-  const secrets = secretsIn(stack);
+  // The person's values one after another hold nothing: a program may want a longer key.
+  const secrets = secretsIn(JSON.parse(JSON.stringify(stack).replace(/(\{value:\w+\})+/g, '$1')));
   if (secrets.length) return `these hold something that looks like a secret; write {value:NAME} in env instead: ${secrets.join(', ')}`;
   for (const [text, at] of textsOf(stack)) {
     if (REMOTE.test(text)) return `${at} has the address of another machine: a recipe uses only this one`;
@@ -148,9 +149,10 @@ function firstPrompt({ proposal, draft, values, before }) {
     '- "healthAny": true counts any answer but a 5xx; for an API with nothing at /. "cwd" is relative. "buildCommand" and "healthTimeoutMinutes" are optional.',
     '- One-time steps (migrations, seeds) go before the server in its own command, joined with &&, and must be safe to repeat.',
     '- Docker only in these words: "command": "docker compose -p {task} -f <file> up -d --build --wait", "stopCommand": "docker compose -p {task} -f <file> down". Never through a script that runs docker, never in installCommand or buildCommand. Its variables are set in env. Prefer a compose file that already brings the whole application: it is then the only service.',
+    '- In that same command, steps joined with && may come before (writing a file that git ignores and the compose file needs, such as a secret taken from env) and after: migrations and seeds inside a container, "docker compose -p {task} -f <file> exec -T <service> <command>" or "... run --rm <service> <command>". "--wait" fails when a container ends by itself: leave it out then.',
     '- A compose file that only brings databases and the like is no service of the recipe: its command goes first in the command of the server that needs it, naming only the containers the application needs to work ("docker compose -p {task} -f <file> up -d --wait db && <migrations> && <server>"), with the stopCommand in that same service.',
     '- A compose file is refused when it uses named or external volumes that are not its own, anything outside this folder, or the machine itself. The board works out by itself which ports and names it holds.',
-    '- A password or key is never written: put {value:NAME} in env and the person gives it, or the board generates it. Never copy an example value that points at another machine.',
+    '- A password or key is never written: put {value:NAME} in env and the person gives it, or the board generates it (48 hexadecimal characters). To write one into a file, use node -e and process.env. Never copy an example value that points at another machine.',
     '- Do not edit files, invent scripts or weaken a health check. No sudo, no global installs, nothing outside this folder.',
     '- When a file of the project fixes that password (a compose file with it written in), a generated one would not work: add "valuesIn": { "<NAME>": "<that file>" } beside "services", so that the person copies it from there.',
     '- No other keys. Beside "services": those named here, "primary", "installTimeoutMinutes" and "buildTimeoutMinutes" (every ...Minutes key goes here, never inside a service). Inside a service: those named here, "stopTimeoutSeconds" and "usesPorts" (other fixed ports a server that is not docker takes).',
