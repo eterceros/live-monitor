@@ -21,9 +21,10 @@ import { useStrings } from '../../i18n/useStrings.js';
  * @param {boolean} props.updatesDisabled the check button waits (check running, offer or upgrade dialog open)
  * @param {() => void} props.onCheckUpdates
  * @param {(project: object) => void} [props.onImported]
+ * @param {(project: object, text: string) => Promise<void>} [props.onAskAi] opens a project's chat with a text ready to send
  * @param {string|null} [props.defaultAssignee] the board's default assignee, shown by the import dialog
  */
-export default function MoreMenu({ checkingUpdates, updatesDisabled, onCheckUpdates, onImported, defaultAssignee }) {
+export default function MoreMenu({ checkingUpdates, updatesDisabled, onCheckUpdates, onImported, onAskAi, defaultAssignee }) {
   const t = useStrings();
   const pop = usePopover();
   const { close } = pop;
@@ -63,7 +64,7 @@ export default function MoreMenu({ checkingUpdates, updatesDisabled, onCheckUpda
       {/* Always mounted and never disabled: a restart is askable at any moment. */}
       <RestartControl variant="menu" slot={pop.open ? slot : null} onPicked={close} onEngagedChange={onEngaged} />
       {leftovers && <LeftoversDialog onClose={() => setLeftovers(false)} />}
-      {importing && <ImportProjectDialog defaultAssignee={defaultAssignee} onClose={() => setImporting(false)} onImported={(p) => { setImporting(false); onImported?.(p); }} />}
+      {importing && <ImportProjectDialog defaultAssignee={defaultAssignee} onAskAi={onAskAi} onClose={() => setImporting(false)} onImported={(p) => { setImporting(false); onImported?.(p); }} />}
     </>
   );
 }

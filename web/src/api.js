@@ -126,6 +126,7 @@ async function get(url) {
  * a URL — `#` starts the fragment — so the two halves are separate segments.
  */
 const T = (project, issue) => `/api/projects/${encodeURIComponent(project)}/tasks/${issue}`;
+const SR = (project) => `/api/projects/${encodeURIComponent(project)}/start-recipe`;
 
 /**
  * The URL prefix of a chat's owner: a task, or a project-chat holder summary
@@ -170,8 +171,14 @@ export const api = {
   removeProject: (id) => send(`/api/projects/${encodeURIComponent(id)}`, undefined, 'DELETE'),
   // How the board starts a project's app: the recipe in force and the one its
   // files suggest. `stack: null` removes the project's own.
-  startRecipe: (id) => get(`/api/projects/${encodeURIComponent(id)}/start-recipe`),
-  saveStartRecipe: (id, stack) => send(`/api/projects/${encodeURIComponent(id)}/start-recipe`, { stack }),
+  // `front` picks one of several front ends; `replace` allows writing over another recipe.
+  startRecipe: (id, front = null) => get(`${SR(id)}${front ? `?front=${encodeURIComponent(front)}` : ''}`),
+  saveStartRecipe: (id, stack, replace = false) => send(SR(id), { stack, replace }),
+  saveTeamRecipe: (id, stack, replace = false) => send(`${SR(id)}/team`, { stack, replace }),
+  // One trial of a recipe (without `stack`, the one in force), asked for only after the person accepted it.
+  tryStartRecipe: (id, stack) => send(`${SR(id)}/try`, { stack, accept: true }),
+  startTrial: (id) => get(`${SR(id)}/try`),
+  cancelStartTrial: (id) => send(`${SR(id)}/try`, undefined, 'DELETE'),
   // The GitHub accounts `gh` has a session for, and the one a project works
   // as (`null`: the active account). The answer may carry `warnings`.
   ghAccounts: (repoPath = null) => get(`/api/gh-accounts${repoPath ? `?repoPath=${encodeURIComponent(repoPath)}` : ''}`),

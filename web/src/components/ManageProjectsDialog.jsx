@@ -123,10 +123,11 @@ function CardMachines({ project, name, hasRunners, machineStatus, onInstall }) {
  * @param {{ name: string, kind: string }[]} props.machines
  * @param {Record<string, { online: boolean }>} props.machineStatus by machine name
  * @param {(id: string, focusMachine?: string) => void} props.onInstall opens the machines table
+ * @param {(project: object, text: string) => Promise<void>} [props.onAskAi] opens a project's chat with a text ready to send
  */
 export default function ManageProjectsDialog({
   projects = [], activeProject, onClose, onImport, onSelect, onToggleRestricted, onRemove,
-  machines = [], machineStatus = {}, onInstall,
+  machines = [], machineStatus = {}, onInstall, onAskAi = null,
 }) {
   const t = useStrings();
   const m = t.topbar.manage;
@@ -177,7 +178,12 @@ export default function ManageProjectsDialog({
     : accounts);
   const currentAccount = current ? accounts.find((a) => a.login === current) ?? { login: current, email: null } : null;
 
-  if (recipeOf) return <StartRecipeDialog project={recipeOf.id} name={recipeOf.name || recipeOf.id} onClose={() => setRecipeOf(null)} />;
+  if (recipeOf) {
+    return (
+      <StartRecipeDialog project={recipeOf.id} name={recipeOf.name || recipeOf.id} onClose={() => setRecipeOf(null)}
+        onAskAi={onAskAi && (async (text) => { await onAskAi(recipeOf, text); onClose?.(); })} />
+    );
+  }
 
   return (
     <Dialog
