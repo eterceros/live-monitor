@@ -73,6 +73,9 @@ export const PARALLEL_SCOPE = {
   fix: 'edit',
   'fix-gaps': 'core',
   'resolve-conflicts': 'edit',
+  'resolve-conflicts-rebase': 'edit',
+  // `tools: []`: the commits and the diff are already in the prompt.
+  'squash-message': { exempt: 'runs with no tools: nothing to fan out' },
   'pr-body': 'core',
   demo: 'core',
   'change-request': 'core',

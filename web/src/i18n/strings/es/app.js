@@ -119,6 +119,14 @@ export default {
     retryFailed: 'Rama base cambiada a {base}, pero no se pudo reintentar: {error}',
     remoteHeads: '{message} Ramas del remoto: {heads}.',
   },
+  staleTests: {
+    title: '#{issue}: los tests son de antes',
+    text: 'La rama principal avanzó o esta rama cambió después de pasar los tests, así que no prueban lo que se va a publicar.',
+    first: 'Pasar los tests primero',
+    firstNote: 'si salen bien, se publica',
+    now: 'Publicar ya',
+    nowNote: 'sin repetirlos',
+  },
   acceptFix: {
     title: '#{issue}: seguir desde los tests',
     text: 'Se toma el último commit de la rama como el fix y se sigue desde los tests e2e.',
@@ -139,6 +147,7 @@ export default {
   deleteWorktree: {
     title: '¿Eliminar el worktree de #{issue}?',
     text: 'Para sus servidores y libera disco. La rama y el PR se conservan; se puede volver a crear.',
+    textHeld: 'Para sus servidores y libera disco. Aún no hay PR: la rama y sus commits se conservan en {machine}, pero los cambios sin commit se pierden. Se puede volver a crear.',
     confirm: 'Eliminar',
   },
   discardMove: {

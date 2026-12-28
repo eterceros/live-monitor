@@ -10,6 +10,7 @@ Lo que el proyecto dice de sí mismo:
 Cuerpo del issue:
 {{issueBody}}
 {{triageSummary}}{{diffSection}}{{qaSection}}
+Lo que cambia esta rama es **solo** lo que sale en `git diff origin/{{baseBranch}}...HEAD` (con tres puntos), y sus commits son los de `git log origin/{{baseBranch}}..HEAD`. No compares con la rama local `{{baseBranch}}`: suele estar atrasada, y lo que ya está en la base parecería de esta rama. Un archivo que no sale en ese diff no es de este PR: no lo cuentes como cambio suyo.
 {{parallel}}
 
 Aquí el abanico es la comprobación: leer el diff, confirmar el nombre real de cada test y averiguar qué hacía el código ANTES son preguntas independientes. Lánzalas a la vez y redacta con las respuestas, nunca de memoria.

@@ -101,8 +101,12 @@ export const ALLOWED = {
   'fix-gaps': ['issueNumber', 'issueTitle', 'issueBody', 'baseBranch', 'round', 'maxRounds', 'gapsContract', 'parallel', 'processRule', 'shellRule'],
   // A PR waiting for review fell into a conflict with its base: the fix's own session merges it.
   'resolve-conflicts': ['issueNumber', 'issueTitle', 'branch', 'baseBranch', 'behind', 'conflictCount', 'conflictFiles', 'parallel', 'processRule', 'shellRule'],
+  // The same conflict on a branch nobody else has yet: rebased, never merged.
+  'resolve-conflicts-rebase': ['issueNumber', 'issueTitle', 'branch', 'baseBranch', 'behind', 'conflictCount', 'conflictFiles', 'parallel', 'processRule', 'shellRule'],
+  // The message of the one commit «Rebase + squash» leaves: drafted by a session, edited by a person.
+  'squash-message': ['issueNumber', 'issueTitle', 'branch', 'baseBranch', 'githubRule', 'commits', 'diff'],
   // The body of the PR of a finished fix: written by a session, published by the board.
-  'pr-body': ['issueNumber', 'issueTitle', 'issueBody', 'branch', 'diffSection', 'triageSummary', 'qaSection', 'githubRule', 'parallel', 'projectContext', 'prFormatSection'],
+  'pr-body': ['issueNumber', 'issueTitle', 'issueBody', 'branch', 'baseBranch', 'diffSection', 'triageSummary', 'qaSection', 'githubRule', 'parallel', 'projectContext', 'prFormatSection'],
   demo: ['issueNumber', 'issueTitle', 'branch', 'diffSection', 'serversSection', 'parallel', 'workPlan', 'baseBranch'],
   'change-request': ['issueNumber', 'issueTitle', 'branch', 'changeRequestSection', 'parallel'],
   'review-replies': ['issueNumber', 'issueTitle', 'prNumber', 'branch', 'author', 'baseline', 'changeRequestSection', 'threadList', 'parallel'],

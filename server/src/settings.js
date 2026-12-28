@@ -85,6 +85,7 @@ const OVERRIDABLE = {
   readComments: (value) => Boolean(value),
   commentAuthors: (value) => commentAuthorList(value),
   applyClearPoints: (value) => Boolean(value),
+  localReady: (value) => Boolean(value),
 };
 
 /**
@@ -103,7 +104,7 @@ function commentAuthorList(value) {
 }
 
 /** A stable order to apply a project patch in, so a rejected patch fails the same way twice. */
-const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors', 'applyClearPoints'];
+const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors', 'applyClearPoints', 'localReady'];
 
 /** The session roles whose model and effort the board can override. */
 export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments', 'decide']);
@@ -291,6 +292,9 @@ class Settings extends EventEmitter {
       // Whether clear review points are changed, verified and pushed without
       // asking (decide.js says what «clear» takes).
       applyClearPoints: false,
+      // Whether a finished task rests in «Lista en local» instead of opening its
+      // draft PR: nothing is pushed until «Publicar PR» (localready.js).
+      localReady: false,
       // The tabs over the chat panel: one per task, shared by every browser.
       chatTabs: [],
       // Per-project deviations from everything above. Absent means `{}`.
@@ -447,6 +451,9 @@ class Settings extends EventEmitter {
   /** Whether clear review points are applied without asking: off unless it says otherwise. */
   applyClearPointsFor(id) { return this.valueFor(id, 'applyClearPoints') === true; }
 
+  /** Whether finished tasks wait, unpublished, for «Publicar PR»: off unless it says otherwise. */
+  localReadyFor(id) { return this.valueFor(id, 'localReady') === true; }
+
   /** The comment authors of one project: its own list when it set one, the board's otherwise. */
   commentAuthorsFor(id) { return this.valueFor(id, 'commentAuthors') ?? []; }
 
@@ -557,6 +564,7 @@ class Settings extends EventEmitter {
     if (patch.demo !== undefined) this.values.demo = OVERRIDABLE.demo(patch.demo);
     if (patch.artifactConfirm !== undefined) this.values.artifactConfirm = OVERRIDABLE.artifactConfirm(patch.artifactConfirm);
     if (patch.applyClearPoints !== undefined) this.values.applyClearPoints = OVERRIDABLE.applyClearPoints(patch.applyClearPoints);
+    if (patch.localReady !== undefined) this.values.localReady = OVERRIDABLE.localReady(patch.localReady);
     if (required) this.values.requiredPlugins = required;
     return this.#persist();
   }
