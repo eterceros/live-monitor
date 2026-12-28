@@ -35,6 +35,7 @@ const PROJECT_ROWS = [
   projectRow('autoStart', 'rocket'),
   projectRow('approvePlan', 'note'),
   projectRow('browserQa', 'compass', 'Browser QA'), // i18n-ok: a phase name, the same in every language
+  projectRow('qaPhone', 'image'),
   projectRow('fixGaps', 'bandage'),
   projectRow('fullTests', 'flask'),
   projectRow('resolveConflicts', 'branch'),

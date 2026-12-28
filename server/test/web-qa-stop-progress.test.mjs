@@ -40,7 +40,7 @@ test('every stage, the stop texts and qa_stopped exist in the four languages', (
 
 test('Stop asks first, posts to the stop route and is disabled while stopping', () => {
   assert.match(src('api.js'), /stopQa: \(project, issue\) => send\(`\$\{T\(project, issue\)\}\/qa\/stop`\)/);
-  assert.match(panel, /busy && \(info\?\.stoppable \|\| stopping\)/);
+  assert.match(panel, /passing && \(info\?\.stoppable \|\| stopping\)/);
   assert.match(panel, /className="btn btn-stop btn-sm qa-stop" onClick=\{stop\} disabled=\{stopping\}/);
   assert.match(panel, /if \(!go\) return;\n\s*setStopSent\(true\);\n\s*api\.stopQa\(project, issue\)/);
   assert.match(panel, /pipeline \? t\.card\.qa\.stopPipelineText : t\.card\.qa\.stopText/);
@@ -96,7 +96,7 @@ test('a refused stop outlives busy changes: next Stop or Run, task change or tim
   assert.doesNotMatch(panel, /\[busy\][^\n]*setStopError|!busy[^\n]*setStopError/);
   assert.match(panel, /setTimeout\(\(\) => setStopError\(null\), STOP_ERROR_MS\)/);
   assert.match(panel, /setError\(null\);\n\s*setStopError\(null\);/, 'on Run');
-  assert.match(panel, /setStopError\(null\);\n\s*const go = await ask/, 'on Stop');
+  assert.match(panel, /setStopError\(null\);\n\s*(\/\/.*\n\s*)?const go = .*await ask/, 'on Stop');
   assert.match(panel, /setStopSent\(false\); setStopError\(null\); \}, \[task\.project, task\.issue\]\)/, 'another task');
 });
 
@@ -112,11 +112,11 @@ test('a stopped pass says so once, without the server\'s English line', () => {
 test('the confirm says the task is left stopped for a pipeline run or one waiting on the pass', () => {
   assert.match(panel, /const pipeline = task\.state === 'browser_qa' \|\| Boolean\(info\?\.stopsTask\);/);
   assert.match(panel, /title: fill\(pipeline \? t\.app\.stopTask\.title : t\.card\.qa\.stopTitle, \{ issue \}\)/);
-  assert.match(panel, /text: pipeline \? t\.card\.qa\.stopPipelineText : t\.card\.qa\.stopText/);
+  assert.match(panel, /pipeline \? t\.card\.qa\.stopPipelineText : t\.card\.qa\.stopText/);
 });
 
 test('right after Run the panel polls fast until the server reports progress', () => {
-  assert.match(panel, /const starting = running && !info\?\.progress;/);
+  assert.match(panel, /const starting = running && !replaying && !info\?\.progress;/);
   assert.match(panel, /setInterval\(load, starting \? 500 : 4000\)/);
 });
 

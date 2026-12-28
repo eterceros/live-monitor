@@ -17,7 +17,7 @@ import {
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, draftAnswer, publishAnswer, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
-  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr, publishLocal, turnLocalReadyOff, prDraft,
+  runBrowserQa, startPhoneReplay, stopQa, setBrowserQa, qaPanelInfo, qaEvidence, qaWanted, acceptFix, publishPr, publishLocal, turnLocalReadyOff, prDraft,
   setDemo, demoWanted,
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
@@ -1327,7 +1327,9 @@ app.post('/api/projects/:project/tasks/:issue/demo-mode', withTask((task, req, r
 // Browser QA: the plans, the verdict and the evidence list; one run on
 // demand; the card's switch; and each screenshot or video, from wherever
 // the task ran.
-app.get('/api/projects/:project/tasks/:issue/qa', withTask((task, _req, res) => res.json(qaInfo(task))));
+app.get('/api/projects/:project/tasks/:issue/qa', withTask(async (task, _req, res) => {
+  try { res.json(await qaPanelInfo(task)); } catch (e) { res.status(500).json(errorBody(e)); }
+}));
 app.post('/api/projects/:project/tasks/:issue/qa/run', withTask(async (task, _req, res) => {
   try {
     res.json({ qa: await runBrowserQa(keyOf(task)) });
@@ -1337,9 +1339,20 @@ app.post('/api/projects/:project/tasks/:issue/qa/run', withTask(async (task, _re
     res.status(e.status ?? 400).json(errorBody(e));
   }
 }));
-app.post('/api/projects/:project/tasks/:issue/qa/stop', withTask((task, _req, res) => {
+// The recorded spec on a phone, without a model. Answered once it is started,
+// with what `GET …/qa` says; it may take long, so the panel polls.
+app.post('/api/projects/:project/tasks/:issue/qa/phone', withTask(async (task, _req, res) => {
   try {
-    res.json(stopQa(keyOf(task)));
+    await startPhoneReplay(keyOf(task));
+    res.status(202).json(await qaPanelInfo(task));
+  } catch (e) {
+    res.status(e.status ?? 400).json(errorBody(e));
+  }
+}));
+app.post('/api/projects/:project/tasks/:issue/qa/stop', withTask(async (task, _req, res) => {
+  try {
+    stopQa(keyOf(task));
+    res.json(await qaPanelInfo(task));
   } catch (e) {
     res.status(e.status ?? 400).json(errorBody(e));
   }

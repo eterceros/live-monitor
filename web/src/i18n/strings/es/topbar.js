@@ -144,6 +144,10 @@ export default {
       browserQa: {
         title: 'La fase Browser QA tras los tests. Apagada aquí, ninguna tarea de este proyecto la corre',
       },
+      qaPhone: {
+        name: 'Capturas en celular',
+        title: 'Cuando Browser QA pasa, sus pasos grabados se repiten solos en pantalla de celular. Sin IA; añade 1 o 2 minutos. Apagado, puedes pedirlo en cada tarea desde Browser QA. Apagado de serie',
+      },
       fixGaps: {
         name: 'Cerrar huecos',
         title: 'Antes del PR, el tablero cierra los huecos que la verificación encuentre. Cada tarjeta puede cambiarlo',
