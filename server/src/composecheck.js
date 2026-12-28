@@ -110,7 +110,7 @@ export function risksOf(model, names = Object.keys(model.services ?? {})) {
     ];
     const nets = Array.isArray(s.networks) ? s.networks : Object.keys(s.networks ?? { default: null });
     // macvlan and ipvlan put the container in the network of this machine, and options may name an interface of it.
-    if (nets.some((n) => isOn(model.networks?.[n]?.driver_opts) || !['bridge', '', undefined, null].includes(model.networks?.[n]?.driver))) found.push('networks.driver');
+    if (nets.some((n) => Object.keys(model.networks?.[n]?.driver_opts ?? {}).some((k) => k !== 'com.docker.network.driver.mtu') || !['bridge', '', undefined, null].includes(model.networks?.[n]?.driver))) found.push('networks.driver');
     for (const v of s.volumes ?? []) {
       const source = String(v.source ?? v);
       if (/docker(\.raw)?\.sock|docker_engine/i.test(source)) found.push('docker.sock');
@@ -175,10 +175,13 @@ export const namesEngine = (part) => wordsOf(part).some((w) => ENGINE.test(w.spl
 export const plainPath = (p) => /^[\w./-]+$/.test(p) && !p.startsWith('-');
 
 const START = 'docker compose -p {task} ';
-/** What may stand beside docker in a line: the board's own proposals use no other. */
-const PROGRAMS = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun'];
+/** What may stand beside docker in a line: it runs the project's own program, and leaves the folder and the variables of the rest as they are. */
+export const PROGRAMS = ['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'python', 'python3', 'py', 'uv', 'php', 'composer', 'java', 'mvn', 'gradle', 'dotnet'];
 /** Text that cmd and sh read the same, with nothing in it that either would expand, join or send elsewhere. */
-const TEXT = /^(?:"(?:[^"\\\r\n%$`]|\\(?!"))*"|[\w ./:=@,+*?{}-])+$/;
+const TEXT = /^(?:"(?:[^"\\\r\n%$`]|\\(?!"))*"|\{(?:task|port(?::[\w.-]+)?)\}|[\w ./:=@,+-])+$/;
+const splitLine = (command) => command.split(/&&(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((part) => part.replace(/^ +| +$/g, ''));
+/** Whether a line says what it runs with no help of the shell: `dock%X%er`, `doc$@ker` or `d\ocker` name docker and nobody would see it. */
+export const plainLine = (command) => splitLine(command).every((part) => TEXT.test(part));
 /** The names for its images that `ownImages` pipes in as one more compose file. */
 const PIPED = /^echo \{services: \{[\w.-]+: \{image: \{task\}-[\w.-]+\}(?:, [\w.-]+: \{image: \{task\}-[\w.-]+\})*\}\} \| (?=docker )/;
 const UP = ['-d', '--detach', '--build', '--no-build', '--wait', '--remove-orphans', '--force-recreate', '--quiet-pull'];
@@ -235,7 +238,7 @@ function readCall(text, piped) {
 export function dockerCalls(command, key) {
   if (!command.includes('{task}') && !namesEngine(command)) return [];
   const calls = [];
-  const parts = command.split(/&&(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((part) => part.replace(/^ +| +$/g, ''));
+  const parts = splitLine(command);
   for (const [i, part] of parts.entries()) {
     const [piped = ''] = PIPED.exec(part) ?? [];
     const text = part.slice(piped.length);
@@ -270,7 +273,7 @@ export const askOf = ({ piped, options, services }) => `${piped}${START}${[...op
 export async function checkStart(machine, { command, stopCommand = '', fill, cwd, env, root, signal }) {
   const calls = dockerCalls(command, 'command');
   if (!calls || !dockerCalls(stopCommand, 'stopCommand')) {
-    throw refuse('compose_command', {}, 'nothing was started: the board only runs docker as «docker compose -p {task} -f <file> ...», alone or joined with && to node, npm, npx, pnpm, yarn or bun');
+    throw refuse('compose_command', {}, 'nothing was started: the board only runs docker as «docker compose -p {task} -f <file> ...», alone or joined with && to ' + PROGRAMS.join(', '));
   }
   const inside = insideOf(root);
   const nameOf = (full) => path.relative(root, full).replaceAll('\\', '/');

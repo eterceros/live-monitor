@@ -104,7 +104,9 @@ environment. An image name fixed in the file is replaced by one per task (`echo 
 compose … -f -`), so that no image of yours is built over.
 
 A command with `{task}` is read whole or refused: `docker compose -p {task} -f <file> ...`
-as above, alone or joined with `&&` to `node`, `npm`, `npx`, `pnpm`, `yarn` or `bun`. No
+as above, alone or joined with `&&` to the project's own programs: `node`, `npm`, `npx`,
+`pnpm`, `yarn`, `bun`, `python`, `python3`, `py`, `uv`, `php`, `composer`, `java`, `mvn`,
+`gradle` or `dotnet`. No
 `cd`, `set`, redirections, parentheses, `%`, `$` or `^`; use the service's `cwd` and `env`.
 
 Right before each start the board asks `docker compose config`, with the same words, folder

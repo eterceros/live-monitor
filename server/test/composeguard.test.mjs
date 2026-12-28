@@ -69,6 +69,20 @@ test('only up and down of the task\'s own compose project, read whole', () => {
   assert.deepEqual(withoutImages(named), recipe(), 'what the board writes itself may come back from its draft');
 });
 
+test('every command of a model is plain: no spelling of docker hides behind the shell', () => {
+  const at = (command, key) => dockerProblem(key === 'command' ? recipe(command, null) : key === 'stopCommand' ? recipe('npm start', command) : { ...recipe('npm start', null), [key]: command });
+  const tail = 'er compose -p mine -f c.yaml up -d';
+  for (const hidden of [`dock%OS:~0,0%${tail}`, `doc$@k${tail}`, `d\\ock${tail}`, `set d=dock&& call %d%${tail}`, `dock^${tail}`, `doc''k${tail}`, `doc{k,}${tail}`, `/usr/bin/dock?r compose up`, '/usr/bin/d*r ps', 'npm start; x', 'npm start | x', 'npm start & x', 'npm start > x', '(npm start)', 'npm start\nx', 'node -e "`x`"', 'node -e "a\\" & x"']) {
+    for (const key of ['command', 'stopCommand', 'installCommand', 'buildCommand']) assert.ok(at(hidden, key), `${key}: ${hidden}`);
+  }
+  for (const plain of [
+    'npm ci && npm --prefix web run dev -- --port {port} --strictPort --host 127.0.0.1', 'npx concurrently "npm:dev:*" "npm run api"', 'cd web && npm run dev -- --port {port:api}',
+    'python -m venv .venv && ".venv/Scripts/python" -m pip install -r requirements.txt "uvicorn[standard]>=0.30"', 'python manage.py migrate && python manage.py runserver 127.0.0.1:{port}', 'uv run uvicorn app.main:app --port {port}',
+    'mvn -q spring-boot:run -Dspring-boot.run.arguments=--server.port={port}', 'java -Dserver.port={port} -jar target/app-1.0.jar', 'gradlew.bat bootRun', 'php artisan serve --port={port}', 'dotnet run --urls http://127.0.0.1:{port}',
+    'node -e "const f=require(\'fs\');f.existsSync(\'.env\')||f.writeFileSync(\'.env\',[\'A=1\',process.env.B].join(\'\\n\'))" && npm start',
+  ]) for (const key of ['command', 'installCommand', 'buildCommand']) assert.equal(at(plain, key), null, `${key}: ${plain}`);
+});
+
 /** Guards a recipe whose compose file docker resolves to `model`. */
 async function guard(model, stack = recipe(), options = {}) {
   const calls = [];

@@ -460,7 +460,7 @@ export default {
       docker_stopped: 'Docker läuft nicht. Öffne Docker Desktop, warte, bis es läuft, und teste noch einmal.',
       one_at_a_time: 'Diese App kann auf diesem Rechner nur einmal laufen, und sie läuft schon für {who}. Stoppe sie und teste noch einmal.',
       compose_taken: 'Docker hat schon Container mit dem Namen {name}, erstellt aus einem anderen Ordner: {dir}. Lösche sie und teste noch einmal.',
-      compose_command: 'Der Docker-Befehl dieses Rezepts lässt sich nicht prüfen und wird deshalb nicht ausgeführt. Das Board akzeptiert nur docker compose allein oder mit && verbunden mit node, npm, npx, pnpm, yarn oder bun.',
+      compose_command: 'Der Docker-Befehl dieses Rezepts lässt sich nicht prüfen und wird deshalb nicht ausgeführt. Das Board akzeptiert nur docker compose allein oder mit && verbunden mit Programmen wie node, npm, python, php oder java.',
       recipe_hidden: 'Nichts wurde ausgeführt: Das Board kann dir einen Befehl dieses Rezepts nicht vollständig zeigen ({list}), weil er offenbar ein Geheimnis enthält. Lege es in den Variablen ab und teste noch einmal.',
       compose_runner: 'Dieses Docker-Rezept läuft nur auf dem Computer des Boards, nicht auf {name}. Verschiebe die Aufgabe auf diesen Computer und teste noch einmal.',
       port_busy: 'Ein anderes Programm nutzt Port {port}. Schließ es und teste noch einmal.',

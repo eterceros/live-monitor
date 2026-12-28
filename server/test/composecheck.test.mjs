@@ -143,7 +143,7 @@ test('a network of the machine is refused; a graphics card is not', { skip }, as
     const dir = project(['build: .', 'networks: [n]'], `networks: {n: ${net}}\n`);
     assert.deepEqual([await reading(dir), await start(dir)], ['compose_unsafe networks.driver', 'compose_unsafe networks.driver'], net);
   }
-  const fine = project(['build: .', 'gpus: all', 'networks: [n]'], 'networks: {n: {driver: bridge}}\n');
+  const fine = project(['build: .', 'gpus: all', 'networks: [n]'], 'networks: {n: {driver: bridge, driver_opts: {com.docker.network.driver.mtu: 1450}}}\n');
   assert.deepEqual([await reading(fine), await start(fine)], ['', null]);
 });
 
@@ -175,15 +175,16 @@ test('a line with docker is read whole or not at all, whatever the shell', async
   assert.deepEqual(steps.filter((c) => c.verb !== 'exec').map(askOf), [`${G} ${tail} db`, `${G} ${tail} seed`], 'the same words');
   assert.equal(askOf(dockerCalls(`${own} up -d`, 'command')[0]), `${own} ${tail}`);
   for (const [command, verbs] of [[`${own} up -d && npx prisma migrate deploy && npm --prefix web run dev -- --port {port}`, ['up']], ['npm run dev -- --name docker-less', []], ['set A=1&& start', []], ['node a.js {task}', []]]) assert.deepEqual(calls(command), verbs, command);
+  for (const p of ['python', 'python3', 'py', 'uv', 'php', 'composer', 'java', 'mvn', 'gradle', 'dotnet']) assert.deepEqual(calls(`${own} up -d && ${p} run x:y --port={port}`), ['up'], p);
   assert.deepEqual(calls(`${G} down -t 20`, 'stopCommand'), ['down']);
 
   const up = `${G} up -d`;
   const bad = [
     up.replace('docker compose', 'docker  compose'), up.replace('docker compose', 'docker\tcompose'), up.replace('compose -p', 'compose  -p'), up.replace(' -f', '  -f'), up.replace(' ', '\u00a0'),
     `"docker" compose -p {task} -f c.yaml up -d`, `do^cker compose -p {task} -f c.yaml up -d`, up.replace('docker', 'docker.exe'), up.replace('docker', '@docker'), up.replace('docker', './docker'), up.replace('docker', 'DOCKER'),
-    ...['@cd sub', 'cd sub', '(cd sub)', 'call cd sub', 'cd /d sub', 'pushd sub', '@set X=c:/Users', 'set X=c:/Users', 'export X=/', 'X=/', '. ./x', 'eval x', 'cmd /c x', 'sh x', 'python x.py', '"npm" ci', 'npm', ' '].filter((x) => x !== 'npm').map((x) => `${x} && ${up}`),
+    ...['@cd sub', 'cd sub', '(cd sub)', 'call cd sub', 'cd /d sub', 'pushd sub', '@set X=c:/Users', 'set X=c:/Users', 'export X=/', 'X=/', '. ./x', 'eval x', 'cmd /c x', 'sh x', 'ruby x.rb', '"npm" ci', 'npm', ' '].filter((x) => x !== 'npm').map((x) => `${x} && ${up}`),
     `node a.js; ${up}`, `node a.js & ${up}`, `node a.js || ${up}`, `node a.js\n${up}`, `node a.js > x && ${up}`, `node %X% && ${up}`, `node $X && ${up}`, `node "$X" && ${up}`, `node "%X%" && ${up}`, 'node "a\\" & x" && ' + up, `node \`x\` && ${up}`, `node (x) && ${up}`, `node 'a' && ${up}`, `node a^ && ${up}`, `node "a && ${up}`,
-    `(${up})`, `type c | ${up}`, `${up} | more`, `${up} && ${up}`, `${G} exec -T db ls`, `${G} up`, own.replace('image: {task}-a', 'privileged: true') + ' up -d', `${G} -f - up -d`, 'npm start && docker ps', 'node docker {task}', 'python x.py {task}',
+    `(${up})`, `type c | ${up}`, `${up} | more`, `${up} && ${up}`, `${G} exec -T db ls`, `${G} up`, own.replace('image: {task}-a', 'privileged: true') + ' up -d', `${G} -f - up -d`, 'npm start && docker ps', 'node docker {task}', 'ruby x.rb {task}', `node {a,b} && ${up}`, `node *.js && ${up}`,
   ];
   for (const command of bad) assert.equal(calls(command), null, command);
   for (const command of [`${G} down -v`, up, `@cd x && ${G} down`, `docker  compose -p {task} -f c.yaml down`]) assert.equal(calls(command, 'stopCommand'), null, command);

@@ -5,7 +5,8 @@ import path from 'node:path';
 import { READ_ONLY } from './answerdraft.js';
 import { runClaude } from './claude.js';
 import { fenced } from './commentjudge.js';
-import { dockerProblem, guardRecipe, withoutImages } from './composeguard.js';
+import { PLAIN, dockerProblem, guardRecipe, withoutImages } from './composeguard.js';
+import { PROGRAMS } from './composecheck.js';
 import { config, DATA_DIR } from './config.js';
 import { readJsonDurable, writeDurableSync } from './durable.js';
 import { LANGUAGE_NAMES } from './language.js';
@@ -168,7 +169,9 @@ function firstPrompt({ proposal, draft, values, before }) {
     '- "healthAny": true counts any answer but a 5xx; for an API with nothing at /. "cwd" is relative. "buildCommand" and "healthTimeoutMinutes" are optional.',
     '- One-time steps (migrations, seeds) go before the server in its own command, joined with &&, and must be safe to repeat.',
     '- Docker only in these words: "command": "docker compose -p {task} -f <file> up -d --build --wait", "stopCommand": "docker compose -p {task} -f <file> down". Never through a script that runs docker, never in installCommand or buildCommand. Its variables are set in env. Prefer a compose file that already brings the whole application: it is then the only service.',
-    '- In that same command, steps joined with && may come before (writing a file that git ignores and the compose file needs, such as a secret taken from env, always with node -e) and after: migrations and seeds inside a container, "docker compose -p {task} -f <file> exec -T <service> <command>" or "... run --rm <service> <command>". "--wait" fails when a container ends by itself: leave it out then. In a line with docker every other step starts with node, npm, npx, pnpm, yarn or bun, and has no cd, set, redirection, parentheses outside double quotes, %, $ or ^: to work in a folder use the service\'s "cwd", npm --prefix or -f <folder>/<file>.',
+    '- In that same command, steps joined with && may come before (writing a file that git ignores and the compose file needs, such as a secret taken from env, always with node -e) and after: migrations and seeds inside a container, "docker compose -p {task} -f <file> exec -T <service> <command>" or "... run --rm <service> <command>". "--wait" fails when a container ends by itself: leave it out then. In a line with docker every other step starts with one of '
+      + `${PROGRAMS.join(', ')}, and there is no cd or set: to work in a folder use the service's "cwd", npm --prefix or -f <folder>/<file>.`,
+    `- Every command, docker or not, is written in ${PLAIN}. A program in a folder goes in double quotes: ".venv/Scripts/python" -m app.`,
     '- A compose file that only brings databases and the like is no service of the recipe: its command goes first in the command of the server that needs it, naming only the containers the application needs to work ("docker compose -p {task} -f <file> up -d --wait db && <migrations> && <server>"), with the stopCommand in that same service.',
     '- A compose file is refused when it uses named or external volumes that are not its own, anything outside this folder, or the machine itself. The board works out by itself which ports and names it holds.',
     '- A password or key is never written: put {value:NAME} in env and the person gives it, or the board generates it (48 hexadecimal characters). To write one into a file, use node -e and process.env. Never copy an example value that points at another machine.',

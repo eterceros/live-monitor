@@ -1,6 +1,6 @@
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { dockerCalls, insideOf, joinsFiles, namesEngine, reachOf, wordsOf } from './composecheck.js';
+import { dockerCalls, insideOf, joinsFiles, namesEngine, plainLine, PROGRAMS, reachOf, wordsOf } from './composecheck.js';
 import { ownImages } from './composestart.js';
 import { run } from './exec.js';
 import { withoutOwn } from './stack.js';
@@ -23,7 +23,9 @@ const EVERY_PACKAGE = /^(-w|-ws|-r|--workspaces?(=.*)?|--filter(=.*)?|--recursiv
 const INSTALLS = /^(ci|i|install|add)$/i;
 const HOOKS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
 
-const FORM = 'the only docker commands allowed are «docker compose -p {task} -f <file> up -d ...» in a service\'s command, after it «... exec -T <service> <command>» or «... run --rm <service> <command>» with the same files, and «... down» as its stopCommand. In a line with docker, && is the only separator, and every other step is node, npm, npx, pnpm, yarn or bun: no cd, set, echo, copy, redirections, parentheses, ^, % or $ (to write a file, node -e "..." with no double quotes inside)';
+/** How every command of a model has to be written. */
+export const PLAIN = 'plain words joined with && only: no %, $, ^, backquotes, single quotes, * or ?, no backslash (folders with /), no | || ; & < > or parentheses outside double quotes, and none of %, $, backquotes or \\" inside them';
+const FORM = `the only docker commands allowed are «docker compose -p {task} -f <file> up -d ...» in a service's command, after it «... exec -T <service> <command>» or «... run --rm <service> <command>» with the same files, and «... down» as its stopCommand. In a line with docker, every other step starts with one of ${PROGRAMS.join(', ')}: no cd, set, echo or copy (to write a file, node -e "..." with no double quotes inside)`;
 const partsOf = (command) => String(command).split(/&&|\|\||[;&|\r\n]/).map((s) => s.trim()).filter(Boolean);
 const join = (...dirs) => path.posix.normalize(dirs.map((d) => String(d ?? '.').replaceAll('\\', '/')).join('/')).replace(/\/$/, '') || '.';
 const leaves = (dir) => dir === '..' || dir.startsWith('../') || /^([a-z]:|\/|~)/i.test(dir);
@@ -49,7 +51,9 @@ export function dockerProblem(stack) {
   const commands = commandsOf(stack);
   for (const { at, key, command } of commands) {
     if (/\b(COMPOSE|DOCKER)_\w+\s*=/i.test(command)) return `${at}: COMPOSE_* and DOCKER_* may not be set`;
-    if (!dockerCalls(command, key)) return `${at}: ${FORM}`;
+    const calls = dockerCalls(command, key);
+    if (!calls) return `${at}: ${FORM}. It is written in ${PLAIN}`;
+    if (!calls.length && !plainLine(command)) return `${at}: a command is written in ${PLAIN}. What needs more goes in a file of the project, in node -e "...", or in env and cwd`;
   }
   for (const [name, spec] of Object.entries(stack.services)) {
     const [up] = dockerCalls(spec.command, 'command');
