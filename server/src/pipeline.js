@@ -51,7 +51,7 @@ import { completeReply, newReply, prNumberOf, EXPLANATION_MAX } from './replysha
 import { PLAN_BRIEF_HEADING, readBrief, briefProblems, briefComplaint, planText } from './planbrief.js';
 import { answerOf } from './sealedanswer.js';
 import { acceptedAttachments } from './attachments.js';
-import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, fallbackPrBody, DEFAULT_PR_HEADINGS } from './prbody.js';
+import { prBodyProblems, prBodyComplaint, ensureClosesLine, structureProblems, fallbackPrBody, splitReaderNotes, splitAfterCloses, DEFAULT_PR_HEADINGS } from './prbody.js';
 import { prTemplatesFor } from './pr-template.js';
 import { ADVISOR_PLAN_HEADING, advisorPlanProblems, advisorPlanText, advisorPlanComplaint } from './advisorplan.js';
 import { subagentGateHooks } from './subagentgate.js';
@@ -3962,10 +3962,18 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
   // A conflict here never stops the task: it is reported and the branch stays
   // as it is, exactly as it would today. Stopping would strand the card in an
   // error that Retry can only walk back into.
+  // Whether the suite is green on this very commit, for what a resume says about
+  // it: null when HEAD cannot be read.
+  const testsAreCurrent = async () => {
+    if (!task.e2ePassedAt) return false;
+    const head = await steps.headCommit(machineOf(task), task.worktreePath).catch(() => null);
+    return head ? head === task.e2ePassedAt : null;
+  };
   if (todo.mergeMain) {
     await steps.bringMain(task, { reason: 'at task start' });
   } else {
-    store.addLog(task, 'merge', `resuming from ${resumeLabel}: main is not merged, which would invalidate the tests and QA already passed on this commit; use «⬇ Pull» if you want to bring it in`);
+    const why = await testsAreCurrent() ? ', which would invalidate the tests already passed on this commit' : ' at this point';
+    store.addLog(task, 'merge', `resuming from ${resumeLabel}: main is not merged${why}; use «⬇ Pull» if you want to bring it in`);
   }
 
   // 2. Triage (Opus) + advisor for complex work
@@ -4099,7 +4107,12 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
       store.touch(task);
     }
   } else {
-    store.addLog(task, 'e2e', `resuming from ${resumeLabel}: the e2e tests on this branch already passed; not repeated`);
+    // «Publish now» over stale tests lands here too: skipped is not passed.
+    const current = await testsAreCurrent();
+    store.addLog(task, 'e2e', `resuming from ${resumeLabel}: the e2e tests are not repeated; ${
+      current ? 'they already passed on this commit'
+        : current === null ? 'the current commit could not be read, so whether they passed on it is unknown'
+          : 'there is no pass recorded for the current commit'}`);
   }
 
   // 4b. Browser QA: the issue checked in a browser the way a tester would,
@@ -7522,7 +7535,7 @@ export async function composePrBody(task, issue) {
     // Out of quota this behaves like the rest of the phase: the PR is not open
     // yet, so the run parks on `pr` and writes the body when the window does.
     if (result.quota) throw new QuotaExhausted('pr');
-    const body = answerOf(result, (t) => {
+    const answer = answerOf(result, (t) => {
       const b = String(t).trim();
       // As strict as the acceptance below (hard checks AND language), plus: a
       // preamble before the body is never usable.
@@ -7531,6 +7544,12 @@ export async function composePrBody(task, issue) {
       return !prBodyProblems(withCloses, issue.number).length
         && !publishProblems(withCloses, { maxChars: 60_000, language: prLanguageOf(task) }).length;
     }, sealedAnswerNote(task, stage, result)).trim();
+    // Text for the person, not for GitHub: it stays in the log.
+    const split = splitReaderNotes(answer);
+    const body = split.body.trim();
+    if (split.notes && !split.inside) {
+      store.addLog(task, stage, `the PR body ended with notes for you; they are not published: ${split.notes.slice(0, 1500)}`);
+    }
     // A session that died on infrastructure leaves no text, and «el cuerpo
     // está vacío» is not why. Say what actually happened before asking again,
     // or the second attempt looks like a model that would not write.
@@ -7539,14 +7558,22 @@ export async function composePrBody(task, issue) {
     }
     // The first draft already closes its issue: the line is appended when the
     // session left it out, instead of costing a round trip over three words.
-    const closed = body ? ensureClosesLine(body, issue.number) : body;
+    const whole = body ? ensureClosesLine(body, issue.number) : body;
+    // In the default format the closing line is the last one, so text after it
+    // is probably not the PR's. It is asked about once, and never published.
+    const { body: closed, tail } = templates.length ? { body: whole, tail: null } : splitAfterCloses(whole, issue.number);
     problems = [
       ...prBodyProblems(closed, issue.number),
+      ...(split.inside ? ['lleva notas para la persona en medio del cuerpo: quítalas, porque todo lo que devuelves se publica'] : []),
       // The publish gate's language rule, at the project's language: a body that
       // would be refused when it is published is asked for again here instead.
       ...(closed ? publishProblems(closed, { maxChars: 60_000, language: prLanguageOf(task) }) : []),
     ];
     const structure = closed && !problems.length ? structureProblems(closed, headingSets) : [];
+    if (tail && !problems.length) {
+      if (attempt === 2) store.addLog(task, stage, `the text after the closing line is not published: ${tail.slice(0, 1500)}`);
+      else structure.push(`hay texto después de la línea \`Closes #${issue.number}\`, que es la última: quítalo si no es del PR, o ponlo antes de esa línea si lo es`);
+    }
     const accept = (text) => {
       const finalBody = withVerificationNote(task, text);
       task.prBody = finalBody;

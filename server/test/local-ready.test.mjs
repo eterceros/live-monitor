@@ -230,6 +230,16 @@ test('stale tests, publish now: the base comes in and the PR opens without a tes
   await settled(task);
   assert.deepEqual(brought, ['before publishing']);
   assert.deepEqual(calls, ['from:pr', 'body', 'pr']);
+  assert.equal(task.e2ePassedAt, null);
+  assert.equal(logged(task, /already passed/), false, 'no line claims a pass that is not there');
+  assert.ok(logged(task, /the e2e tests are not repeated; there is no pass recorded for the current commit/));
+
+  const fresh = rested();
+  measured.behind = 0;
+  runsWith([]);
+  await publishLocal(keyOf(fresh));
+  await settled(fresh);
+  assert.ok(logged(fresh, /the e2e tests are not repeated; they already passed on this commit/));
 });
 
 test('stale tests, tests first: they run, and the PR opens only when they pass', async () => {

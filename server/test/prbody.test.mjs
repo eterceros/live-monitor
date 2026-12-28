@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems, fallbackPrBody } from '../src/prbody.js';
+import { DEFAULT_PR_HEADINGS, prBodyProblems, prBodyComplaint, structureProblems, fallbackPrBody, splitReaderNotes, splitAfterCloses } from '../src/prbody.js';
 import { publishProblems } from '../src/language.js';
 
 /**
@@ -29,6 +29,45 @@ ValueSet.
 | \`helios-rest\` | fails the search instead of swallowing it |
 
 Closes #1445`;
+
+test('notes labelled as being for the person are split off, with the rule before them', () => {
+  for (const label of [
+    'Notes for you, outside the PR body:', '**Notes for you:**', '## Note for you', 'Note (not part of the PR body): check the base.',
+    'Outside the PR body:', '_Not part of the PR description._', 'Notas para ti, fuera del cuerpo del PR:', 'A few notes for you:',
+  ]) {
+    const out = splitReaderNotes(`${GOOD}\n\n---\n\n${label}\n\n- **Scope:** private text.\n`);
+    assert.equal(out.body, GOOD, label);
+    assert.match(out.notes, /private text|check the base/, label);
+    assert.equal(out.inside, false, label);
+  }
+  assert.equal(splitReaderNotes(`${GOOD}\r\n\r\n---\r\n\r\nNotes for you:\r\n\r\nprivate\r\n`.replace(/\r?\n/g, '\r\n')).body, GOOD);
+});
+
+test('PR content that looks like a note stays whole', () => {
+  for (const text of [
+    '## Notes for reviewers\n\nStart with `a.js`.', '**Not part of this PR:** the rename.', 'Notes for your deployment: restart it.',
+    'Notes for you are now hidden in the card.', 'The text outside the PR body is dropped.', '```\nNotes for you, outside the PR body:\n```',
+    '> `Notes for you:` was published before.', '---\n\n## Rollout\n\nNothing to do.', 'Note that this is not part of the PR body check.',
+  ]) {
+    const body = `${GOOD}\n\n${text}\n`;
+    assert.deepEqual(splitReaderNotes(body), { body, notes: null, inside: false }, text);
+  }
+});
+
+test('notes with PR sections after them are reported, not cut', () => {
+  const body = `Notes for you:\n\nprivate\n\n${GOOD}`;
+  const out = splitReaderNotes(body);
+  assert.deepEqual([out.body, out.inside], [body, true]);
+});
+
+test('text after the closing line is split off; sections and trailers are not', () => {
+  const out = splitAfterCloses(`${GOOD}\n\n---\n\nI left the attribution line out.\n`, 1445);
+  assert.deepEqual(out, { body: GOOD, tail: 'I left the attribution line out.' });
+  for (const extra of ['', '\n\n## Rollout\n\nNothing to do.', '\nRefs #12\nSigned-off-by: A <a@b.c>', '\n\n---\n']) {
+    assert.equal(splitAfterCloses(GOOD + extra, 1445).tail, null, extra);
+  }
+  assert.equal(splitAfterCloses('Closes #1445 and more prose.\n\nText.', 1445).tail, null);
+});
 
 test('un cuerpo bien formado pasa', () => {
   assert.deepEqual(prBodyProblems(GOOD, 1445), []);

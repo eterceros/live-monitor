@@ -277,6 +277,40 @@ test('composePrBody: a body off the default structure is asked for again, then a
   } finally { sdk.restore(); }
 });
 
+test('composePrBody: notes for the person at the end are logged and not published', async () => {
+  const task = taskOf('suite');
+  const good = `${GOOD_BODY}\nCloses #${task.issue}`;
+  const sdk = fakeSdk([`${good}\n\n---\n\nNotes for you, outside the PR body:\n\n- **Scope:** check the base first.\n`]);
+  try {
+    const body = await composePrBody(task, issueOf(task));
+    assert.equal(sdk.state.prompts.length, 1);
+    assert.equal(body.trim(), good);
+    assert.equal(task.prBody, body);
+    assert.ok(task.log.some((l) => /not published.*[\s\S]*check the base first/.test(l.line)));
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: unlabelled text after the closing line is asked about once and never published', async () => {
+  const task = taskOf('suite');
+  const good = `${GOOD_BODY}\nCloses #${task.issue}`;
+  const chatty = `${good}\n\n---\n\nI left the attribution line out.\n`;
+  const sdk = fakeSdk([chatty, chatty]);
+  try {
+    const body = await composePrBody(task, issueOf(task));
+    assert.equal(sdk.state.prompts.length, 2);
+    assert.equal(body.trim(), good);
+  } finally { sdk.restore(); }
+});
+
+test('composePrBody: notes in the middle of the body, twice, give the usual body', async () => {
+  const task = taskOf('suite');
+  const mixed = `<!-- pr -->\n\nNotes for you:\n\nprivate\n\n${GOOD_BODY}`;
+  const sdk = fakeSdk([mixed, mixed]);
+  try {
+    assert.equal(await composePrBody(task, issueOf(task)), null);
+  } finally { sdk.restore(); }
+});
+
 test('composePrBody: a body that fails the hard checks twice still falls back', async () => {
   const task = taskOf('bare-en');
   const sdk = fakeSdk(['## At a glance: before vs. after\n\n```\nunclosed\n', '## At a glance: before vs. after\n\n```\nunclosed\n']);

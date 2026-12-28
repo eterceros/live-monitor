@@ -158,6 +158,74 @@ export function ensureClosesLine(body, issueNumber) {
   return `${trimmed}${trimmed ? '\n\n' : ''}Closes #${number}\n`;
 }
 
+/**
+ * How a session labels text it writes to the person instead of to the PR:
+ * «Notes for you», «Note (not part of the PR body)», «Outside the PR body», and
+ * the same in Spanish. Only a label counts, at the start of its paragraph and
+ * closed by punctuation or the end of the line: «Notes for reviewers», «Not
+ * part of this PR: …» and a sentence that mentions the PR body are PR content.
+ */
+const NOTE_WORD = '(?:(?:some|a few|additional|unas|algunas)\\s+)?(?:notes?|comments?|remarks?|notas?|comentarios?|observaciones)';
+const FOR_YOU = '(?:for you|to you|para ti|para usted)';
+const NOT_BODY = '(?:(?:outside(?: of)?|not (?:a )?part of|not in|not for|separate from)\\s+(?:the |this )?(?:PR|pull request)(?:\'s)? (?:body|description|text)'
+  + '|(?:fuera|aparte) del cuerpo(?: del (?:PR|pull request))?|no (?:es|son|forma|forman) parte del cuerpo(?: del (?:PR|pull request))?)';
+const GAP = '[\\s,:;(\\u2013\\u2014-]*';
+const READER_NOTE = new RegExp(
+  `^(?:${NOTE_WORD}${GAP}(?:${FOR_YOU}(?:${GAP}${NOT_BODY})?|${NOT_BODY})|${NOT_BODY})\\s*(?:$|[,:;.()\\u2013\\u2014-])`,
+  'i',
+);
+const RULE = /^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+const headingLevel = (line) => /^\s{0,3}(#{1,6})\s/.exec(line)?.[1].length ?? 0;
+
+/** The lines before `at`, without the blank lines and the `---` that led to it. */
+function linesBefore(lines, at) {
+  let end = at;
+  while (end > 0 && (!lines[end - 1].trim() || RULE.test(lines[end - 1].trimEnd()))) end -= 1;
+  return lines.slice(0, end).join('\n');
+}
+
+/**
+ * Splits off the notes a session left for the person after the PR body. `notes`
+ * is null when there are none. When sections of the PR may follow the notes,
+ * where they end is a guess: nothing is cut and `inside` is true, for the
+ * caller to ask again.
+ */
+export function splitReaderNotes(body) {
+  const original = String(body ?? '');
+  const prose = scanMarkdown(original).prose.split('\n');
+  const at = prose.findIndex((line, i) => (i === 0 || !prose[i - 1].trim() || RULE.test(prose[i - 1]))
+    && READER_NOTE.test(line.trim().replace(/^[#>\s]+/, '').replace(/[*_]/g, '').trim()));
+  if (at < 0) return { body: original, notes: null, inside: false };
+  const level = headingLevel(prose[at]);
+  const more = prose.slice(at + 1).some((line) => {
+    const l = headingLevel(line);
+    return l > 0 && (!level || l <= level);
+  });
+  const lines = original.split(/\r?\n/);
+  const notes = lines.slice(at).join('\n').trim();
+  return more ? { body: original, notes, inside: true } : { body: linesBefore(lines, at), notes, inside: false };
+}
+
+/** Lines that belong after the closing one: links to other issues and git trailers. */
+const TRAILER = new RegExp(`^\\s*(?:[-*+]\\s+)?(?:${CLOSES}|refs?|references|related(?: to)?|part of|depends on|see also)\\s*:?\\s+(?:[\\w./-]*#\\d+|https?://\\S+)|^\\s*[\\w-]+-by:\\s`, 'i');
+
+/**
+ * Splits off what follows the closing line in the board's default format, where
+ * that line is the last one. A tail with a heading is a section of the PR and
+ * stays, and so do trailers. `tail` is null when nothing is out of place.
+ */
+export function splitAfterCloses(body, issueNumber) {
+  const original = String(body ?? '');
+  const lines = original.split(/\r?\n/);
+  const prose = scanMarkdown(original).prose.split('\n');
+  const closing = new RegExp(`^\\s*${CLOSES}\\s+#${Number(issueNumber)}\\s*\\.?\\s*$`, 'i');
+  const last = prose.findLastIndex((line) => closing.test(line));
+  if (last < 0 || prose.slice(last + 1).some((line) => headingLevel(line))) return { body: original, tail: null };
+  const at = lines.findIndex((line, i) => i > last && line.trim() && !RULE.test(line) && !TRAILER.test(line));
+  if (at < 0) return { body: original, tail: null };
+  return { body: linesBefore(lines, at), tail: lines.slice(at).join('\n').trim() };
+}
+
 const normalizeTitle = (t) => String(t ?? '')
   .toLowerCase().replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().replace(/[\s.:;,!?-]+$/, '');
 
