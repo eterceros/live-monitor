@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon.jsx';
 import { useStrings } from '../i18n/useStrings.js';
@@ -66,12 +66,15 @@ export default function Dialog({
   const token = useRef({});
   // Read while rendering: an `autoFocus` inside has already moved it by the first effect.
   const [opener] = useState(() => document.activeElement);
-  useEffect(() => {
+  // The keys are taken in layout effects, in the same step that draws the dialog.
+  // A plain effect runs later when the dialog opens after a server's reply and
+  // not from a click: on screen, it lost the Escape typed in between.
+  useLayoutEffect(() => {
     const mine = token.current;
     openDialogs.push(mine);
     return () => { const i = openDialogs.indexOf(mine); if (i >= 0) openDialogs.splice(i, 1); };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape' || !onDismiss) return;
       if (openDialogs[openDialogs.length - 1] !== token.current) return;
@@ -80,7 +83,7 @@ export default function Dialog({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onDismiss]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // A held or composing Enter, or one right on top of the opening, is stopped
     // before any control or handler sees it, so the press that opened the dialog
     // (or its double) cannot also answer it.

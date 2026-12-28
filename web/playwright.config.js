@@ -1,13 +1,16 @@
 import { defineConfig, devices } from '@playwright/test';
+import { freePort } from './test/browser/port.mjs';
 
 // Browser tests for the code that only behaves for real in a browser: the
 // document viewer's sanitizing (DOMPurify), markdown (marked) and diagrams
 // (mermaid). They run against the Vite dev server, which serves the harness
 // page in test/browser/ next to the app; `vite build` never includes it.
-// The port stays outside the boards' stack and e2e ranges; override it with
-// LIVEMON_BROWSER_TEST_PORT when it is taken. Chromium is not downloaded by
+// The port is a free one, chosen per worktree so that two agents never collide;
+// LIVEMON_BROWSER_TEST_PORT fixes it. Playwright loads this file again in every
+// worker, so the choice travels in that variable. Chromium is not downloaded by
 // `npm ci`: run `npx playwright install chromium` once per machine.
-const port = Number(process.env.LIVEMON_BROWSER_TEST_PORT) || 18391;
+process.env.LIVEMON_BROWSER_TEST_PORT ||= String(await freePort(import.meta.dirname));
+const port = Number(process.env.LIVEMON_BROWSER_TEST_PORT);
 
 export default defineConfig({
   testDir: 'test/browser',

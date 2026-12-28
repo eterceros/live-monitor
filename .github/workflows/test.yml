@@ -1,0 +1,104 @@
+name: Tests
+
+# This repository is public: standard GitHub-hosted runners are free for it, and
+# these logs are readable by anyone. Never add a self-hosted runner here (a pull
+# request from a fork would run its code on that machine) nor a secret.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its previous run. On main every commit
+# has its own group, so each one keeps its result.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  server:
+    name: Server (Linux ${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+      - run: npm ci --prefix server --no-audit --no-fund
+      # web-build.test.mjs compiles the web bundle, and skips without these.
+      - run: npm ci --prefix web --no-audit --no-fund
+      - run: npm test -- --test-shard=${{ matrix.shard }}/4
+
+  windows:
+    name: PowerShell and Windows-only (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --prefix server --no-audit --no-fund
+      - name: Run the PowerShell files and those with Windows-only cases
+        # Windows PowerShell, not pwsh: pwsh leaves its own PSModulePath to the
+        # powershell.exe that the tests start through node, and breaks its modules.
+        shell: powershell
+        env:
+          # The default is an 8.3 short path (RUNNER~1), which never equals the
+          # real path that git and node report back.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          # Chosen by name (*ps1*) and by content (a skip outside Windows), so a
+          # new or split file joins by itself.
+          $all = Get-ChildItem server/test -File -Filter *.test.mjs
+          $ps1 = @($all | Where-Object Name -like '*ps1*')
+          $only = @($all | Where-Object {
+            Select-String -Quiet -LiteralPath $_.FullName -Pattern "skip: *(!WIN|!HOST_WIN|WIN \?|process\.platform !== 'win32')"
+          })
+          if (-not $ps1 -or -not $only) { throw 'The selection of Windows tests is empty' }
+          $files = @($ps1 + $only | ForEach-Object { "server/test/$($_.Name)" } | Sort-Object -Unique)
+          $files
+          node tools/test/run.mjs @files
+          exit $LASTEXITCODE
+
+  browser:
+    name: Browser (Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      # --with-deps also installs the system libraries and fonts Chromium needs.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
