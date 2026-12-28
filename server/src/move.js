@@ -17,6 +17,7 @@ import {
   worktreePathFor, localBranchExists, dirtyPaths, fetchBranch, aheadBehind, fastForwardTo, wipCommit,
   foreignWorktreeFor, dirSize,
 } from './worktree.js';
+import { isHeldLocal, assertNotHeldLocal } from './localready.js';
 import { baseBranchOf, machineOptionsOf } from './projects.js';
 import { checkoutReadiness, projectRepo } from './checkout.js';
 import {
@@ -576,6 +577,8 @@ function blockersFrom(task, to, source, target, { discardTargetLocal = false, re
   if (background.length) add('background', 'Subagents or commands are running in the background', background);
   if (servers.length) add('servers', 'Servers started from the chat are running: stop them first', servers);
 
+  // The work travels through origin, and this branch may not go there yet.
+  if (isHeldLocal(task)) add('local_ready', 'The task is not published yet and a move pushes its branch: publish the PR first');
   if (!task.branch) add('no_branch', 'The task has no branch');
   if (!machines()[to]) {
     add('unknown_machine', `There is no machine "${to}" in config.machines`);
@@ -910,6 +913,7 @@ async function runMove(task) {
 async function sourceGit(task, moving, source, onLine) {
   const { sourceWt } = moving;
   const branch = task.branch;
+  assertNotHeldLocal(task, 'The branch is not pushed for the move');
   await fetchBranch(source, sourceWt, branch, { onLine });
   const pw = await pendingWork(source, sourceWt, branch);
   let sha = null;

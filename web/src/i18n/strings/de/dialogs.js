@@ -136,6 +136,17 @@ export default {
       bodyLabel: 'Text',
     },
   },
+  localReady: {
+    title: 'Es gibt unveröffentlichte Aufgaben',
+    note: 'Wenn du «Vor dem PR anhalten» ausschaltest, werden die markierten veröffentlicht: Ihr Branch wird gepusht und ihr PR-Entwurf geöffnet. Die abgewählten bleiben in «Lokal fertig», mit ihrer Schaltfläche.',
+    confirm: { one: '{n} veröffentlichen und ausschalten', other: '{n} veröffentlichen und ausschalten' },
+    confirmNone: 'Ausschalten ohne zu veröffentlichen',
+    stale: 'ihre Tests sind von vor der letzten Änderung',
+    testsTitle: 'Aufgaben mit Tests von vor der letzten Änderung',
+    testsFirst: 'Tests ausführen und bei Erfolg veröffentlichen',
+    testsNow: 'Jetzt veröffentlichen, ohne sie zu wiederholen',
+    someFailed: 'Die Einstellung ist aus, aber diese Aufgaben wurden nicht veröffentlicht und bleiben in «Lokal fertig»:',
+  },
   leftovers: {
     title: 'Verwaiste Reste',
     note: 'Ressourcen, die keine aktive Aufgabe nutzt. Nichts wird von selbst gelöscht: Jede Zeile wird einzeln bestätigt.',

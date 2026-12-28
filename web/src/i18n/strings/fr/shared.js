@@ -12,6 +12,7 @@ export default {
     browser_qa: { label: 'QA navigateur', hint: 'comme un testeur, avec vidéo' },
     fix_gaps: { label: 'Fermeture des lacunes', hint: 'corrige ce qui manque avant la PR' },
     resolving_conflicts: { label: 'Résolution des conflits', hint: 'intègre la branche de base dans celle de la PR et pousse' },
+    local_ready: { label: 'Prête en local', hint: 'terminée ; attend ton « Publier la PR »' },
     pr_draft: { label: 'PR brouillon', hint: 'prête à relire' },
     ready: { label: "En attente d'approbation", hint: 'relecteur assigné' },
     waiting_approval: { label: "En attente d'approbation", hint: 'PR ouverte' },

@@ -75,6 +75,7 @@ import {
 import { ChatSession } from './session.js';
 import { parseCommand, boardCommand, isDenied, resolveCommand, mergeCommandList, helpText } from './chatcommands.js';
 import { chatStopHooks } from './pushguard.js';
+import { isHeldLocal, isUnpublished, isPublishing, withdrawPublish, assertNotHeldLocal, publishesWork } from './localready.js';
 import { newActivity, applyEvent, setOutput, closeAll, activityLabel, findItem, treeFor, mergeAgentCalls, markStopping, MAX_OUTPUT } from './activity.js';
 import { transcriptCandidates, parseAgentTranscript } from './subagents.js';
 import { homedir as osHomedir } from 'node:os';
@@ -526,7 +527,7 @@ async function withOwnPr(task, prs, steps) {
   }]);
 }
 
-const CLASSIFIABLE = ['assigned', 'started', 'waiting_approval', 'done', 'pr_draft', 'ready'];
+const CLASSIFIABLE = ['assigned', 'started', 'waiting_approval', 'done', 'local_ready', 'pr_draft', 'ready'];
 
 // Finished work on a closed issue does not change on its own. Asked about once
 // an hour instead of every cycle: the backlog of completed cards was most of
@@ -569,7 +570,7 @@ export const settledDone = (t) => t.state === 'done' && t.issueClosed === true &
  * 🔁 Reintentar (which needs `state === 'error'`) with it. A closed issue is
  * the one fact that settles them without anybody pressing anything.
  */
-const CLOSED_OUT_STATES = ['assigned', 'started', 'waiting_approval', 'pr_draft', 'ready', 'error', 'plan_ready'];
+const CLOSED_OUT_STATES = ['assigned', 'started', 'waiting_approval', 'local_ready', 'pr_draft', 'ready', 'error', 'plan_ready'];
 
 /** Seam for tests: the stack stop `completeOnIssueClosed` fires without awaiting. */
 export const issueClosedHooks = { stopStack: (key) => stopStack(key) };
@@ -640,6 +641,7 @@ export function completeOnIssueClosed(task) {
   const notes = [];
   if (open) notes.push(`PR #${open.number}${open.state === 'DRAFT' ? ' (draft)' : ''} is still open`);
   if (was === 'error') notes.push(`the error it had: ${failure ?? 'no message'}`);
+  if (was === 'local_ready') notes.push('no PR was opened: its commits stay in the local branch');
   if (was === 'plan_ready') notes.push('the plan that was waiting for approval will not run');
   store.addLog(task, 'guard', `the issue was closed on GitHub: the task is completed${notes.length ? ` — ${notes.join('; ')}` : ''}`);
   // Not awaited: this function is synchronous. A stack left running would
@@ -820,9 +822,18 @@ export async function refreshClassification(task, steps = CLASSIFY_STEPS) {
   // The one exception: a card in «ready for review» whose own PR went back to
   // draft on GitHub (somebody pulled it back) belongs in «PR draft» again.
   const backToDraft = task.state === 'ready' && current?.state === 'DRAFT';
-  const next = boardOwned && verdict.state === 'waiting_approval'
+  let next = boardOwned && verdict.state === 'waiting_approval'
     ? (backToDraft ? 'pr_draft' : task.state)
     : verdict.state;
+  // Ready but not published: GitHub has nothing to say about it, unless the
+  // person published it by hand (a PR open, or one merged since it rests here).
+  // `done` too: its issue was closed and is open again.
+  if (task.localReady && ['local_ready', 'done'].includes(task.state)) {
+    const mergedSince = prs.some((p) => p.state === 'MERGED' && Date.parse(p.mergedAt ?? '') > Date.parse(task.localReady.at));
+    if (current) next = current.state === 'DRAFT' ? 'pr_draft' : 'waiting_approval';
+    else if (!mergedSince) next = 'local_ready';
+    if (current || mergedSince) delete task.localReady;
+  }
   if (next !== task.state) {
     store.setState(task, next);
     store.addLog(task, 'guard', existing.reasons.join('; ') || 'no prior work on GitHub');
@@ -963,6 +974,7 @@ export function beginNewCycle(task, why) {
   // The body described the change of the previous cycle; this one will write
   // its own. Left on, the new PR would open with the old PR's prose.
   task.prBody = null;
+  delete task.localReady;
   task.fixedAt = null;
   task.e2ePassedAt = null;
   task.qa = null;
@@ -1075,7 +1087,7 @@ export class QuotaExhausted extends Error {
 }
 
 /** Where a paused task rests: somewhere it can be resumed from. */
-const restingState = (task) => (task.branch ? 'started' : 'assigned');
+const restingState = (task) => (isUnpublished(task) ? 'local_ready' : task.branch ? 'started' : 'assigned');
 
 /**
  * What a thrown thing says. Not every rejection is an `Error` — a string, or an
@@ -1274,6 +1286,8 @@ export async function setTaskMachine(issue, name) {
   if (task.moving) {
     throw Object.assign(new Error('The task has a move in progress or failed: finish or discard it first'), { status: 409 });
   }
+  // Its commits are only on this machine: elsewhere the branch would start empty.
+  if (isUnpublished(task)) throw conflict('The task is not published yet: its branch is only on this machine. Publish the PR first');
   // Conversations left on a machine are resumed by the move, which checks
   // their transcripts; relabelling the task would resume them where they are not.
   const withSessions = Object.entries(task.places ?? {})
@@ -1771,7 +1785,7 @@ export async function acceptFix(issue) {
  * fix, the tests and the Browser QA on this commit, so this resumes at the PR
  * and no earlier — no main brought in, nothing re-run.
  */
-export async function publishPr(issue, title, body) {
+export async function publishPr(issue, title, body, { tests } = {}) {
   assertNoUpgradeRunning();
   // Same reason as `startTask`: a scheduled upgrade is waiting for the board to
   // go idle, and this starts a run.
@@ -1823,6 +1837,10 @@ export async function publishPr(issue, title, body) {
     task.prBody = written;
     store.addLog(task, 'pr', `you edited the PR body (${task.prBody.length} characters)`);
   }
+  // In «Lista en local» the text is kept and the rest is that state's own click.
+  if (task.state === 'local_ready' && isUnpublished(task)) return { title: text, ...(await publishLocal(issue, { tests })) };
+  // With the project holding its PRs, this click is the say-so the run asks for.
+  if (task.localReady || localReadyWanted(task)) task.localReady = { at: task.localReady?.at ?? new Date().toISOString(), publish: true };
   task.error = null;
   // A manual task publishes on your say-so and stays manual: this one run is
   // yours, exactly as «Iniciar» gives it.
@@ -1836,6 +1854,146 @@ export async function publishPr(issue, title, body) {
   }
   startPipeline(task, 'pr');
   return { title: text };
+}
+
+/** Whether this task's project keeps finished work unpublished until «Publicar PR». */
+export const localReadyWanted = (task) => settings.localReadyFor(task.project);
+
+/** Whether nobody has said «publish» for work that has to wait for it. */
+const waitsForPublish = (task) => task.kind !== 'project' && !task.prNumber && !task.localReady?.publish
+  && (Boolean(task.localReady) || localReadyWanted(task));
+
+/** Seams for tests of `publishLocal`. `bringMain` brings the base in (a rebase on an unpublished branch). */
+export const publishHooks = {
+  isProjectWorktree: (...args) => isProjectWorktree(...args),
+  ensureWorktree: (key) => ensureWorktree(key),
+  measure: (task) => refreshBranchStatus(task, { force: true }),
+  headCommit: (...args) => headCommit(...args),
+  bringMain: (task, options) => bringMain(task, options),
+};
+const publishStarting = new Set();   // task keys between the click and the run
+
+/**
+ * «Publicar PR» on a task in «Lista en local»: brings the base in when it moved,
+ * pushes the branch and opens the draft PR. The one way out of that state
+ * towards GitHub.
+ *
+ * Tests that are not from the commit about to be published (the base moved, or
+ * the branch did) are not repeated on the board's own account: without `tests`
+ * the answer is a 409 `TESTS_STALE` and nothing has changed. `'now'` publishes
+ * as it is, `'first'` runs them and publishes only if they pass.
+ */
+export async function publishLocal(issue, { tests } = {}) {
+  const task = store.get(issue);
+  if (!task) throw Object.assign(new Error(`Unknown task #${issue}`), { status: 404 });
+  if (tests !== undefined && !['now', 'first'].includes(tests)) throw Object.assign(new Error('tests must be now or first'), { status: 400 });
+  const key = keyOf(task);
+  if (publishStarting.has(key)) throw conflict('The task is already being published');
+  const check = () => {
+    assertNoUpgradeRunning();
+    if (upgradeHoldsNewWork()) {
+      throw conflict('A board update is waiting for the board to be idle: no new work starts until it finishes');
+    }
+    assertNotMoving(task);
+    const reassigned = unassignedReason(task);
+    if (reassigned) throw conflict(reassigned);
+    const busy = gitBusyReason(task);
+    if (busy) throw conflict(`Cannot publish now: ${busy}`);
+    if (task.state !== 'local_ready' || !isUnpublished(task) || !task.branch) throw conflict('This task is not waiting to be published');
+    if (isPublishing(task)) throw conflict('Its publication already waits for the account quota');
+  };
+  check();
+  publishStarting.add(key);
+  try {
+    if (!(await publishHooks.isProjectWorktree(machineOf(task), task.worktreePath))) await publishHooks.ensureWorktree(key);
+    await publishHooks.measure(task);
+    const behind = task.branchStatus?.behind ?? 0;
+    const conflicts = task.branchStatus?.conflictFiles ?? [];
+    if (conflicts.length) {
+      throw Object.assign(conflict(`origin/${baseOf(task)} conflicts with this branch in ${conflicts.length} file(s): resolve it before publishing`), { code: 'MERGE_CONFLICT', conflicts });
+    }
+    const stale = !hasNoVerification(task)
+      && (behind > 0 || task.e2ePassedAt !== await publishHooks.headCommit(machineOf(task), task.worktreePath));
+    if (stale && !tests) {
+      throw Object.assign(conflict(behind > 0
+        ? `origin/${baseOf(task)} moved: the branch has to be brought up to date, and its tests are from before that`
+        : 'The branch changed after its tests passed'), { code: 'TESTS_STALE', behind });
+    }
+    if (behind > 0) {
+      check();
+      const brought = await publishHooks.bringMain(task, { reason: 'before publishing' });
+      if (brought.blocked) throw conflict(`Could not bring origin/${baseOf(task)} in: ${brought.blocked}`);
+      if (brought.conflicts.length) throw Object.assign(conflict(`origin/${baseOf(task)} conflicts with this branch: resolve it before publishing`), { code: 'MERGE_CONFLICT', conflicts: brought.conflicts });
+    }
+    // The awaits above took time: a chat or a conflict resolution may have started.
+    check();
+    const from = stale && tests === 'first' ? 'testing' : 'pr';
+    if (task.quotaPark) clearQuotaPark(task);
+    task.prPark = null;
+    task.localReady = { at: task.localReady.at, publish: true };
+    if (!canAutoStart(task)) userRuns.add(key);
+    store.addLog(task, 'pr', `you publish the task: its branch is pushed and the draft PR is opened${from === 'testing' ? ' once the tests pass' : stale ? '; its tests are from before the last change of the branch' : ''}`);
+    if (task.branchStatus?.dirty > 0) store.addLog(task, 'pr', `⚠️ ${task.branchStatus.dirty} uncommitted file(s) stay out of the PR`);
+    if (quotaHoldsNewWork(task)) {
+      parkTaskForQuota(task, from);
+      return { parked: true };
+    }
+    startPipeline(task, from);
+    return { started: true };
+  } finally {
+    publishStarting.delete(key);
+  }
+}
+
+/** The tasks of `projects` that rest unpublished, waiting for «Publicar PR». */
+export const waitingToPublish = (projects) => {
+  const only = new Set(projects);
+  return store.all().filter((t) => only.has(t.project) && t.state === 'local_ready' && isHeldLocal(t) && !t.unassigned);
+};
+
+/**
+ * Turns the setting off (`apply` writes it) for `projects`, publishing exactly
+ * the waiting tasks the person ticked: `publish` is `[{ project, issue }]`.
+ * With tasks waiting and no list, nothing is changed and the 409 carries them;
+ * a list naming anything that does not wait is refused whole. The tasks left
+ * out stay where they are, with their button; so does one that cannot be
+ * published, with its reason, and the setting still ends off. `tests` is the
+ * answer for the ones whose tests are stale (see `publishLocal`).
+ */
+export async function turnLocalReadyOff(projects, publish, apply, { tests } = {}) {
+  if (tests !== undefined && !['now', 'first'].includes(tests)) throw Object.assign(new Error('tests must be now or first'), { status: 400 });
+  const waiting = waitingToPublish(projects);
+  const refuse = (message, code) => Object.assign(new Error(message), {
+    status: 409,
+    code,
+    tasks: waiting.map((t) => ({
+      project: t.project, issue: t.issue, title: t.title,
+      stale: !hasNoVerification(t) && (t.branchStatus?.behind > 0 || !t.e2ePassedAt),
+    })),
+  });
+  if (waiting.length && !Array.isArray(publish)) {
+    throw refuse(`${waiting.length} task(s) are ready and not published: choose which ones to publish`, 'LOCAL_READY_WAITING');
+  }
+  const chosen = (publish ?? []).map((ref) => {
+    const task = waiting.find((t) => t.project === ref?.project && t.issue === Number(ref?.issue));
+    if (!task) throw refuse(`#${ref?.issue ?? '?'} is not waiting to be published: nothing was changed`, 'LOCAL_READY_CHANGED');
+    return task;
+  });
+  const result = apply();
+  const failed = [];
+  for (const task of new Set(chosen)) {
+    try {
+      await publishLocal(keyOf(task), { tests });
+    } catch (e) {
+      if (isHeldLocal(task)) {
+        withdrawPublish(task, reasonOf(e));
+        store.addLog(task, 'pr', `⚠️ the task was not published: ${reasonOf(e)}`);
+        store.touch(task);
+      }
+      failed.push({ project: task.project, issue: task.issue, error: reasonOf(e) });
+    }
+  }
+  return { result, failed };
 }
 
 /**
@@ -2290,7 +2448,7 @@ function startConflictResolution(task) {
       // left goes too, or no later reopen of the issue could be taken.
       if (ACTIVE_STATES.includes(task.state)) {
         if (task.state !== 'resolving_conflicts') task.phase = null;
-        store.setState(task, task.conflictRun?.from ?? 'pr_draft');
+        store.setState(task, task.conflictRun?.from ?? (isUnpublished(task) ? 'local_ready' : 'pr_draft'));
       }
       // The measurement that started this run was taken before it, and is not
       // retaken while the task resolves: whatever the run ended in (resolved,
@@ -2406,7 +2564,8 @@ async function runConflictResolution(task) {
     await conflictHooks.testPhase(task);
     task.e2ePassedAt = await conflictHooks.headCommit(machine, cwd);
 
-    await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
+    // A branch nobody published stays on this machine: resolved, tested, not pushed.
+    if (!isUnpublished(task)) await gitMutex.runExclusive(cwd, () => conflictHooks.push(task, machine, cwd));
   } catch (e) {
     // Nothing of this attempt was pushed: put the branch back as it was.
     const restored = await conflictHooks.rollback(machine, cwd, headBefore).catch(() => false);
@@ -2416,10 +2575,13 @@ async function runConflictResolution(task) {
 
   task.conflictRun = { ...run, status: 'resolved', said: true, resolvedAt: new Date().toISOString(), reason: null };
   const notes = run.notes ?? [];
-  store.addLog(task, 'merge', `origin/${base} merged and pushed (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
+  const local = isUnpublished(task);
+  store.addLog(task, 'merge', `origin/${base} ${local ? 'integrated, not pushed' : 'merged and pushed'} (${verdict.conflicts.length} conflicting file(s)); the tests the conflict touched passed${notes.length ? `; how: ${notes.join(' ')}` : ''}`);
   // How each file was resolved, as the merge commit says it; the bare list when the commit says nothing more.
   const how = notes.length ? notes.join('\n') : verdict.conflicts.map((f) => `- \`${f}\``).join('\n');
-  say(`✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`);
+  say(local
+    ? `✅ **Resolved the conflict with origin/${base}.**\n\n${how}\n\nThe tests that cover what changed passed. Nothing was pushed: the task waits for «Publish PR».`
+    : `✅ **Resolved the conflict with origin/${base} and pushed.**\n\n${how}\n\nThe tests that cover what changed passed before the push; the full suite runs on GitHub.`);
   store.touch(task);
 }
 
@@ -2428,6 +2590,7 @@ export async function pushNow(issue) {
   const task = store.get(issue);
   if (!task) throw new Error(`Unknown task #${issue}`);
   assertNotMoving(task);
+  assertNotHeldLocal(task, 'The branch is not pushed');
   if (!task.branch || !(await isProjectWorktree(machineOf(task), task.worktreePath))) {
     throw new Error('This task has no valid worktree');
   }
@@ -2929,7 +3092,11 @@ function startPipeline(task, resumeFrom = 'assigned') {
       // commits and its place, and the clock starts it again by itself. It
       // must never reach `error` — that is the click nobody was there to make.
       else if (e instanceof QuotaExhausted) parkTaskForQuota(task, e.resumeFrom ?? task.phase);
-      else {
+      else if (isPublishing(task)) {
+        restUnpublished(task, reasonOf(e));
+        store.addLog(task, 'pr', `⚠️ the task was not published: ${reasonOf(e)}`);
+        markAuthFailure(task);
+      } else {
         store.setState(task, 'error', { error: e.message });
         markAuthFailure(task);
       }
@@ -2955,6 +3122,13 @@ function startPipeline(task, resumeFrom = 'assigned') {
     });
 }
 
+/** Back to «Lista en local» after a publication that did not get to its PR; `prPark` stays, for its title dialog. */
+function restUnpublished(task, error = null) {
+  withdrawPublish(task, error);
+  task.phase = null;
+  store.setState(task, 'local_ready');
+}
+
 /**
  * How a run the person stopped is left: in `error`, on the phase it was in —
  * which is what «Reintentar» resumes from — and with its own code, so the card
@@ -2965,6 +3139,12 @@ function settleStopped(task) {
   const phase = normalizePhase(task.phase) ?? 'assigned';
   task.phase = phase;
   if (task.quotaPark) clearQuotaPark(task);
+  // A publication you stopped waits again for your click: nothing failed.
+  if (isPublishing(task)) {
+    restUnpublished(task);
+    store.addLog(task, 'stop', '⏹ you stopped the publication; the task waits for «Publish PR» again');
+    return;
+  }
   store.setState(task, 'error', { error: `Stopped by you at ${PHASE_LABEL[phase]}. Use Retry.` });
   task.errorCode = 'stopped';
   task.errorInfo = { phase };
@@ -3461,6 +3641,9 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
   // at the PR does not redo the fix, the tests or the QA that were paid for on
   // this very commit — nor bring main in, which would invalidate all three.
   const todo = planOfRun(resumeFrom);
+  // A publication does what the person asked and no more: the PR, after the
+  // tests if they chose so. `publishLocal` already brought the base in.
+  if (isPublishing(task)) Object.assign(todo, { mergeMain: false, fix: false, qa: false, gaps: false });
   const resumeLabel = PHASE_LABEL[normalizePhase(resumeFrom) ?? 'assigned'];
   // Written before each phase starts, so a failure inside it is remembered as
   // that phase. The state cannot do this job: it only learns about the PR once
@@ -3659,7 +3842,12 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
   // Before `qaWanted` and the `passedAt`/`ranAtHead` gates: a pass started from
   // the card on this same folder decides them, so its outcome is read, not raced.
   await waitForManualQa(task);
-  if (qaWanted(task)) {
+  if (qaWanted(task) && !todo.qa && isUnpublished(task)) {
+    // It went through its QA before it came to rest unpublished. What moved the
+    // branch since (a pull, a conflict) does not cost another pass, as it does
+    // not on a PR that waits for review.
+    store.addLog(task, 'qa', `resuming from ${resumeLabel} a task that was ready: Browser QA is not repeated`);
+  } else if (qaWanted(task)) {
     if (pausedForMode(task, 'el Browser QA')) return 'paused';
     const headQa = await steps.headCommit(machineOf(task), task.worktreePath);
     if (headQa && task.qa?.passedAt === headQa) {
@@ -3702,8 +3890,24 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     await steps.gapsPhase(task, issue);
   }
 
+  // 4d. Lista en local: the project publishes nothing on its own, so the run ends
+  // here and «Publicar PR» resumes at the PR. Read now, not at the start: a run
+  // already going when the setting changed obeys it too. Before the mode check:
+  // the work is done, and a task turned manual rests here just the same.
+  const holding = waitsForPublish(task);
+  if (holding) {
+    throwIfStopped(task);
+    task.prPark = null;
+    task.localReady ??= { at: new Date().toISOString(), publish: false };
+    task.phase = null;
+    store.setState(task, 'local_ready');
+    store.addLog(task, 'pr', 'the task is ready and not published: nothing is pushed until you press «Publish PR»');
+    // The demo steps read the worktree and need no PR: they are written now.
+    if (demoWanted(task) && pausedForMode(task, 'the demo steps')) return 'paused';
+  }
+
   // 5. Draft PR, then the manual-validation steps for the Demo panel
-  if (pausedForMode(task, 'abrir el PR')) return 'paused';
+  if (!holding && pausedForMode(task, 'abrir el PR')) return 'paused';
   // The demo does not need the PR (its prompt has no PR data), so it is written
   // next to the PR step. The head it is written for gates it on a resume: a demo
   // already done on this commit is not paid for twice after a PR failure.
@@ -3711,10 +3915,11 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
   // The phase is entered before that read: `headCommit` can reject (a runner
   // call over the network), and a failure is recorded against `task.phase`, so
   // Retry must resume at the PR and not repeat a QA or a fix already paid for.
-  if (todo.pr) enter('pr');
   const demoOn = demoWanted(task);
+  if (todo.pr && !holding) enter('pr');
+  else if (holding && demoOn) enter('demo');
   const demoHead = demoOn ? await steps.headCommit(machineOf(task), task.worktreePath) : null;
-  const demoDone = demoOn && todo.pr && Boolean(demoHead) && task.demoAt === demoHead;
+  const demoDone = demoOn && (todo.pr || holding) && Boolean(demoHead) && task.demoAt === demoHead;
   // A step span, not a phase: phases stay contiguous and only they add up to
   // `runMs`, so the overlap is never counted twice. The demo resumes the
   // principal session and releases it; `composePrBody` opens a new one, so the
@@ -3725,7 +3930,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     store.touch(task);
   });
   let demo = null;
-  if (todo.pr) {
+  if (todo.pr && !holding) {
     if (demoOn && !demoDone && overlapWanted(task, 'demo')) demo = runDemo(true);
     // The PR step settles first; whatever the demo did is kept either way.
     let prError = null;
@@ -3756,6 +3961,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
       }
       throwIfStopped(task);
       await span(task, { kind: 'step', name: 'draft_pr' }, () => steps.draftPrPhase(task, issue));
+      delete task.localReady;
       store.setState(task, 'pr_draft');
     } catch (e) {
       prError = e;
@@ -3768,7 +3974,7 @@ async function runPipelineBody(task, resumeFrom, steps, phases) {
     }
     // Only the demo is left: say so, and keep the card on a PR draft.
     if (demo && !demo.done) enter('demo');
-  } else {
+  } else if (!holding) {
     store.addLog(task, 'pr', `resuming from ${resumeLabel}: the PR${task.prNumber ? ` #${task.prNumber}` : ''} is already open`);
     // This branch sets no state of its own, so a run resumed at the demo steps
     // would finish leaving the card in `error` with no error to show and a
@@ -7155,12 +7361,40 @@ function prependPr(task, pr) {
 }
 
 export async function draftPrPhase(task, issue, steps = PR_STEPS) {
+  assertNotHeldLocal(task, 'The PR is not opened');
   store.addLog(task, 'pr', `pushing ${task.branch} and creating the draft PR`);
   // Whatever is parked belongs to the previous attempt. Cleared before the
   // push, so a push that fails does not leave the card offering «Publicar PR»
   // with a stale proposal and a reason that has nothing to do with what just
   // failed; this attempt parks again only if the title is what fails.
   task.prPark = null;
+  // Yours if you wrote one; otherwise the commit's subject, and failing that
+  // the issue's title clipped to what GitHub accepts.
+  const pickTitle = async () => {
+    const chosen = task.prTitle
+      ? { title: task.prTitle, source: 'user', rejected: [] }
+      : choosePrTitle({
+        branch: task.branch,
+        issueTitle: issue.title,
+        commitSubject: await steps.commitSubject(machineOf(task), task.worktreePath, { base: baseOf(task) }),
+        language: prLanguageOf(task),
+      });
+    for (const r of chosen.rejected) {
+      store.addLog(task, 'pr', `title discarded (${TITLE_SOURCE[r.source] ?? r.source}): ${r.problems.join('; ')}`);
+    }
+    if (!chosen.title) {
+      const last = chosen.rejected.at(-1);
+      throw parkPr(
+        task,
+        last?.title ?? `${prTypeFor(task.branch)}: ${issue.title}`,
+        last?.problems ?? ['there is no publishable title for this branch'],
+      );
+    }
+    return chosen;
+  };
+  // Before the push when nothing is published: a title nobody can use must not
+  // leave a branch on GitHub without its PR.
+  const early = isUnpublished(task) ? await pickTitle() : null;
   // A push that fails is infrastructure, not text: it must never park a title.
   await withInfraRetries(task, 'pr', 'the push', () => steps.pushBranch(machineOf(task), task.worktreePath, task.branch, { onLine: (l) => store.addLog(task, 'pr', l) }));
 
@@ -7205,27 +7439,7 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
     return;
   }
 
-  // Yours if you wrote one; otherwise the commit's subject, and failing that
-  // the issue's title clipped to what GitHub accepts.
-  const chosen = task.prTitle
-    ? { title: task.prTitle, source: 'user', rejected: [] }
-    : choosePrTitle({
-      branch: task.branch,
-      issueTitle: issue.title,
-      commitSubject: await steps.commitSubject(machineOf(task), task.worktreePath, { base: baseOf(task) }),
-      language: prLanguageOf(task),
-    });
-  for (const r of chosen.rejected) {
-    store.addLog(task, 'pr', `title discarded (${TITLE_SOURCE[r.source] ?? r.source}): ${r.problems.join('; ')}`);
-  }
-  if (!chosen.title) {
-    const last = chosen.rejected.at(-1);
-    throw parkPr(
-      task,
-      last?.title ?? `${prTypeFor(task.branch)}: ${issue.title}`,
-      last?.problems ?? ['there is no publishable title for this branch'],
-    );
-  }
+  const chosen = early ?? await pickTitle();
   store.addLog(task, 'pr', `PR title (${TITLE_SOURCE[chosen.source] ?? chosen.source}${chosen.quoted ? ', accented words quoted' : ''}): ${chosen.title}`);
 
   // Read once, per project: the global text claims an e2e validation that a
@@ -7244,7 +7458,12 @@ export async function draftPrPhase(task, issue, steps = PR_STEPS) {
   // The signature claims an e2e validation: only a project that has one says so,
   // and a project may word it differently or drop it (`overrides.identity.prSignature`).
   let body = unsigned.body;
-  if (prSignature && !hasNoVerification(task)) {
+  // A task that waited unpublished may have moved since its tests passed.
+  const untested = isUnpublished(task)
+    && task.e2ePassedAt !== await steps.localBranchSha(machineOf(task), task.worktreePath, task.branch);
+  if (prSignature && untested) {
+    store.addLog(task, 'pr', '⚠️ the branch changed after its tests passed: the PR opens without the signature that says it was verified');
+  } else if (prSignature && !hasNoVerification(task)) {
     const signed = [unsigned.body, '', prSignature].join('\n');
     if (prBodyGateProblems(task, signed, issue.number).length) {
       store.addLog(task, 'pr', '⚠️ the PR signature would not pass the publish check; the PR opens without it');
@@ -7527,6 +7746,7 @@ export function chatSessionHooks(task, chat, live) {
       exec: (...args) => machineOf(task).exec(...args),
       log: (line) => store.addLog(task, 'chat', line),
       baseBranch: baseBranchOf(task.project),
+      keepLocal: () => waitsForPublish(task),
     }),
   );
 }
@@ -8732,6 +8952,13 @@ export function ghGateHooks(task, phase, ctx = null) {
     && (t.changeRequests ?? []).some((c) => c.auto?.status === 'running')
     && /\bgit\b[^\n;&|]*\bpush\b/.test(String(input?.command ?? ''))
     ? 'No hagas push: el tablero publica la rama cuando la verificación pasa.' : null);
+  // Nothing of an unpublished task leaves the machine from a session either. A
+  // chat is only held once the task rests there: before that it is the person's.
+  const localPushDenial = (t, stage, name, input) => {
+    if (name !== 'Bash' || !(stage === 'chat' ? isHeldLocal(t) : waitsForPublish(t)) || !publishesWork(input?.command)) return null;
+    store.addLog(t, stage, '⛔ denied: this task is not published yet; only «Publish PR» pushes it');
+    return 'No hagas push ni abras un PR: esta tarea está lista en local y solo se publica con el botón «Publicar PR» del tablero. Deja los commits en la rama.';
+  };
   const gate = {
     PreToolUse: [{
       matcher: 'Bash',
@@ -8746,6 +8973,7 @@ export function ghGateHooks(task, phase, ctx = null) {
           // the same Bash call and a second matcher would only cost a walk.
           const denied = (input?.tool_name === 'Bash' ? idleWaitProblem(input?.tool_input) : null)
             ?? installDenial(task, phase, input?.tool_name, input?.tool_input)
+            ?? localPushDenial(task, phase, input?.tool_name, input?.tool_input)
             ?? autoPushDenial(task, phase, input?.tool_name, input?.tool_input)
             ?? await ghGateDenial(task, phase, input?.tool_name, input?.tool_input);
           if (!denied) return {};

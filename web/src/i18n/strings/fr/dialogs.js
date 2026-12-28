@@ -136,6 +136,17 @@ export default {
       bodyLabel: 'Texte',
     },
   },
+  localReady: {
+    title: 'Des tâches ne sont pas publiées',
+    note: 'En désactivant « Arrêter avant la PR », les tâches cochées sont publiées : leur branche est poussée et leur PR brouillon ouverte. Celles que tu décoches restent dans « Prête en local », avec leur bouton.',
+    confirm: { one: 'Publier {n} et désactiver', other: 'Publier {n} et désactiver' },
+    confirmNone: 'Désactiver sans publier',
+    stale: 'ses tests datent d’avant le dernier changement',
+    testsTitle: 'Tâches dont les tests datent d’avant le dernier changement',
+    testsFirst: 'Lancer les tests et publier s’ils passent',
+    testsNow: 'Publier maintenant, sans les refaire',
+    someFailed: 'Le réglage est désactivé, mais ces tâches n’ont pas été publiées et restent dans « Prête en local » :',
+  },
   leftovers: {
     title: 'Restes sans propriétaire',
     note: 'Ressources qu’aucune tâche active n’utilise. Rien n’est supprimé tout seul : chaque ligne se confirme séparément.',

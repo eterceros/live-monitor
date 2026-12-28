@@ -26,6 +26,7 @@ import { readVoiceDefault } from './voicePrefs.js';
 import PlanReview from './components/PlanReview.jsx';
 import MoveDialog from './components/MoveDialog.jsx';
 import PrTitleDialog from './components/PrTitleDialog.jsx';
+import LocalReadyDialog from './components/LocalReadyDialog.jsx';
 import ReviewerDialog from './components/ReviewerDialog.jsx';
 import { ASK_EVERY_TIME, readyPick, settingsPick } from './reviewerRules.js';
 import { authorisedNow } from './projectMachines.js';
@@ -581,7 +582,29 @@ export default function App() {
 
   const pollMins = eff('pollIntervalMinutes') ?? 10;
 
+  /**
+   * «Lista en local» can publish: its switch moves only once the server took it.
+   * Turning it off with tasks waiting comes back as a question (LocalReadyDialog).
+   */
+  const [localReadyOff, setLocalReadyOff] = useState(null);   // { tasks, send, apply }
+  const saveLocalReady = async (send, apply, choice = {}) => {
+    try {
+      const r = await send(choice);
+      apply();
+      setLocalReadyOff(null);
+      const failed = r?.localReadyFailed ?? [];
+      if (failed.length) say([t.dialogs.localReady.someFailed, ...failed.map((f) => `#${f.issue}: ${f.error}`)].join('\n'));
+    } catch (e) {
+      // Also when the list changed while the dialog was open: it opens again with the new one.
+      if (e.data?.code?.startsWith('LOCAL_READY_') && e.data.tasks?.length) setLocalReadyOff({ tasks: e.data.tasks, send, apply, at: Date.now() });
+      else { setLocalReadyOff(null); say(e); }
+    }
+  };
+
   const saveSettings = (patch) => {
+    if ('localReady' in patch) {
+      return saveLocalReady((choice) => api.saveSettings({ ...patch, ...choice }), () => setSettings((s) => ({ ...s, ...patch })));
+    }
     setSettings((s) => ({ ...s, ...patch }));
     api.saveSettings(patch).catch(say);
   };
@@ -589,7 +612,7 @@ export default function App() {
   /** A `null` value drops the override. With no active project it is the flat setting, as before. */
   const saveProjectSetting = (patch) => {
     if (!activeProject) return saveSettings(patch);
-    setSettings((s) => {
+    const apply = () => setSettings((s) => {
       const mine = { ...(s.projects?.[activeProject] ?? {}) };
       for (const [k, v] of Object.entries(patch)) {
         if (v === null) delete mine[k]; else mine[k] = v;
@@ -598,6 +621,8 @@ export default function App() {
       if (Object.keys(mine).length) projects[activeProject] = mine; else delete projects[activeProject];
       return { ...s, projects };
     });
+    if ('localReady' in patch) return saveLocalReady((choice) => api.saveProjectSettings(activeProject, { ...patch, ...choice }), apply);
+    apply();
     api.saveProjectSettings(activeProject, patch).catch(say);
   };
 
@@ -764,6 +789,25 @@ export default function App() {
    * comes back through here with `pick` (`{ reviewer, always }` or
    * `{ noReviewer: true }`), and the dirty-worktree retry carries it along.
    */
+  /** The tests of an unpublished task are not from what would be published: `'now'`, `'first'` or null. */
+  const askStaleTests = (issue) => ask({
+    title: fill(t.app.staleTests.title, { issue }), icon: 'flask',
+    text: t.app.staleTests.text,
+    options: [
+      { value: 'first', label: t.app.staleTests.first, description: t.app.staleTests.firstNote },
+      { value: 'now', label: t.app.staleTests.now, description: t.app.staleTests.nowNote, tone: 'warn' },
+    ],
+  });
+  const publishLocal = (project, issue) => inflight.current.run(actionKey('publish-local', project, issue), async () => {
+    try {
+      await api.publishLocal(project, issue);
+    } catch (e) {
+      if (e.data?.code !== 'TESTS_STALE') return say(e);
+      const tests = await askStaleTests(issue);
+      if (tests) await api.publishLocal(project, issue, tests).catch(say);
+    }
+  });
+
   const markReady = (project, issue, pick = {}) => inflight.current.run(actionKey('ready', project, issue), () =>
     conPendientes((force) => api.ready(project, issue, { force, ...pick }))
       .then((r) => {
@@ -1417,6 +1461,7 @@ export default function App() {
           }}
           onStart={startTask}
           onPublishPr={(issue) => setTaskDialog({ project: activeProject, issue, kind: 'pr' })}
+          onPublishLocal={(issue) => publishLocal(activeProject, issue)}
           // Like `onDraftCr`: the window opens first and the draft is asked for
           // after, so the person sees «redactando…» instead of a click that
           // seems to do nothing. A draft already made is not redone.
@@ -1606,7 +1651,16 @@ export default function App() {
         <PrTitleDialog
           key={`${dialogTask.issue}:${dialogTask.prPark.at ?? ''}`}
           task={dialogTask}
+          onStaleTests={() => askStaleTests(dialogTask.issue)}
           onClose={() => setTaskDialog(null)}
+        />
+      )}
+      {localReadyOff && (
+        <LocalReadyDialog
+          key={localReadyOff.at}
+          tasks={localReadyOff.tasks}
+          onConfirm={(choice) => saveLocalReady(localReadyOff.send, localReadyOff.apply, choice)}
+          onClose={() => setLocalReadyOff(null)}
         />
       )}
       {/* Closing the issue with no PR: the agent proposes, the person edits,

@@ -12,6 +12,7 @@ export default {
     browser_qa: { label: 'Browser-QA', hint: 'wie ein Tester, mit Video' },
     fix_gaps: { label: 'Lücken schließen', hint: 'behebt vor dem PR, was fehlt' },
     resolving_conflicts: { label: 'Konflikte lösen', hint: 'führt den Basis-Branch in den PR-Branch zusammen und pusht' },
+    local_ready: { label: 'Lokal fertig', hint: 'fertig; wartet auf dein «PR veröffentlichen»' },
     pr_draft: { label: 'PR-Entwurf', hint: 'bereit zur Prüfung' },
     ready: { label: 'Wartet auf Freigabe', hint: 'Reviewer zugewiesen' },
     waiting_approval: { label: 'Wartet auf Freigabe', hint: 'PR offen' },

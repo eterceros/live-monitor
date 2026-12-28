@@ -19,7 +19,7 @@ export const OPEN_META = {
   error: openEntry('error', 'x-circle'),
 };
 
-const REVIEW_STATES = ['pr_draft', 'ready', 'waiting_approval', 'plan_ready'];
+const REVIEW_STATES = ['local_ready', 'pr_draft', 'ready', 'waiting_approval', 'plan_ready'];
 
 /**
  * The one bucket an open task counts in, so the legend adds up to the total.

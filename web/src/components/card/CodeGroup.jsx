@@ -179,7 +179,8 @@ export default function CodeGroup({ task, m, h, compact = false, variant = 'expa
               <Icon name="arrow-down" /> Pull{behind > 0 ? ` · ${behind}` : ''}{/* i18n-ok: git verb */}
             </button>
           )}
-          {showGit && (
+          {/* Unpublished work leaves only by «Publicar PR». */}
+          {showGit && task.state !== 'local_ready' && (
             <button type="button" className={`btn btn-sm ${canPush ? 'btn-warn' : 'btn-secondary'}`} disabled={!canPush || gitBusy || inFlight('push')}
               onClick={() => onPush(task.issue)}
               title={[gitBusy ? fill(task.chatBusy ? t.card.code.pushWaitsChat : t.card.code.pushWaitsTask, { work: workTitle })

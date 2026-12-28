@@ -10,6 +10,7 @@ import { settings } from './settings.js';
 import { familyOf } from './models.js';
 import { EFFORT_LEVELS } from './effort.js';
 import { PHASE_LABEL, normalizePhase } from './phases.js';
+import { isUnpublished, settleLocalReadyOnBoot } from './localready.js';
 import { requireProject } from './machine.js';
 import { metricsHooks } from './metrics.js';
 import { DEFAULT_PROJECT_ID, coerceKey, isProjectId, keyOf, tasksFileOf } from './keys.js';
@@ -71,6 +72,7 @@ export const STATES = [
   'fixing',            // Opus implementing the fix
   'testing',           // Playwright e2e
   'resolving_conflicts', // an idle PR's branch being merged with its base by a session
+  'local_ready',       // finished, nothing pushed: waits for «Publicar PR» (localready.js)
   'pr_draft',          // draft PR open
   'ready',             // PR marked ready, reviewer assigned
   'waiting_approval',  // an open PR is waiting for review/approval
@@ -259,7 +261,7 @@ class Store extends EventEmitter {
       // was (the next poll re-measures it), and the task returns to the state
       // it rested in. Not an error: nothing the person asked for was lost.
       if (t.state === 'resolving_conflicts') {
-        t.state = t.conflictRun?.from ?? 'pr_draft';
+        t.state = t.conflictRun?.from ?? (isUnpublished(t) ? 'local_ready' : 'pr_draft');
         if (t.conflictRun) t.conflictRun = { ...t.conflictRun, status: 'interrupted', reason: 'the board restarted during the resolution' };
       }
       if (['worktree', 'triage', 'fixing', 'testing', 'browser_qa', 'fix_gaps'].includes(t.state)) {
@@ -287,6 +289,7 @@ class Store extends EventEmitter {
         t.pending = null;
         delete t.stopRequestedAt;
       }
+      settleLocalReadyOnBoot(t);
       t.demoBusy = false;
       // A Browser QA or demo pass the restart cut: its record says so instead
       // of «running» forever, and its log ends with a line that says why.

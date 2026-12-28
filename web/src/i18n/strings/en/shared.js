@@ -11,6 +11,7 @@ export default {
     browser_qa: { label: 'QA in the browser', hint: 'like a tester, with video' },
     fix_gaps: { label: 'Closing gaps', hint: 'fixes what is missing before the PR' },
     resolving_conflicts: { label: 'Resolving conflicts', hint: 'merges the base branch into the PR branch and pushes' },
+    local_ready: { label: 'Ready locally', hint: 'finished; waits for your «Publish PR»' },
     pr_draft: { label: 'Draft PR', hint: 'ready for review' },
     ready: { label: 'Awaiting approval', hint: 'reviewer assigned' },
     waiting_approval: { label: 'Awaiting approval', hint: 'PR open' },

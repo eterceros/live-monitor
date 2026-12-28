@@ -17,7 +17,7 @@ import {
   setActiveChangeRequest, resolveChangeRequest, startChangeRequest,
   draftReviewReplies, draftAnswer, publishAnswer, discardReviewReplies, bringMainNow, pushNow, askMergeHelp,
   createChat, closeChat, reopenChat, deleteChat, clearChat, chatCommands, setTaskMachine, machineStatus,
-  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr, prDraft,
+  runBrowserQa, stopQa, setBrowserQa, qaInfo, qaEvidence, qaWanted, acceptFix, publishPr, publishLocal, turnLocalReadyOff, prDraft,
   setDemo, demoWanted,
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
@@ -950,24 +950,46 @@ app.post('/api/projects/:project/base-branch', async (req, res) => {
   }
 });
 
+// Turning «Lista en local» off while tasks wait unpublished needs the person's
+// choice: `publishLocalReady`, the tasks to publish (`[{ project, issue }]`, an
+// empty list for none). Without it, 409 `LOCAL_READY_WAITING` with the tasks and
+// nothing changes. `localReadyTests` (`now` | `first`) is for those with stale
+// tests. `localReadyFailed` in the answer: the chosen ones that could not start.
+async function withLocalReady({ publishLocalReady, localReadyTests, ...patch }, turnsOff, apply) {
+  const projects = turnsOff(patch);
+  if (!projects.length) {
+    if (publishLocalReady?.length) throw Object.assign(new Error('publishLocalReady only goes with turning localReady off'), { status: 400 });
+    return apply(patch);
+  }
+  const { result, failed } = await turnLocalReadyOff(projects, publishLocalReady, () => apply(patch), { tests: localReadyTests });
+  return { ...result, localReadyFailed: failed };
+}
+const localReadyDetail = (e) => (e.code ? { code: e.code, ...(e.tasks ? { tasks: e.tasks } : {}) } : {});
+
 // One project's own switches (`null` removes an override: back to the board's
 // value). 404 for an unregistered project, so no orphan overlay is persisted;
 // 400 when `updateProject` refuses the patch (unknown key such as
 // `maxActiveTasks`, invalid value). The `change` it emits reaches open boards.
-app.post('/api/projects/:project/settings', (req, res) => {
+app.post('/api/projects/:project/settings', async (req, res) => {
   if (!projectOf(req.params.project)) return res.status(404).json({ error: `Unknown project: ${req.params.project}` });
   try {
-    return res.json(settings.updateProject(req.params.project, req.body ?? {}));
+    const id = req.params.project;
+    // Off for this project, said here or inherited once its own value goes.
+    const off = (patch) => (patch.localReady === null ? settings.values.localReady !== true : patch.localReady !== undefined && !patch.localReady);
+    return res.json(await withLocalReady(req.body ?? {}, (patch) => (off(patch) && settings.localReadyFor(id) ? [id] : []), (patch) => settings.updateProject(id, patch)));
   } catch (e) {
-    return res.status(400).json({ error: e.message });
+    return res.status(e.status ?? 400).json({ error: e.message, ...localReadyDetail(e) });
   }
 });
 
-app.post('/api/settings', (req, res) => {
+app.post('/api/settings', async (req, res) => {
   try {
-    res.json(settings.update(req.body ?? {}));
+    // The board's value reaches every project that has none of its own.
+    const followers = () => [...new Set(store.all().map((t) => t.project))]
+      .filter((id) => settings.localReadyFor(id) && settings.projectValues(id).localReady === undefined);
+    res.json(await withLocalReady(req.body ?? {}, (patch) => (patch.localReady !== undefined && !patch.localReady ? followers() : []), (patch) => settings.update(patch)));
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(e.status ?? 400).json({ error: e.message, ...localReadyDetail(e) });
   }
 });
 
@@ -1658,9 +1680,19 @@ app.post('/api/projects/:project/tasks/:issue/accept-fix', withTask(async (task,
 // dialog to list them.
 app.post('/api/projects/:project/tasks/:issue/pr', withTask(async (task, req, res) => {
   try {
-    res.json({ ok: true, ...(await publishPr(keyOf(task), req.body?.title, req.body?.body)) });
+    res.json({ ok: true, ...(await publishPr(keyOf(task), req.body?.title, req.body?.body, { tests: req.body?.tests })) });
   } catch (e) {
-    res.status(e.status ?? 400).json({ error: e.message, problems: e.problems ?? [] });
+    res.status(e.status ?? 400).json({ error: e.message, problems: e.problems ?? [], ...(e.code ? { code: e.code } : {}) });
+  }
+}));
+
+// «Publicar PR» on a task in «Lista en local»: pushes and opens the draft PR.
+// 409 `TESTS_STALE` asks for `tests`: `now` or `first`.
+app.post('/api/projects/:project/tasks/:issue/publish', withTask(async (task, req, res) => {
+  try {
+    res.json({ ok: true, ...(await publishLocal(keyOf(task), { tests: req.body?.tests })) });
+  } catch (e) {
+    res.status(e.status ?? 400).json({ error: e.message, code: e.code ?? null, ...(e.conflicts ? { conflicts: e.conflicts } : {}) });
   }
 }));
 
@@ -2204,7 +2236,7 @@ store.on('project-chat', (holder) => broadcast({ type: 'project-chat', holder: h
 // (chat tabs also emit `change`), and straight to the sockets, never through
 // `store.touch`, so nothing is written to disk.
 let taskSettingsSig = '';
-const taskSettingsSigOf = (v) => JSON.stringify([v.browserQa, v.approvePlan, v.fixGaps, v.fullTests, v.resolveConflicts, v.demo, v.projects ?? {}]);
+const taskSettingsSigOf = (v) => JSON.stringify([v.browserQa, v.approvePlan, v.fixGaps, v.fullTests, v.resolveConflicts, v.demo, v.localReady, v.projects ?? {}]);
 settings.on('change', (values) => {
   broadcast({ type: 'settings', settings: values });
   const sig = taskSettingsSigOf(values);

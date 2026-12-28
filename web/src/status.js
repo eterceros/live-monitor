@@ -25,6 +25,7 @@ export const STATUS = {
   browser_qa: state('compass', 'busy', 'browser_qa'),
   fix_gaps: state('bandage', 'busy', 'fix_gaps'),
   resolving_conflicts: state('branch', 'busy', 'resolving_conflicts'),
+  local_ready: state('check', 'ok', 'local_ready'),
   pr_draft: state('note', 'ok', 'pr_draft'),
   ready: state('eye', 'ok', 'ready'),
   waiting_approval: state('eye', 'ok', 'waiting_approval'),
@@ -56,6 +57,7 @@ export const COLUMNS = [
   { key: 'browser_qa', states: ['browser_qa'] },
   { key: 'fix_gaps', states: ['fix_gaps'] },
   { key: 'resolving_conflicts', states: ['resolving_conflicts'] },
+  { key: 'local_ready', states: ['local_ready'] },
   { key: 'pr_draft', states: ['pr_draft'] },
   { key: 'waiting_approval', states: ['waiting_approval', 'ready'] },
   { key: 'error', states: ['error'] },
@@ -64,9 +66,10 @@ export const COLUMNS = [
 /**
  * Columns drawn only while they hold a card. `fix_gaps` stays in COLUMNS (for
  * mapping and labels) but the feature is off by default, so an always-empty
- * «Cerrando huecos» column would just be noise.
+ * «Cerrando huecos» column would just be noise. `local_ready` exists only for
+ * projects that hold their PRs (setting `localReady`, off by default).
  */
-export const HIDE_WHEN_EMPTY = ['error', 'started', 'fix_gaps', 'resolving_conflicts'];
+export const HIDE_WHEN_EMPTY = ['error', 'started', 'fix_gaps', 'resolving_conflicts', 'local_ready'];
 
 /**
  * Who drives a task. Not a state: a manual task keeps its real place in the

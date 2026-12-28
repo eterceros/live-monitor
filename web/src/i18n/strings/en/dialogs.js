@@ -136,6 +136,17 @@ export default {
       bodyLabel: 'Text',
     },
   },
+  localReady: {
+    title: 'There are unpublished tasks',
+    note: 'When you turn «Stop before the PR» off, the ticked ones are published: their branch is pushed and their draft PR is opened. The ones you untick stay in «Ready locally», with their button.',
+    confirm: { one: 'Publish {n} and turn off', other: 'Publish {n} and turn off' },
+    confirmNone: 'Turn off without publishing',
+    stale: 'its tests are from before the last change',
+    testsTitle: 'Tasks whose tests are from before the last change',
+    testsFirst: 'Run the tests and publish if they pass',
+    testsNow: 'Publish now, without repeating them',
+    someFailed: 'The setting is off, but these tasks were not published and stay in «Ready locally»:',
+  },
   leftovers: {
     title: 'Leftovers',
     note: 'Resources no live task is using. Nothing is deleted on its own: each row is confirmed separately.',

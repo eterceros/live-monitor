@@ -119,6 +119,14 @@ export default {
     retryFailed: 'Basis-Branch auf {base} geändert, aber der erneute Versuch ist fehlgeschlagen: {error}',
     remoteHeads: '{message} Branches auf dem Remote: {heads}.',
   },
+  staleTests: {
+    title: '#{issue}: Die Tests sind von vorher',
+    text: 'Der Hauptbranch ist weiter oder dieser Branch hat sich nach den Tests geändert: Sie belegen nicht, was veröffentlicht würde.',
+    first: 'Zuerst die Tests',
+    firstNote: 'bei Erfolg wird veröffentlicht',
+    now: 'Jetzt veröffentlichen',
+    nowNote: 'ohne sie zu wiederholen',
+  },
   acceptFix: {
     title: '#{issue}: ab den Tests weitermachen',
     text: 'Der letzte Commit des Branches gilt als der Fix, und es geht ab den E2E-Tests weiter.',

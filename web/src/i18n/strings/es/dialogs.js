@@ -136,6 +136,17 @@ export default {
       bodyLabel: 'Texto',
     },
   },
+  localReady: {
+    title: 'Hay tareas sin publicar',
+    note: 'Al apagar «Parar antes del PR», las marcadas se publican: se sube su rama y se abre su PR en borrador. Las que desmarques se quedan en «Lista en local», con su botón.',
+    confirm: { one: 'Publicar {n} y apagar', other: 'Publicar {n} y apagar' },
+    confirmNone: 'Apagar sin publicar',
+    stale: 'sus tests son de antes del último cambio',
+    testsTitle: 'Tareas con tests anteriores al último cambio',
+    testsFirst: 'Pasar los tests y publicar si salen bien',
+    testsNow: 'Publicar ya, sin repetirlos',
+    someFailed: 'El ajuste quedó apagado, pero estas tareas no se publicaron y siguen en «Lista en local»:',
+  },
   leftovers: {
     title: 'Sobras sin dueño',
     note: 'Recursos que ninguna tarea viva usa. Nada se borra solo: cada fila se confirma por separado.',

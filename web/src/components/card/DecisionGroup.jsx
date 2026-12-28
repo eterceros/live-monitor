@@ -16,8 +16,8 @@ import { fill, plural } from '../../i18n/index.js';
 // stretched card; `variant="footer"` is only the main action of the closed one.
 export default function DecisionGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
-  const { pending, park, machine, mode, moving, readyPlan, failedAt, rerunning, prPark, priorWork, canStart, chats, busy } = m;
-  const { onRetry, onStart, onSetMode, onAcceptFix, onPublishPr, onAnswer, onReviewPlan, onRetryMove, onDiscardMove, onStopTask } = h;
+  const { pending, park, machine, mode, moving, readyPlan, failedAt, rerunning, localReady, prPark, priorWork, canStart, chats, busy, gitBusy, inFlight } = m;
+  const { onRetry, onStart, onSetMode, onAcceptFix, onPublishPr, onPublishLocal, onAnswer, onReviewPlan, onRetryMove, onDiscardMove, onStopTask } = h;
   // Stopped with «Detener»: nothing failed, so the block says so in a neutral tone.
   const stopped = isStoppedTask(task);
   const stoppable = Boolean(onStopTask) && canStopTask(task, busy);
@@ -32,6 +32,15 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
   const startTitle = t.card.decision.startTitle;
   const autoTitle = t.card.decision.autoTitle;
   const manualTitle = t.card.decision.manualTitle;
+
+  // «Lista en local»: a refused title goes through its own window, as after a failure.
+  const publishLocalButton = (cls) => localReady && (
+    <button type="button" className={`btn btn-warn ${cls}`} disabled={gitBusy || inFlight('publish-local')}
+      onClick={() => (prPark ? onPublishPr(task.issue) : onPublishLocal(task.issue))}
+      title={gitBusy ? t.card.decision.publishLocalWaits : prPark ? publishTitle : t.card.decision.publishLocalTitle}>
+      <Icon name="pull-request" /> {t.card.decision.publishPr}
+    </button>
+  );
 
   if (variant === 'footer') {
     // One main action per state; a task that runs, or sleeps on the quota, shows none.
@@ -50,7 +59,8 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
             <Icon name="note" /> {t.card.decision.reviewPlan}
           </button>
         )}
-        {prPark && (
+        {publishLocalButton('btn-sm')}
+        {prPark && !localReady && (
           <button type="button" className="btn btn-warn btn-sm" onClick={() => onPublishPr(task.issue)} title={publishTitle}>
             <Icon name="note" /> {t.card.decision.publishPr}
           </button>
@@ -120,7 +130,7 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
 
   const asked = askedQuestion ? (chats ?? []).find((c) => c.id === pending.chatId) : null;
   const questionText = pending?.questions?.[0]?.question ?? null;
-  const count = [askedQuestion, Boolean(readyPlan), mode === 'unconfirmed', Boolean(canStart), Boolean(moving?.error)]
+  const count = [askedQuestion, Boolean(readyPlan), mode === 'unconfirmed', Boolean(canStart), Boolean(moving?.error), Boolean(localReady)]
     .filter(Boolean).length;
   // A run in flight: «Detener» heads the stretched card, with or without a decision under it.
   const stopRow = stoppable && (
@@ -171,6 +181,16 @@ export default function DecisionGroup({ task, m, h, compact = false, variant = '
               <Icon name="note" /> {t.card.decision.reviewPlan}
             </button>
           </div>
+        </div>
+      )}
+
+      {localReady && (
+        <div className="tcd-block">
+          <p className="tcd-text">{t.card.decision.localReady}</p>
+          {task.localReady?.error && (
+            <p className="tcd-text tcd-local-error"><Icon name="alert-triangle" /> <b>{t.card.decision.localNotPublished}</b> {task.localReady.error}</p>
+          )}
+          {publishLocalButton('btn-block tcd-main')}
         </div>
       )}
 

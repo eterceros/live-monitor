@@ -162,7 +162,7 @@ export default function TaskCard({
   task, compact, parsed, inflightKeys, onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onBootstrapRepo, onChangeBase, onDeleteWorktree,
   onCreateWorktree, onStartStack, onStopStack, onStart, onToggleManual,
   onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp,
-  machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onCloseIssue,
+  machines = [], onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
   onSetPlanChangeApproval = null, onStopTask = null,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
@@ -367,7 +367,9 @@ export default function TaskCard({
   // The PR that could not be published for what its title says: the proposal
   // waits on the card until it is edited and sent from «📝 Publicar PR». A
   // task that already has a PR has nothing to publish, whatever the park says.
-  const prPark = task.state === 'error' && !rerunning && !task.prNumber ? task.prPark ?? null : null;
+  // A finished task held before its PR (setting `localReady`): it waits for «Publicar PR».
+  const localReady = task.state === 'local_ready' && !task.prNumber && task.pipelineRunning !== true && !park && !movingLive;
+  const prPark = (localReady || (task.state === 'error' && !rerunning)) && !task.prNumber ? task.prPark ?? null : null;
   // A Browser QA that stopped before checking everything: the PR still opens,
   // so the card is the only place that says how much of it was really seen.
   const qaCounts = task.qaVerdict === 'unverified' ? task.qaCounts ?? null : null;
@@ -416,13 +418,13 @@ export default function TaskCard({
     canPickMachine, gitBusy, inFlight, mode, chats, chatsBusy, modeInfo, stack, services, prList, selectedPr,
     selectedPrNumber, setSelectedPrNumber, showPrChecks, changeRequests, activeCr, git, behind, unpushed, canPush,
     checks, light, branch, moving, movingLive, canMove, placesLocked, goBack, otherPlaces, parked, prewarm, planning,
-    readyPlan, failedAt, rerunning, prPark, qaCounts, qaChecked, qaTotal, priorWork, canStart, canCloseIssue,
+    readyPlan, failedAt, rerunning, localReady, prPark, qaCounts, qaChecked, qaTotal, priorWork, canStart, canCloseIssue,
     closePublishing, closeBlocked, closeWhy, openPr, demoOn,
   };
   const h = {
     onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onDeleteWorktree, onCreateWorktree,
     onStartStack, onStopStack, onStart, onToggleManual, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onSetMode,
-    onMergeMain, onPush, onMergeHelp, machines, onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr,
+    onMergeMain, onPush, onMergeHelp, machines, onSetMachine, onQa, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal,
     onCloseIssue, onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onMove, onRetryMove,
     onDiscardMove, onDeletePlace, onRenewLogin, onOpenSettings, onSetPlanChangeApproval, onStopTask,
   };
@@ -689,6 +691,11 @@ export default function TaskCard({
         /* Not a failure: neutral, in the card's language, with where it stopped. */
         <p className="tc-line tc-line-muted tc-stopped">
           <Icon name="stop" /> {failedAt ? fill(strs.card.decision.stoppedAt, { phase: failedAt }) : strs.card.decision.stopped}
+        </p>
+      )}
+      {localReady && task.localReady?.error && !expanded && (
+        <p className="tc-error-block tc-clamp">
+          <Icon name="alert-triangle" /><span><b>{strs.card.decision.localNotPublished}</b> {task.localReady.error}</span>
         </p>
       )}
       {task.error && !stoppedTask && !expanded && (
