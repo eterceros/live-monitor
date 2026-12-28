@@ -100,28 +100,31 @@ function Choice({ s, question, title, picked, busy, onPick }) {
 function Values({ s, names, given, busy, onGive }) {
   const v = s.values;
   const missing = names.filter((n) => !n.filled);
+  // One written in the project (`fixed`) has to be that same one.
+  const free = missing.filter((n) => !n.fixed);
   const give = (name, how) => onGive({ ...given, [name]: { how, text: '' } });
   return (
     <fieldset className="start-recipe-values" disabled={busy}>
       <legend>{missing.length ? fill(plural(missing.length, v.title)) : v.change}</legend>
       <p className="import-hint">{v.hint}</p>
       {names.some((n) => n.filled && (!missing.length || given[n.name])) && <Warn>{v.replacing}</Warn>}
-      {missing.length > 1 && (
-        <button type="button" className="btn btn-sm" onClick={() => onGive(Object.fromEntries(missing.map((n) => [n.name, { how: 'generate', text: '' }])))}>
+      {free.length > 1 && (
+        <button type="button" className="btn btn-sm" onClick={() => onGive({ ...given, ...Object.fromEntries(free.map((n) => [n.name, { how: 'generate', text: '' }])) })}>
           <Icon name="key" /> {v.generateAll}
         </button>
       )}
       <ul>
-        {names.map(({ name, file, filled }) => {
+        {names.map(({ name, file, filled, fixed }) => {
           const how = given[name]?.how;
           return (
             <li key={name}>
               <div className="start-recipe-value">
                 <span><code>{name}</code>{file && <small>{file}</small>}</span>
                 {filled && !how && <Pill tone="idle" icon="check">{v.stored}</Pill>}
-                <button type="button" className="btn btn-sm" aria-pressed={how === 'generate'} aria-label={`${v.generate}: ${name}`} onClick={() => give(name, 'generate')}>{v.generate}</button>
+                {!fixed && <button type="button" className="btn btn-sm" aria-pressed={how === 'generate'} aria-label={`${v.generate}: ${name}`} onClick={() => give(name, 'generate')}>{v.generate}</button>}
                 <button type="button" className="btn btn-sm" aria-pressed={how === 'write'} aria-label={`${v.write}: ${name}`} onClick={() => give(name, 'write')}>{v.write}</button>
               </div>
+              {fixed && !filled && <p className="import-hint">{fill(v.copy, { file })}</p>}
               {how === 'generate' && <p className="import-hint">{v.willGenerate}</p>}
               {how === 'write' && (
                 <input type="password" className="import-input" autoFocus autoComplete="new-password" aria-label={fill(v.field, { name })} placeholder={v.placeholder}

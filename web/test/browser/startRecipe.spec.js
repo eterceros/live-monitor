@@ -169,6 +169,18 @@ test('questions come one at a time, every answer is sent again, and one can be c
   expect(of('GET /').at(-1).search).toBe('?front=web');
 });
 
+test('a value written in the project is copied, never generated; fixed Docker names mean one task at a time', async ({ page }) => {
+  const own = { name: 'DB_PASSWORD', file: 'compose.yaml', filled: false, fixed: true };
+  await open(page, { get: recipe({}, { ...VALUES, stack: { oneAtATime: true, services: { app: { command: 'docker compose up' } } }, fixedPorts: [], questions: [{ id: 'values', names: [own, ...names(0, 0, 1).slice(0, 2)] }] }) });
+  await expect(dialog(page)).toContainText('Está escrita en compose.yaml: cópiala de ahí.');
+  await expect(dialog(page).getByRole('button', { name: 'Generar: DB_PASSWORD' })).toHaveCount(0);
+  await expect(dialog(page)).toContainText('Una tarea a la vez: usa nombres fijos en Docker.');
+  await press(page, 'Lo escribo yo: DB_PASSWORD');
+  await page.getByLabel('Valor de DB_PASSWORD').fill('x');
+  await press(page, 'Generar todos');
+  await expect(foot(page).getByRole('button', { name: 'Guardar y continuar' })).toBeEnabled();
+});
+
 test('values by name: generated or written, sent once, never shown again, and changeable', async ({ page }) => {
   const { of } = await open(page, { get: recipe({}, VALUES), answers: { 'POST /values': () => ({ json: recipe({}, { ...VALUES, level: 'ready', questions: [{ id: 'values', names: names(1, 1, 1) }] }) }) } });
   await expect(dialog(page)).toContainText('Faltan 3 valores');
@@ -223,7 +235,7 @@ test('Docker off or absent is said before trying, and checked again', async ({ p
 
 test('a server with no page is tried all the same, and it says what will open', async ({ page }) => {
   await open(page, { get: recipe({}, { ...DOCKER, apps: DOCKER.apps.slice(1), fronts: [], front: null, notes: [{ code: 'compose_api_only', params: {} }] }) });
-  await expect(dialog(page)).toContainText('lo que se abre es su API');
+  await expect(dialog(page)).toContainText('se abre lo que responda su servidor');
   await expect(main(page)).toHaveText('Probar una vez');
   await shots(page, 'ready-api');
 });
