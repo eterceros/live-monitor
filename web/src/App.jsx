@@ -27,6 +27,7 @@ import PlanReview from './components/PlanReview.jsx';
 import MoveDialog from './components/MoveDialog.jsx';
 import PrTitleDialog from './components/PrTitleDialog.jsx';
 import LocalReadyDialog from './components/LocalReadyDialog.jsx';
+import RewriteDialog from './components/RewriteDialog.jsx';
 import ReviewerDialog from './components/ReviewerDialog.jsx';
 import { ASK_EVERY_TIME, readyPick, settingsPick } from './reviewerRules.js';
 import { authorisedNow } from './projectMachines.js';
@@ -1486,6 +1487,7 @@ export default function App() {
           }}
           onMergeMain={(issue) => inflight.current.run(actionKey('merge', activeProject, issue), () => conPendientes(() => api.mergeMain(activeProject, issue)))}
           onPush={(issue) => inflight.current.run(actionKey('push', activeProject, issue), () => api.push(activeProject, issue).catch(say))}
+          onRewrite={(issue) => setTaskDialog({ project: activeProject, issue, kind: 'rewrite' })}
           onMergeHelp={async (issue) => {
             const go = await ask({
               title: t.app.mergeHelp.title, icon: 'message',
@@ -1662,6 +1664,9 @@ export default function App() {
           onConfirm={(choice) => saveLocalReady(localReadyOff.send, localReadyOff.apply, choice)}
           onClose={() => setLocalReadyOff(null)}
         />
+      )}
+      {dialogTask && !dialogTask.slim && taskDialog.kind === 'rewrite' && (
+        <RewriteDialog key={dialogTask.issue} task={dialogTask} onClose={() => setTaskDialog(null)} />
       )}
       {/* Closing the issue with no PR: the agent proposes, the person edits,
           the person publishes. Keyed by `draftedAt` as well, so a fresh draft

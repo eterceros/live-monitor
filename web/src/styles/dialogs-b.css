@@ -122,6 +122,15 @@
 .pr-title-dialog .pr-title-count.is-over { color: var(--red); font-weight: 600; }
 .pr-title-dialog .pr-title-failure { margin: 10px 0 0; font-size: var(--fs-sm); color: var(--red); overflow-wrap: anywhere; }
 
+/* ---- Rebase + squash dialog (fields and blocks from the PR title dialog) ---- */
+.rewrite-dialog .rewrite-facts { margin: 0 0 12px; padding-left: 18px; font-size: var(--fs-md); }
+.rewrite-dialog .rewrite-facts li { padding: 1px 0; overflow-wrap: anywhere; }
+.rewrite-dialog .rewrite-conflicts { color: var(--amber); }
+.rewrite-dialog .rewrite-note { margin: 4px 0 12px; font-size: var(--fs-sm); color: var(--muted); }
+.rewrite-dialog .rewrite-raw { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rewrite-dialog .rewrite-accept { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-md); cursor: pointer; }
+.rewrite-dialog .rewrite-accept input { flex: none; margin-top: 3px; }
+
 /* ---- login dialog and card (restart-* classes are scoped here so the restart dialog keeps its own) ---- */
 .login-dialog .restart-busy { margin: 0 0 10px; padding-left: 18px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .login-dialog .restart-busy li { padding: 2px 0; }
