@@ -18,7 +18,7 @@ test('api and App: clearChat, chatCommands and the chat-reset frame', () => {
 });
 
 test('ChatPanel: an emptied chat drops its messages, on this device and on the others', () => {
-  assert.match(panel, /const onReset = \(ev\) => \{\s*if \(mine\(ev\)\) setMessages\(\[\]\);/);
+  assert.match(panel, /const onReset = \(ev\) => \{\s*if \(mine\(ev\)\) feed\.reset\(\);/);
   assert.match(panel, /addEventListener\('task-chat-reset', onReset\)/);
   assert.match(panel, /removeEventListener\('task-chat-reset', onReset\)/);
 });

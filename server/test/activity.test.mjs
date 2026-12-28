@@ -2,9 +2,9 @@ import './isolate.mjs';   // primero: `claude.js` llega al directorio de datos
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { summarizeToolInput } from '../src/claude.js';
+import { summarizeToolInput, dispatch } from '../src/claude.js';
 import {
-  newActivity, applyEvent, summarize, activityLabel, findItem, tail, setOutput, closeAll,
+  newActivity, applyEvent, applyToTrees, summarize, activityLabel, findItem, tail, setOutput, closeAll,
   listeningPort, isServerLike, markStopping, groupProgress,
   MAX_OUTPUT, MAX_ITEMS, SERVER_QUIET_MS, artifactLinks,
 } from '../src/activity.js';
@@ -193,6 +193,260 @@ test('al morir la sesión, lo que corría se marca, no se queda girando', () => 
   assert.equal(findItem(a.items, (i) => i.id === 'r2').status, 'done');
 });
 
+// An agent resumed with a message: the call that sent it gets `task_started`
+// with the agent's own task id, so two rows share it.
+const started = (taskId, toolUseId, over = {}) => ({ kind: 'task_started', taskId, toolUseId, description: 'x', background: true, taskType: 'local_agent', ...over });
+const finished = (taskId, toolUseId, summary, over = {}) => ({ kind: 'task_done', taskId, toolUseId, status: 'completed', summary, outputFile: null, ...over });
+function launch(a, id, taskId, parentId = null, over = {}) {
+  applyEvent(a, tool(id, 'Agent', { subagent_type: 'Explore', description: id }, parentId));
+  applyEvent(a, started(taskId, id, over));
+  applyEvent(a, end(id, { structured: { isAsync: true, agentId: taskId } }));
+}
+function resume(a, id, taskId, parentId = null, over = {}) {
+  applyEvent(a, tool(id, 'SendMessage', {}, parentId));
+  applyEvent(a, started(taskId, id, over));
+  applyEvent(a, end(id, { output: `{"success":true,"message":"Resuming agent ${taskId}"}` }));
+}
+const row = (a, id) => findItem(a.items, (i) => i.id === id);
+
+test('a resumed subagent that finishes again leaves no row running, whichever call its end names', () => {
+  for (const named of ['sm1', 'ag1', null]) {
+    const a = newActivity('t');
+    launch(a, 'ag1', 'A');
+    applyEvent(a, finished('A', 'ag1', 'first report'), 1000);
+    resume(a, 'sm1', 'A');
+    assert.equal(row(a, 'sm1').status, 'running');
+
+    applyEvent(a, { kind: 'task_progress', taskId: 'A', toolUseId: named, description: 'reading' });
+    assert.equal(row(a, 'sm1').progress, 'reading', 'progress goes to the open row');
+    assert.equal(row(a, 'ag1').progress, null);
+
+    const changed = applyEvent(a, finished('A', named, 'second report'));
+    assert.equal(changed.item.id, 'sm1');
+    assert.equal(summarize(a).running, 0, `named: ${named}`);
+    assert.equal(row(a, 'sm1').status, 'done');
+    assert.equal(row(a, 'sm1').progress, null);
+    assert.equal(row(a, 'sm1').output, 'second report', 'the report replaces «Resuming agent»');
+    assert.equal(row(a, 'ag1').output, 'first report', 'the finished row keeps its own');
+    assert.equal(row(a, 'ag1').endedAt, new Date(1000).toISOString());
+  }
+});
+
+test('the end of a task closes every open row of it, nested or stopping, and no other task', () => {
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A');
+  applyEvent(a, finished('A', 'ag1', 'first report'));
+  launch(a, 'boss', 'B');
+  resume(a, 'sm1', 'A', 'boss');
+  resume(a, 'sm2', 'A', 'boss');
+  resume(a, 'other', 'C', 'boss');
+  markStopping(a, 'sm2');
+
+  const changed = applyEvent(a, finished('A', 'sm1', 'second report', { status: 'stopped' }));
+  assert.deepEqual([changed.item.id, changed.parentId], ['sm1', 'boss']);
+  assert.equal(row(a, 'sm1').output, 'second report');
+  assert.equal(row(a, 'sm1').status, 'stopped');
+  assert.equal(row(a, 'sm2').status, 'stopped');
+  assert.match(row(a, 'sm2').output, /Resuming agent/, 'the report goes to one row only');
+  assert.equal(row(a, 'boss').status, 'running');
+  assert.equal(row(a, 'other').status, 'running');
+});
+
+test('a late end of an earlier run does not close a newer one, and claude.js passes the run id', () => {
+  const a = newActivity('t');
+  const feed = (message) => dispatch({ type: 'system', session_id: 's', ...message }, { onEvent: (ev) => applyEvent(a, ev), toolCounts: {} });
+  launch(a, 'ag1', 'A', null, { runId: 'r1' });
+  applyEvent(a, tool('sm1', 'SendMessage'));
+  feed({ subtype: 'task_started', task_id: 'A', run_id: 'r2', tool_use_id: 'sm1', description: 'x', is_backgrounded: true });
+  assert.equal(row(a, 'sm1').runId, 'r2');
+
+  feed({ subtype: 'task_notification', task_id: 'A', run_id: 'r1', status: 'completed', summary: 'first report', output_file: '' });
+  assert.equal(row(a, 'ag1').status, 'done');
+  assert.equal(row(a, 'ag1').output, 'first report');
+  assert.equal(row(a, 'sm1').status, 'running');
+
+  feed({ subtype: 'task_progress', task_id: 'A', run_id: 'r1', description: 'late' });
+  assert.equal(row(a, 'sm1').progress, undefined, 'nor does a late progress land on it');
+
+  feed({ subtype: 'task_notification', task_id: 'A', run_id: 'r2', status: 'completed', summary: 'second report', output_file: '' });
+  assert.equal(row(a, 'sm1').status, 'done');
+  assert.equal(row(a, 'sm1').output, 'second report');
+});
+
+test('a second run that names the finished agent reopens its row, and its report is added to the first', () => {
+  // What the CLI sends when a message was queued and the agent ended first.
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A', null, { runId: '0my6x63eu-eaed4524' });
+  applyEvent(a, { kind: 'task_progress', taskId: 'A', toolUseId: 'ag1', runId: '0my6x63eu-eaed4524', description: 'writing' });
+  applyEvent(a, tool('sm1', 'SendMessage'));
+  applyEvent(a, end('sm1', { output: 'Message queued for delivery' }));
+  const done1 = finished('A', 'ag1', 'FIRST', { runId: '0my6x63eu-eaed4524' });
+  applyEvent(a, done1);
+
+  applyEvent(a, started('A', 'ag1', { runId: '0my6x63eu-eaed4524' }));
+  assert.equal(row(a, 'ag1').status, 'done', 'the same start twice reopens nothing');
+
+  const changed = applyEvent(a, started('A', 'ag1', { runId: '0my6x6jjd-0a518471' }));
+  assert.equal(changed.item, row(a, 'ag1'), 'the reopened row is the change to publish');
+  assert.equal(changed.item.status, 'running');
+  assert.equal('endedAt' in changed.item, false);
+  assert.equal(changed.item.progress, null);
+  assert.equal(changed.item.output, 'FIRST', 'still readable while it works');
+  assert.equal(applyEvent(a, done1), null, 'a repeated end of the first run does not close the second');
+  assert.equal(applyEvent(a, started('A', 'ag1', { runId: '0my6x63eu-eaed4524' })), null, 'nor does its start take the run back');
+  assert.equal(row(a, 'ag1').runId, '0my6x6jjd-0a518471');
+
+  const done2 = finished('A', 'ag1', 'SECOND', { runId: '0my6x6jjd-0a518471' });
+  applyEvent(a, done2);
+  assert.equal(row(a, 'ag1').status, 'done');
+  assert.ok(row(a, 'ag1').endedAt);
+  assert.equal(row(a, 'ag1').output, 'FIRST\n\n---\n\nSECOND');
+  applyEvent(a, done2);
+  assert.equal(row(a, 'ag1').output, 'FIRST\n\n---\n\nSECOND', 'a repeated end drops nothing');
+  assert.equal(row(a, 'sm1').output, 'Message queued for delivery');
+  assert.equal(a.items.length, 2);
+});
+
+test('a resuming message row reopens too, without the file of its earlier run', () => {
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A', null, { runId: 'r1' });
+  applyEvent(a, finished('A', 'ag1', 'one', { runId: 'r1' }));
+  resume(a, 'sm1', 'A', null, { runId: 'r2' });
+  applyEvent(a, finished('A', 'sm1', 'two', { runId: 'r2', outputFile: '/tmp/A.output' }));
+  applyEvent(a, started('A', 'sm1', { runId: 'r3' }));
+  assert.equal(row(a, 'sm1').status, 'running');
+  assert.equal(row(a, 'sm1').outputFile, undefined, 'or the board would follow the raw transcript over the report');
+  applyEvent(a, finished('A', 'sm1', 'three', { runId: 'r3' }));
+  assert.equal(row(a, 'sm1').output, 'two\n\n---\n\nthree');
+  assert.equal(row(a, 'ag1').output, 'one');
+});
+
+test('a row saved without a run id: the event\'s own id neither reopens it nor loses its report', () => {
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A');
+  assert.equal(row(a, 'ag1').runId, undefined);
+  applyEvent(a, finished('A', 'ag1', 'first'));
+
+  applyEvent(a, started('A', 'ag1', { runId: 'r2' }));
+  assert.equal(row(a, 'ag1').status, 'done', 'nothing to compare with');
+  applyEvent(a, finished('A', 'ag1', 'second', { runId: 'r2' }));
+  assert.equal(row(a, 'ag1').output, 'first\n\n---\n\nsecond');
+
+  // The end of a run says which one it was: from then on there is something to compare.
+  const b = newActivity('t');
+  launch(b, 'ag1', 'A');
+  applyEvent(b, finished('A', 'ag1', 'first', { runId: 'r1' }));
+  assert.deepEqual([row(b, 'ag1').status, row(b, 'ag1').output, row(b, 'ag1').runId], ['done', 'first', 'r1']);
+  applyEvent(b, started('A', 'ag1', { runId: 'r2' }));
+  assert.equal(row(b, 'ag1').status, 'running');
+});
+
+test('a start that arrives after the end of its own run does not reopen the row', () => {
+  for (const toolUseId of ['ag1', null]) {
+    const a = newActivity('t');
+    launch(a, 'ag1', 'A', null, { runId: 'r1' });
+    applyEvent(a, finished('A', toolUseId, 'first', { runId: 'r1' }));
+    applyEvent(a, finished('A', toolUseId, 'second', { runId: 'r2' }));
+    applyEvent(a, started('A', toolUseId, { runId: 'r2' }));
+    assert.equal(summarize(a).running, 0, `named: ${toolUseId}`);
+    assert.equal(a.items.length, 1);
+    assert.equal(row(a, 'ag1').output, 'first\n\n---\n\nsecond');
+  }
+});
+
+test('a task that starts again with no call named reuses its row', () => {
+  for (const runs of [['r1', 'r2'], [null, null]]) {
+    const a = newActivity('t');
+    applyEvent(a, started('w', null, { runId: runs[0] }));
+    applyEvent(a, started('w', null, { runId: runs[0] }));
+    applyEvent(a, finished('w', null, 'one', { runId: runs[0] }));
+    if (runs[0]) {
+      applyEvent(a, started('w', null, { runId: runs[0] }));
+      assert.equal(a.items[0].status, 'done', 'a repeated start does not reopen');
+    }
+    const changed = applyEvent(a, started('w', null, { runId: runs[1] }));
+    assert.deepEqual(a.items.map((i) => [i.id, i.status]), [['task:w', 'running']]);
+    assert.equal(changed.item, a.items[0]);
+    applyEvent(a, finished('w', null, 'two', { runId: runs[1] }));
+    assert.equal(a.items[0].status, 'done');
+    assert.equal(a.items[0].output, 'one\n\n---\n\ntwo');
+  }
+
+  // An agent the CLI resumes by itself has its own row already.
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A', null, { runId: 'r1' });
+  applyEvent(a, finished('A', 'ag1', 'one', { runId: 'r1' }));
+  applyEvent(a, started('A', null, { runId: 'r2' }));
+  assert.deepEqual(a.items.map((i) => [i.id, i.status]), [['ag1', 'running']]);
+});
+
+test('progress of a task with no open row changes nothing', () => {
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A');
+  applyEvent(a, finished('A', 'ag1', 'report'));
+  const before = JSON.stringify(a);
+  for (const toolUseId of ['ag1', null]) {
+    assert.equal(applyEvent(a, { kind: 'task_progress', taskId: 'A', toolUseId, description: 'late' }), null);
+  }
+  assert.equal(JSON.stringify(a), before);
+});
+
+test('an agent resumed three times under another agent: each end closes its own row and no report is lost', () => {
+  for (const withRuns of [true, false]) {
+    const a = newActivity('t');
+    const run = (n) => (withRuns ? { runId: `r${n}` } : {});
+    launch(a, 'boss', 'B');
+    launch(a, 'ag', 'A', 'boss', run(0));
+    applyEvent(a, finished('A', null, 'report 0', run(0)));
+    for (const n of [1, 2, 3]) {
+      resume(a, `sm${n}`, 'A', 'boss', run(n));
+      assert.equal(row(a, `sm${n}`).status, 'running');
+      const changed = applyEvent(a, finished('A', null, `report ${n}`, run(n)));
+      assert.deepEqual([changed.item.id, changed.parentId], [`sm${n}`, 'boss']);
+      assert.equal(summarize(a).running, 1, 'only the boss is left');
+    }
+    assert.deepEqual(row(a, 'boss').children.map((i) => [i.id, i.status, i.output]),
+      [['ag', 'done', 'report 0'], ['sm1', 'done', 'report 1'], ['sm2', 'done', 'report 2'], ['sm3', 'done', 'report 3']]);
+  }
+});
+
+test('an end that arrives after the session closed its rows lands on the row of its run', () => {
+  for (const [toolUseId, run] of [['sm1', {}], [null, { runId: 'r2' }], [null, {}]]) {
+    const a = newActivity('t');
+    launch(a, 'ag1', 'A', null, run.runId ? { runId: 'r1' } : {});
+    applyEvent(a, finished('A', 'ag1', 'first', run.runId ? { runId: 'r1' } : {}), 1000);
+    resume(a, 'sm1', 'A', null, run);
+    assert.deepEqual(closeAll(a, 'stopped').map((i) => i.id), ['sm1']);
+    const changed = applyEvent(a, finished('A', toolUseId, 'second', run));
+    assert.equal(changed.item.id, 'sm1');
+    assert.equal(row(a, 'sm1').status, 'done');
+    assert.equal(row(a, 'sm1').output, 'second');
+    assert.equal(row(a, 'ag1').output, 'first');
+    assert.equal(row(a, 'ag1').endedAt, new Date(1000).toISOString());
+  }
+});
+
+test('the row keeps the type of its task, and a resumed agent counts once', () => {
+  const a = newActivity('t');
+  launch(a, 'ag1', 'A');
+  applyEvent(a, finished('A', 'ag1', 'first'));
+  resume(a, 'sm1', 'A');
+  resume(a, 'sm2', 'A');
+  assert.equal(row(a, 'sm1').taskType, 'local_agent');
+  assert.deepEqual(summarize(a).agents, { total: 1, running: 1, done: 0 });
+  resume(a, 'other', 'C');   // its agent row is in another turn
+  assert.deepEqual(summarize(a).agents, { total: 2, running: 2, done: 0 });
+  applyEvent(a, finished('A', 'sm1', 'x'));
+  applyEvent(a, finished('C', 'other', 'x'));
+  assert.deepEqual(summarize(a).agents, { total: 1, running: 0, done: 1 });
+
+  applyEvent(a, started('w', null, { taskType: 'local_workflow' }));
+  assert.equal(row(a, 'task:w').taskType, 'local_workflow');
+  applyEvent(a, started('w', null, { taskType: null }));
+  assert.equal(row(a, 'task:w').taskType, 'local_workflow', 'an event without one does not erase it');
+  assert.equal(summarize(a).agents.running, 0);
+});
+
 test('una tarea de fondo sin herramienta conocida se muestra igualmente', () => {
   const a = newActivity('t');
   applyEvent(a, { kind: 'task_started', taskId: 'w1', toolUseId: null, description: 'workflow spec', background: true, taskType: 'local_workflow' });
@@ -366,4 +620,105 @@ ${'x'.repeat(MAX_OUTPUT + 100)}`;
   applyEvent(a, tool('x2', 'Artifact', { action: 'list' }));
   applyEvent(a, end('x2', { output: 'nada' }));
   assert.equal('links' in a.items[2], false);
+});
+
+// A task the level stopped listing with no notification (`session.js`).
+const lost = (taskId, runId, status = null) => ({ kind: 'task_lost', taskId, runId, status });
+const back = (taskId, runId) => ({ kind: 'task_back', taskId, runId });
+const begin = (taskId, runId, toolUseId) => ({ kind: 'task_started', taskId, runId, toolUseId, background: true, taskType: 'local_agent' });
+const over = (taskId, runId, toolUseId, summary = 'report', status = 'completed') => ({ kind: 'task_done', taskId, runId, toolUseId, summary, status });
+
+/** An agent's row in one tree and the message that resumed it in another, both open. */
+function twoTrees() {
+  const [a, b] = [newActivity('t1'), newActivity('t2')];
+  const send = (ev) => applyToTrees(b, [a, b], ev);
+  applyEvent(a, tool('c1', 'Agent'));
+  applyEvent(a, begin('x', 'r1', 'c1'));
+  applyEvent(a, tool('k1', 'Bash', { command: 'sleep 9' }, 'c1'));
+  applyEvent(a, tool('c2', 'Agent', {}, 'c1'));
+  applyEvent(a, begin('child', 'r1', 'c2'));
+  applyEvent(b, tool('m1', 'SendMessage'));
+  applyEvent(b, begin('x', 'r2', 'm1'));
+  return { a, b, send, agent: a.items[0], message: b.items[0] };
+}
+
+test('task_lost closes every open row of the task, in every tree, and nothing under them', () => {
+  const { a, b, send, agent, message } = twoTrees();
+  const changed = send(lost('x', 'r2'));
+  assert.deepEqual(changed.map((c) => [c.activity, c.item.id]), [[a, 'c1'], [b, 'm1']]);
+  assert.deepEqual([agent.status, message.status], ['stopped', 'stopped']);
+  assert.ok(agent.endedAt && message.endedAt);
+  assert.deepEqual(agent.children.map((c) => c.status), ['running', 'running']);
+  assert.deepEqual(send(lost('x', 'r2')), [], 'the second time there is nothing to close');
+});
+
+test('task_lost leaves the row of a newer run and finished rows alone', () => {
+  const { send, agent, message } = twoTrees();
+  assert.deepEqual(send(lost('x', 'r1')).map((c) => c.item.id), ['c1']);
+  assert.equal(message.status, 'running');
+  send(over('x', 'r2', 'm1'));
+  assert.deepEqual([agent.status, message.status], ['stopped', 'done']);
+  assert.deepEqual(send(lost('x', 'r2')), []);
+  assert.equal(message.status, 'done');
+});
+
+test('task_lost takes the end that was known', () => {
+  for (const [status, shown] of [['completed', 'done'], ['failed', 'error'], ['stopped', 'stopped'], [null, 'stopped']]) {
+    const { send, agent } = twoTrees();
+    send(lost('x', 'r2', status));
+    assert.equal(agent.status, shown);
+  }
+});
+
+test('a task_done after task_lost sets the status of every row it closed, and the report', () => {
+  const { send, agent, message } = twoTrees();
+  send(lost('x', 'r2'));
+  const changed = send(over('x', 'r2', 'm1', 'the report', 'failed'));
+  assert.deepEqual(changed.map((c) => c.item.id), ['m1', 'c1']);
+  assert.deepEqual([agent.status, message.status], ['error', 'error']);
+  assert.equal(message.output, 'the report');
+  assert.ok(!('unreported' in agent) && !('unreported' in message));
+});
+
+test('a newer run reopens a row closed by task_lost, and its report stands alone', () => {
+  const { send, agent } = twoTrees();
+  send(lost('x', 'r2'));
+  send(begin('x', 'r3', 'c1'));
+  assert.equal(agent.status, 'running');
+  assert.equal(agent.endedAt, undefined);
+  send(over('x', 'r3', 'c1', 'third'));
+  assert.equal(agent.status, 'done');
+  assert.equal(agent.output, 'third');
+});
+
+test('a report of an earlier run is kept when the next run is lost and then reported', () => {
+  const a = newActivity('t');
+  applyEvent(a, tool('c1', 'Agent'));
+  for (const ev of [begin('x', 'r1', 'c1'), over('x', 'r1', 'c1', 'first'), begin('x', 'r2', 'c1'), lost('x', 'r2'), over('x', 'r2', 'c1', 'second')]) applyEvent(a, ev);
+  assert.equal(a.items[0].output, 'first\n\n---\n\nsecond');
+});
+
+test('task_back reopens only what task_lost closed for that run', () => {
+  const { send, agent, message } = twoTrees();
+  assert.deepEqual(send(back('x', 'r2')), []);
+  send(lost('x', 'r2'));
+  assert.deepEqual(send(back('x', 'r3')), []);
+  assert.equal(send(back('x', 'r2')).length, 2);
+  assert.deepEqual([agent.status, message.status], ['running', 'running']);
+  assert.equal(agent.endedAt, undefined);
+  send(over('x', 'r2', 'm1'));
+  assert.deepEqual(send(back('x', 'r2')), []);
+  assert.equal(message.status, 'done');
+});
+
+test('a background command that is lost keeps its output, and its late end the right status', () => {
+  const a = newActivity('t');
+  applyEvent(a, tool('b1', 'Bash', { command: 'npm test', run_in_background: true }));
+  applyEvent(a, begin('s', 'r1', 'b1'));
+  setOutput(a, 'b1', 'ok 1');
+  applyEvent(a, lost('s', 'r1'));
+  assert.equal(a.items[0].status, 'stopped');
+  applyEvent(a, over('s', 'r1', 'b1', 'exit 1', 'failed'));
+  assert.equal(a.items[0].status, 'error');
+  assert.equal(a.items[0].output, 'ok 1');
 });

@@ -73,6 +73,162 @@ function inputQueue() {
   };
 }
 
+/** The ends a `task_updated` can tell, in the words of a `task_notification`. */
+const TASK_ENDS = { completed: 'completed', failed: 'failed', killed: 'stopped' };
+
+const lostEvent = (id, { run, status }) => ({ kind: 'task_lost', taskId: id, runId: run ?? null, status });
+
+/**
+ * The subagents and commands still out in one process, ambient ones aside.
+ *
+ * `background_tasks_changed` is a level: it replaces what is known, so a task
+ * that left without a notification does not count forever. But it lists only
+ * background tasks, and its order against `task_started` is unspecified, so a
+ * task no level has listed yet is not dropped for being absent from one; it
+ * waits for its own notification, or for `prune`.
+ *
+ * A resumed task keeps its id and gets a new run. Run ids sort in the order the
+ * runs opened (plain string comparison), which is how a late frame is told.
+ *
+ * `update` returns what the chat's rows have to know and no other frame says:
+ * - `task_lost`: a level listed the task, a later one does not, and no
+ *   notification came. `status` is the end a `task_updated` told, if any. The
+ *   notification may still arrive after it, and then it is the one to believe.
+ * - `task_back`: a level lists that same run again.
+ *
+ * A paused task leaves the level and is not over: it is lost only if an end is
+ * told, or if it leaves again after the level listed it running.
+ */
+class LiveTasks {
+  #out = new Map();     // task id → { listed, foreground }
+  #runs = new Map();    // task id → its latest run; outlives the task, so late frames are still known
+  #level = null;        // how many tasks the last level listed; null before the first one
+  #listed = new Map();  // task id → { run, status, paused, away }: in the last level, or paused and out of it
+  #ended = new Map();   // task id → the last run a notification closed
+  #lost = new Map();    // task id → { run, status }: told as lost, and nothing newer since
+  get size() { return this.#out.size; }
+
+  clear() {
+    this.#out.clear();
+    this.#runs.clear();
+    this.#listed.clear();
+    this.#ended.clear();
+    this.#lost.clear();
+    this.#level = null;
+  }
+
+  update(message) {
+    if (message.type !== 'system') return [];
+    if (message.subtype === 'background_tasks_changed') {
+      const rows = message.tasks ?? [];
+      const told = this.#compare(rows);
+      this.#replace(rows);
+      return told;
+    }
+    if (message.subtype === 'task_updated') this.#patch(message);
+    else if (message.subtype === 'task_started' && !message.ambient) return this.#start(message);
+    else if (message.subtype === 'task_notification' && !message.ambient) {
+      this.#end(message);
+      if (!this.#late(message)) {
+        this.#remember(message);
+        this.#out.delete(message.task_id);
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Call when no turn is running. A foreground task blocks the agent that
+   * started it, so with no turn and no background task none can be running:
+   * its notification was lost.
+   */
+  prune() {
+    if (this.#level !== 0) return;
+    const left = [...this.#out.values()];
+    if (left.every((t) => t.foreground)) this.#out.clear();
+  }
+
+  #late({ task_id: id, run_id: run }) {
+    return Boolean(run) && this.#runs.has(id) && run < this.#runs.get(id);
+  }
+
+  #remember({ task_id: id, run_id: run }) {
+    if (run) this.#runs.set(id, run);
+  }
+
+  #start(message) {
+    const { task_id: id, run_id: run } = message;
+    if (this.#late(message)) return [];
+    const foreground = message.is_backgrounded === false;
+    if (run && run === this.#runs.get(id)) {                 // a level listed it first, or it is already over
+      // Lost before its start came: only now does its row know the task.
+      const lost = this.#lost.get(id);
+      return lost?.run === run ? [lostEvent(id, lost)] : [];
+    }
+    if (!run && this.#out.get(id)?.listed && !foreground) return [];
+    this.#remember(message);
+    this.#out.set(id, { listed: false, foreground });
+    this.#lost.delete(id);
+    // With no run ids the listed one cannot be told from this one, which is in no level yet.
+    if (!run) this.#listed.delete(id);
+    return [];
+  }
+
+  /** A notification: that run is told, whether or not a newer one has started. */
+  #end({ task_id: id, run_id: run }) {
+    if (run) this.#ended.set(id, run);
+    for (const known of [this.#listed, this.#lost]) {
+      const t = known.get(id);
+      if (t && (!run || !t.run || t.run <= run)) known.delete(id);
+    }
+  }
+
+  #patch({ task_id: id, run_id: run, patch }) {
+    const task = this.#listed.get(id);
+    if (!task || !patch?.status || (run && task.run && run !== task.run)) return;
+    task.paused = patch.status === 'paused';
+    task.status = TASK_ENDS[patch.status] ?? null;
+  }
+
+  /** What a new level says about the tasks earlier ones listed. */
+  #compare(rows) {
+    const told = [];
+    const present = new Set(rows.map((t) => t?.task_id));   // ambient and late rows too: listed is listed
+    for (const [id, task] of this.#listed) {
+      if (present.has(id)) continue;
+      if (!task.status && (task.paused || task.away)) { task.away = true; continue; }
+      this.#listed.delete(id);
+      this.#lost.set(id, task);
+      told.push(lostEvent(id, task));
+    }
+    for (const t of rows) {
+      if (!t?.task_id || this.#late(t)) continue;
+      const { task_id: id, run_id: run } = t;
+      if (run && run === this.#ended.get(id)) continue;     // a level from before its notification
+      const lost = this.#lost.get(id);
+      this.#lost.delete(id);
+      if (lost && lost.run === run) told.push({ kind: 'task_back', taskId: id, runId: run ?? null });
+      const known = this.#listed.get(id);
+      if (known && known.run === run) known.away = false;
+      else this.#listed.set(id, { run, status: null, paused: false, away: false });
+    }
+    return told;
+  }
+
+  #replace(rows) {
+    const current = rows.filter((t) => t?.task_id && !this.#late(t));
+    const active = current.filter((t) => !t.ambient);
+    const ids = new Set(active.map((t) => t.task_id));
+    for (const [id, task] of this.#out) if (task.listed && !ids.has(id)) this.#out.delete(id);
+    for (const t of current) {
+      this.#remember(t);
+      if (t.ambient) this.#out.delete(t.task_id);
+      else this.#out.set(t.task_id, { listed: true, foreground: false });
+    }
+    this.#level = active.length;
+  }
+}
+
 export class ChatSession {
   #input = null;
   #query = null;
@@ -80,7 +236,7 @@ export class ChatSession {
   #idle = null;
   #alive = false;
   #selfTurn = false;    // a turn the process started on its own is running
-  #tasks = new Set();   // subagents and background commands still out
+  #tasks = new LiveTasks();   // subagents and background commands still out
   #forkPending;
   // True from the moment a process is opened on an existing id until its first turn starts.
   #resumePending = false;
@@ -100,7 +256,8 @@ export class ChatSession {
    * `resume` is where the conversation left off, `forkSession` makes the first
    * process branch it instead of appending to it. `onEvent` receives the same
    * events `runClaude` emits, plus `turn_start`/`turn_end` for every turn the
-   * process runs — including the ones it starts by itself.
+   * process runs — including the ones it starts by itself — and
+   * `task_lost`/`task_back` (see `LiveTasks`).
    */
   constructor({
     machine = null, cwd, model, resume = null, forkSession = false, hooks = null,
@@ -374,11 +531,9 @@ export class ChatSession {
           this.#selfTurn = false;
           this.onEvent?.({ kind: 'turn_end', own: mine });
           if (mine) this.#finish();
-        } else if (message.type === 'system' && message.subtype === 'task_started' && !message.ambient) {
-          this.#tasks.add(message.task_id);
-        } else if (message.type === 'system' && message.subtype === 'task_notification' && !message.ambient) {
-          this.#tasks.delete(message.task_id);
         }
+        for (const ev of this.#tasks.update(message)) this.onEvent?.(ev);
+        if (!this.#turn && !this.#selfTurn) this.#tasks.prune();
         // Every frame is a sign of life; only real quiet counts towards idling.
         this.#armIdle();
         this.#reopenIfQuiet();
