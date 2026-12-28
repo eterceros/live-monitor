@@ -137,6 +137,8 @@ async function containerLogs(t) {
         const [, id, container, status] = /^([0-9a-f]{12,}) (\S+) (.*)$/.exec(row) ?? [];
         // One that is well has nothing to explain.
         if (!id || /^Up .*\(healthy\)/.test(status)) continue;
+        // A later step of the command failed, and its own words are the last ones: one that runs would bury them.
+        if (svc.exited && svc.exitCode !== 0 && /^Up /.test(status) && !status.includes('(unhealthy)')) continue;
         store.addLog(task, `service:${name}`, `--- ${container}: ${status}`);
         for (const line of (await ask('logs', '--tail', '15', id)).slice(-15)) store.addLog(task, `service:${name}`, line);
       }

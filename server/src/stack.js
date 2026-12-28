@@ -860,7 +860,7 @@ function assertStillStarting(task, stack) {
   const [name, spec] = dead[0];
   const svc = task.stack.services[name];
   if (svc.failed) throw new Error(`${spec.label ?? name}: ${svc.failed}`);
-  throw new Error(`${spec.label ?? name} exited (code ${svc.exitCode}) while the stack was starting; its log says why (port ${svc.port} may have been taken)`);
+  throw new Error(`${spec.label ?? name} exited (code ${svc.exitCode}) while the stack was starting; its log says why${launches(spec) ? '' : ` (port ${svc.port} may have been taken)`}`);
 }
 
 /**

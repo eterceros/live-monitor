@@ -317,7 +317,7 @@ test('a docker recipe: said before trying when docker is not there; its containe
     const calls = [];
     dockerHooks.exec = async (_m, args) => {
       calls.push(args.join(' '));
-      if (args[0] === 'ps' && args.includes('--format')) return { ok: true, stdout: `${'a'.repeat(12)} x-db-1 Exited (1) 2 seconds ago\n${'b'.repeat(12)} x-ok-1 Up 3 seconds (healthy)\n` };
+      if (args[0] === 'ps' && args.includes('--format')) return { ok: true, stdout: `${'a'.repeat(12)} x-db-1 Exited (1) 2 seconds ago\n${'b'.repeat(12)} x-ok-1 Up 3 seconds (healthy)\n${'c'.repeat(12)} x-web-1 Up 3 seconds\n` };
       if (args[0] === 'logs') return { ok: true, stdout: 'db: no space left\n', stderr: '' };
       return { ok: true, stdout: '', stderr: '' };
     };
@@ -325,7 +325,7 @@ test('a docker recipe: said before trying when docker is not there; its containe
     const t = await trialEnd('dock');
     assert.equal(t.ok, false);
     assert.ok(t.services[0].log.includes('db: no space left'), JSON.stringify(t.services[0].log));
-    assert.equal(calls.filter((c) => c.startsWith('logs')).length, 1, 'a healthy one has nothing to explain');
+    assert.equal(calls.filter((c) => c.startsWith('logs')).length, 1, 'neither a healthy one nor, when the command itself failed, one that runs has anything to explain');
     const projects = new Set(calls.flatMap((c) => c.match(/compose\.project=(\S+)/)?.[1] ?? []));
     for (const name of projects) assert.match(name, /prueba/, 'only names of the trial are asked about');
     assert.ok(!calls.some((c) => /prune/.test(c)));
