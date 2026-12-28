@@ -75,7 +75,8 @@ test('no form of slashes takes a page to another site', () => {
   assert.deepEqual(visitedPages({ spec, services: [api, web] }), ['/example.com/x', `${api.localUrl}/example.com/y`]);
 });
 
-test('the check does not examine another site a page redirects to, whatever its path', () => {
+/** Runs the real check script against a page that goes where its address says; `shots` are the captures left. */
+function checkWith(urls) {
   const dir = tempDir('hfsmon-a11y-check-');
   const put = (file, text) => { mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); writeFileSync(path.join(dir, file), text); };
   put('node_modules/.bin/x', '');
@@ -83,24 +84,39 @@ test('the check does not examine another site a page redirects to, whatever its 
   put('node_modules/axe-core/axe.js', 'exports.getRules = () => [];');
   // A browser that goes where each page's `to` says: at once, or (`late`) while it is examined.
   put('node_modules/playwright-core/index.js', `exports.chromium = { launch: async () => ({ version: () => '1', close: async () => {}, newContext: async () => {
-    let at; let next;
-    const go = async (url) => { const u = new URL(url); const to = u.searchParams.get('to'); at = to ?? url; next = u.searchParams.get('late'); return { status: () => 200 }; };
+    let at; let next; let away;
+    const go = async (url) => { const u = new URL(url); const to = u.searchParams.get('to'); at = to ?? url; next = u.searchParams.get('late'); away = u.searchParams.get('away'); return { status: () => 200 }; };
     const page = { on() {}, goto: go, url: () => at, waitForLoadState: async () => {}, waitForTimeout: async () => {}, frames: () => [],
-      locator: () => ({ count: async () => 0 }),
-      evaluate: async () => { if (next) at = next; return { violations: [{ id: 'r', tags: [], nodes: [] }], incomplete: [] }; } };
+      viewportSize: () => ({ width: 100, height: 100 }),
+      screenshot: async ({ path: file }) => { require('node:fs').writeFileSync(file, 'png'); if (away) at = away; },
+      locator: () => ({ count: async () => 0, first: () => ({ scrollIntoViewIfNeeded: async () => {}, boundingBox: async () => ({ x: 1, y: 1, width: 9, height: 9 }), evaluate: async () => null }) }),
+      evaluate: async () => { if (next) at = next; return { violations: ['r', 's'].map((id) => ({ id, tags: [], nodes: [{ target: ['i'], html: '', any: [], all: [], none: [] }] })), incomplete: [] }; } };
     return { newPage: async () => page, close: async () => {} };
   } }) };`);
-  const own = 'http://127.0.0.1:18301';
-  const urls = { stays: `${own}/a`, same: `${own}/a?to=${encodeURIComponent('https://example.com/a')}`, port: `${own}/a?to=${encodeURIComponent('http://127.0.0.1:7420/a')}`,
-    login: `${own}/a?to=${encodeURIComponent('https://example.com/login')}`, late: `${own}/a?late=${encodeURIComponent('https://example.com/a')}` };
   put('job.json', JSON.stringify({ targets: Object.entries(urls).map(([page, url]) => ({ page, url })), sizes: ['desktop'], language: 'en', timeoutMs: 60_000 }));
   copyFileSync(new URL('../src/a11ycheck.mjs', import.meta.url), path.join(dir, 'a11ycheck.mjs'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^path$/i.test(k)));
   execFileSync(process.execPath, ['a11ycheck.mjs'], { cwd: dir, windowsHide: true, env: { ...env, PATH: path.join(dir, 'node_modules', '.bin') } });
   const { pages } = JSON.parse(readFileSync(path.join(dir, 'raw.json'), 'utf8'));
+  return { pages, shots: readdirSync(dir).filter((n) => n.startsWith('shot-')) };
+}
+
+test('the check does not examine another site a page redirects to, whatever its path', () => {
+  const own = 'http://127.0.0.1:18301';
+  const urls = { stays: `${own}/a`, same: `${own}/a?to=${encodeURIComponent('https://example.com/a')}`, port: `${own}/a?to=${encodeURIComponent('http://127.0.0.1:7420/a')}`,
+    login: `${own}/a?to=${encodeURIComponent('https://example.com/login')}`, late: `${own}/a?late=${encodeURIComponent('https://example.com/a')}` };
+  const { pages } = checkWith(urls);
   assert.deepEqual(pages.map((p) => [p.page, p.outcome, Boolean(p.violations)]), [
     ['stays', 'ok', true], ['same', 'outside', false], ['port', 'outside', false], ['login', 'login', false], ['late', 'outside', false],
   ]);
+});
+
+test('a page that leaves while it is captured keeps what was found, with no picture of the other site', () => {
+  const own = 'http://127.0.0.1:18301/a';
+  const { pages: [stays, leaves], shots } = checkWith({ stays: own, leaves: `${own}?away=${encodeURIComponent('https://example.com/a')}` });
+  assert.deepEqual(stays.violations.map((v) => v.nodes[0].shot), ['shot-1.png', 'shot-2.png']);
+  assert.deepEqual([leaves.outcome, leaves.violations.map((v) => v.nodes[0].shot)], ['ok', [undefined, undefined]]);
+  assert.deepEqual(shots.sort(), ['shot-1.png', 'shot-2.png']);
 });
 
 test('the pages Browser QA visited come from its spec and its live browser', () => {

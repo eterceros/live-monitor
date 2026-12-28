@@ -6,7 +6,7 @@
  * clicks, no forms, no session. Answers in `raw.json`; `A11Y n/total` lines
  * say how far it is.
  */
-import { readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -156,7 +156,10 @@ async function checkPage(browser, job, target, size, ctx) {
         const colours = node.contrast ? `${node.contrast.fg}/${node.contrast.bg}` : '';
         if (seen.has(colours) || ctx.shots >= MAX_SHOTS) continue;
         seen.add(colours);
+        // What was found still counts; a picture of another site does not.
+        if (left()) return out;
         const shot = await shoot(page, node.selector, `shot-${ctx.shots + 1}.png`);
+        if (left()) { if (shot) rmSync(shot, { force: true }); return out; }
         if (shot) { node.shot = shot; ctx.shots += 1; }
       }
     }
