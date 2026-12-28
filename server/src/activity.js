@@ -334,6 +334,8 @@ export function applyEvent(activity, ev, now = Date.now()) {
 
     case 'task_progress':
     case 'task_done':
+    case 'task_lost':
+    case 'task_back':
       return applyTaskEvent([activity], ev, now)[0] ?? null;
 
     default:
@@ -355,13 +357,10 @@ const isOpen = (item) => item.status === 'running' || item.status === 'stopping'
  */
 function startRun(item, ev, named) {
   const known = Boolean(ev.runId && item.runId);
-  if (!isOpen(item) && item.taskId === ev.taskId && ev.runId !== item.runId) item.addReport = true;
+  if (!isOpen(item) && item.taskId === ev.taskId && ev.runId !== item.runId) expectAnother(item);
   if (!isOpen(item) && (known ? ev.runId > item.runId : !named)) {
-    item.addReport = true;
-    item.status = 'running';
-    item.progress = null;
-    delete item.endedAt;
-    delete item.stopRequestedAt;
+    expectAnother(item);
+    reopen(item);
     // The board follows a background row's file while it runs; an agent's is
     // its raw transcript, which would replace the report.
     if (item.kind !== 'agent') delete item.outputFile;
@@ -370,6 +369,19 @@ function startRun(item, ev, named) {
   if (ev.runId) item.runId = ev.runId;
   if (ev.taskType) item.taskType = ev.taskType;
   if (ev.background) goesBackground(item);
+}
+
+function reopen(item) {
+  item.status = 'running';
+  item.progress = null;
+  delete item.endedAt;
+  delete item.stopRequestedAt;
+  delete item.unreported;
+}
+
+/** The next report goes after the one in the row, if its last run left one. */
+function expectAnother(item) {
+  if (!item.unreported) item.addReport = true;
 }
 
 /**
@@ -381,7 +393,8 @@ function startRun(item, ev, named) {
  * message keeps its task id, and the call that sent the message becomes a row
  * of it. So the event is for an open row before a finished one: the row it
  * names, else the one of its run, else the newest. With none open it is a late
- * word on a finished row.
+ * word on a finished row, first of all on those closed without a report
+ * (`unreported`, the ones `task_lost` closed for that run).
  *
  * Each run of a task has an id, and they sort in the order the runs opened: a
  * row of a newer run than the event's is not its business.
@@ -399,20 +412,37 @@ function taskRows(trees, ev) {
   for (const tree of trees) walk(tree, tree.items ?? [], null);
 
   const open = rows.filter((r) => isOpen(r.item));
-  const among = open.length ? open : rows;
+  const unreported = rows.filter(({ item }) => item.unreported && (!ev.runId || !item.runId || item.runId === ev.runId));
+  const among = [open, unreported, rows].find((list) => list.length) ?? [];
   const target = among.find((r) => ev.toolUseId && r.item.id === ev.toolUseId)
     ?? among.find((r) => ev.runId && r.item.runId === ev.runId)
     ?? among.reduce((a, b) => (a && String(a.item.startedAt) > String(b.item.startedAt) ? a : b), undefined);
-  return { open, target };
+  return { open, unreported, target };
 }
 
 /**
- * `task_progress` and `task_done`, over every tree of the chat. The end of a
- * task closes all its open rows: one left behind would spin until the session
- * died. Returns every row that changed, the one that took the report first.
+ * A task's progress and end, over every tree of the chat. The end of a task
+ * closes all its open rows: one left behind would spin until the session died.
+ * Returns every row that changed, the one that took the report first.
+ *
+ * `task_lost` is an end nobody reported: the CLI no longer lists the task. Its
+ * open rows close, marked `unreported`, so the real end can still correct them
+ * and `task_back` can reopen them. What hangs under them is not touched: it may
+ * outlive them.
  */
 function applyTaskEvent(trees, ev, now) {
-  const { open, target } = taskRows(trees, ev);
+  const { open, unreported, target } = taskRows(trees, ev);
+  if (ev.kind === 'task_lost') {
+    for (const { item } of open) {
+      closeRow(item, ev, now);
+      item.unreported = true;
+    }
+    return open;
+  }
+  if (ev.kind === 'task_back') {
+    for (const { item } of unreported) reopen(item);
+    return unreported;
+  }
   if (!target) return [];
   const { item } = target;
   if (ev.kind === 'task_progress') {
@@ -423,18 +453,22 @@ function applyTaskEvent(trees, ev, now) {
   }
   if (item.cold) return [];
   // The end of a newer run whose start has not arrived: a second report.
-  if (!open.length && ev.runId && item.runId && ev.runId > item.runId) item.addReport = true;
+  if (!open.length && ev.runId && item.runId && ev.runId > item.runId) expectAnother(item);
   takeReport(item, ev.summary ?? '');
   if (ev.outputFile) item.outputFile = ev.outputFile;
-  const status = { completed: 'done', failed: 'error', stopped: 'stopped' }[ev.status] ?? 'done';
-  const changed = [target, ...open.filter((r) => r !== target)];
-  for (const row of changed) {
-    row.item.progress = null;
-    // So a late start of the run that just ended does not reopen the row.
-    if (ev.runId && (!row.item.runId || ev.runId > row.item.runId)) row.item.runId = ev.runId;
-    finish(row.item, status, now);
-  }
+  const closing = open.length ? open : unreported;
+  const changed = [target, ...closing.filter((r) => r !== target)];
+  for (const row of changed) closeRow(row.item, ev, now);
   return changed;
+}
+
+function closeRow(item, ev, now) {
+  item.progress = null;
+  // So a late start of the run that just ended does not reopen the row.
+  if (ev.runId && (!item.runId || ev.runId > item.runId)) item.runId = ev.runId;
+  // Nobody said how a lost task ended: `stopped`, as when the session dies.
+  const unsaid = ev.kind === 'task_lost' ? 'stopped' : 'done';
+  finish(item, { completed: 'done', failed: 'error', stopped: 'stopped' }[ev.status] ?? unsaid, now);
 }
 
 /** Puts a task's final report in its row, after the one of an earlier run. */
@@ -454,7 +488,8 @@ function takeReport(item, text) {
   }
 }
 
-const isTaskEvent = (ev) => ev.kind === 'task_progress' || ev.kind === 'task_done';
+const TASK_EVENTS = new Set(['task_progress', 'task_done', 'task_lost', 'task_back']);
+const isTaskEvent = (ev) => TASK_EVENTS.has(ev.kind);
 
 /**
  * Whether a task's progress or end has an open row to go to. Then its finished
@@ -525,6 +560,7 @@ function finish(item, status, now) {
   item.status = status;
   item.endedAt = new Date(now).toISOString();
   item.elapsed = undefined;
+  delete item.unreported;
 }
 
 function parentOf(items, item) {

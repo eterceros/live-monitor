@@ -15,7 +15,7 @@ import { detailCommand, splitVoice } from '../voice.js';
 import { onVoicePrefsChange, readVoiceHandsFree, readVoiceOn, writeVoiceOn } from '../voicePrefs.js';
 import { useComposerHeight } from '../useComposerHeight.js';
 import { useAttachments } from '../useAttachments.js';
-import { applyUpdate } from '../activityMerge.js';
+import { createChatFeed } from '../chatFeed.js';
 import { withQuote, timeOf, excerptOf } from '../chatQuote.js';
 import Icon from './Icon.jsx';
 import MaximizeButton from './MaximizeButton.jsx';
@@ -433,16 +433,15 @@ export default function ChatPanel({
 
   useEffect(() => {
     if (!chat) return undefined;
-    let vigente = true;
     setMessages([]);
-    const load = () => api.chat(task, chat.id).then((r) => { if (vigente) setMessages(r.chat); }).catch(() => {});
-    load();
+    const feed = createChatFeed({ fetchMessages: () => api.chat(task, chat.id).then((r) => r.chat), onChange: setMessages });
+    feed.load();
     const mine = (ev) => sameTask(ev.detail, task) && ev.detail.chatId === chat.id;
     const onChat = (ev) => {
       // Filtrar por chat además de por tarea: sin esto, lo que responde una
       // pestaña aparece en la que estés mirando.
       if (!mine(ev)) return;
-      setMessages((prev) => [...prev, ev.detail.message]);
+      feed.message(ev.detail.message);
       // Only a message that arrives now is read: loading a chat never speaks its history.
       const said = ev.detail.message;
       // A question that arrives now (not one found on loading) is read as its dialog opens.
@@ -455,22 +454,22 @@ export default function ChatPanel({
       }
     };
     const onUpdate = (ev) => {
-      if (mine(ev)) setMessages((prev) => applyUpdate(prev, ev.detail));
+      if (mine(ev)) feed.update(ev.detail);
     };
     // Emptied (`/clear`, «Vaciar»), here or on another device.
     const onReset = (ev) => {
-      if (mine(ev)) setMessages([]);
+      if (mine(ev)) feed.reset();
     };
     window.addEventListener('task-chat', onChat);
     window.addEventListener('task-chat-update', onUpdate);
     window.addEventListener('task-chat-reset', onReset);
-    window.addEventListener('board-connected', load);
+    window.addEventListener('board-connected', feed.load);
     return () => {
-      vigente = false;
+      feed.stop();
       window.removeEventListener('task-chat', onChat);
       window.removeEventListener('task-chat-update', onUpdate);
       window.removeEventListener('task-chat-reset', onReset);
-      window.removeEventListener('board-connected', load);
+      window.removeEventListener('board-connected', feed.load);
     };
   }, [task.project, task.issue, task.machine, chat?.id]);
 

@@ -10086,8 +10086,8 @@ function onChatEvent(task, chat, live, ev) {
   const trees = chat.messages.filter((m) => m.role === 'activity');
   // A late event aimed at an old project-chat turn whose detail went cold:
   // that item comes back first, so the event never writes into a stripped one.
-  // Progress only goes to an open row, and a cold one is finished.
-  if (isHolder(task) && ev.kind !== 'task_progress' && !hasOpenRow(trees, ev)) {
+  // Progress and a lost task only go to open rows, and a cold one is finished.
+  if (isHolder(task) && ev.kind !== 'task_progress' && ev.kind !== 'task_lost' && !hasOpenRow(trees, ev)) {
     try {
       // The call it names first: a hot row of the same task would hide it.
       const byCall = ev.taskId && ev.toolUseId ? { ...ev, taskId: null } : null;

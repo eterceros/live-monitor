@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 import { summarizeToolInput, dispatch } from '../src/claude.js';
 import {
-  newActivity, applyEvent, summarize, activityLabel, findItem, tail, setOutput, closeAll,
+  newActivity, applyEvent, applyToTrees, summarize, activityLabel, findItem, tail, setOutput, closeAll,
   listeningPort, isServerLike, markStopping, groupProgress,
   MAX_OUTPUT, MAX_ITEMS, SERVER_QUIET_MS, artifactLinks,
 } from '../src/activity.js';
@@ -620,4 +620,105 @@ ${'x'.repeat(MAX_OUTPUT + 100)}`;
   applyEvent(a, tool('x2', 'Artifact', { action: 'list' }));
   applyEvent(a, end('x2', { output: 'nada' }));
   assert.equal('links' in a.items[2], false);
+});
+
+// A task the level stopped listing with no notification (`session.js`).
+const lost = (taskId, runId, status = null) => ({ kind: 'task_lost', taskId, runId, status });
+const back = (taskId, runId) => ({ kind: 'task_back', taskId, runId });
+const begin = (taskId, runId, toolUseId) => ({ kind: 'task_started', taskId, runId, toolUseId, background: true, taskType: 'local_agent' });
+const over = (taskId, runId, toolUseId, summary = 'report', status = 'completed') => ({ kind: 'task_done', taskId, runId, toolUseId, summary, status });
+
+/** An agent's row in one tree and the message that resumed it in another, both open. */
+function twoTrees() {
+  const [a, b] = [newActivity('t1'), newActivity('t2')];
+  const send = (ev) => applyToTrees(b, [a, b], ev);
+  applyEvent(a, tool('c1', 'Agent'));
+  applyEvent(a, begin('x', 'r1', 'c1'));
+  applyEvent(a, tool('k1', 'Bash', { command: 'sleep 9' }, 'c1'));
+  applyEvent(a, tool('c2', 'Agent', {}, 'c1'));
+  applyEvent(a, begin('child', 'r1', 'c2'));
+  applyEvent(b, tool('m1', 'SendMessage'));
+  applyEvent(b, begin('x', 'r2', 'm1'));
+  return { a, b, send, agent: a.items[0], message: b.items[0] };
+}
+
+test('task_lost closes every open row of the task, in every tree, and nothing under them', () => {
+  const { a, b, send, agent, message } = twoTrees();
+  const changed = send(lost('x', 'r2'));
+  assert.deepEqual(changed.map((c) => [c.activity, c.item.id]), [[a, 'c1'], [b, 'm1']]);
+  assert.deepEqual([agent.status, message.status], ['stopped', 'stopped']);
+  assert.ok(agent.endedAt && message.endedAt);
+  assert.deepEqual(agent.children.map((c) => c.status), ['running', 'running']);
+  assert.deepEqual(send(lost('x', 'r2')), [], 'the second time there is nothing to close');
+});
+
+test('task_lost leaves the row of a newer run and finished rows alone', () => {
+  const { send, agent, message } = twoTrees();
+  assert.deepEqual(send(lost('x', 'r1')).map((c) => c.item.id), ['c1']);
+  assert.equal(message.status, 'running');
+  send(over('x', 'r2', 'm1'));
+  assert.deepEqual([agent.status, message.status], ['stopped', 'done']);
+  assert.deepEqual(send(lost('x', 'r2')), []);
+  assert.equal(message.status, 'done');
+});
+
+test('task_lost takes the end that was known', () => {
+  for (const [status, shown] of [['completed', 'done'], ['failed', 'error'], ['stopped', 'stopped'], [null, 'stopped']]) {
+    const { send, agent } = twoTrees();
+    send(lost('x', 'r2', status));
+    assert.equal(agent.status, shown);
+  }
+});
+
+test('a task_done after task_lost sets the status of every row it closed, and the report', () => {
+  const { send, agent, message } = twoTrees();
+  send(lost('x', 'r2'));
+  const changed = send(over('x', 'r2', 'm1', 'the report', 'failed'));
+  assert.deepEqual(changed.map((c) => c.item.id), ['m1', 'c1']);
+  assert.deepEqual([agent.status, message.status], ['error', 'error']);
+  assert.equal(message.output, 'the report');
+  assert.ok(!('unreported' in agent) && !('unreported' in message));
+});
+
+test('a newer run reopens a row closed by task_lost, and its report stands alone', () => {
+  const { send, agent } = twoTrees();
+  send(lost('x', 'r2'));
+  send(begin('x', 'r3', 'c1'));
+  assert.equal(agent.status, 'running');
+  assert.equal(agent.endedAt, undefined);
+  send(over('x', 'r3', 'c1', 'third'));
+  assert.equal(agent.status, 'done');
+  assert.equal(agent.output, 'third');
+});
+
+test('a report of an earlier run is kept when the next run is lost and then reported', () => {
+  const a = newActivity('t');
+  applyEvent(a, tool('c1', 'Agent'));
+  for (const ev of [begin('x', 'r1', 'c1'), over('x', 'r1', 'c1', 'first'), begin('x', 'r2', 'c1'), lost('x', 'r2'), over('x', 'r2', 'c1', 'second')]) applyEvent(a, ev);
+  assert.equal(a.items[0].output, 'first\n\n---\n\nsecond');
+});
+
+test('task_back reopens only what task_lost closed for that run', () => {
+  const { send, agent, message } = twoTrees();
+  assert.deepEqual(send(back('x', 'r2')), []);
+  send(lost('x', 'r2'));
+  assert.deepEqual(send(back('x', 'r3')), []);
+  assert.equal(send(back('x', 'r2')).length, 2);
+  assert.deepEqual([agent.status, message.status], ['running', 'running']);
+  assert.equal(agent.endedAt, undefined);
+  send(over('x', 'r2', 'm1'));
+  assert.deepEqual(send(back('x', 'r2')), []);
+  assert.equal(message.status, 'done');
+});
+
+test('a background command that is lost keeps its output, and its late end the right status', () => {
+  const a = newActivity('t');
+  applyEvent(a, tool('b1', 'Bash', { command: 'npm test', run_in_background: true }));
+  applyEvent(a, begin('s', 'r1', 'b1'));
+  setOutput(a, 'b1', 'ok 1');
+  applyEvent(a, lost('s', 'r1'));
+  assert.equal(a.items[0].status, 'stopped');
+  applyEvent(a, over('s', 'r1', 'b1', 'exit 1', 'failed'));
+  assert.equal(a.items[0].status, 'error');
+  assert.equal(a.items[0].output, 'ok 1');
 });

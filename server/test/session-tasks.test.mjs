@@ -3,10 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ChatSession } from '../src/session.js';
+import { newActivity, applyToTrees } from '../src/activity.js';
 
 /** A session whose process says exactly what the test feeds it, frame by frame. */
 async function liveSession(t, { idleMs = 0 } = {}) {
   const events = [];
+  const told = [];      // what the session says about tasks the level dropped or brought back
+  const tree = newActivity('t');
   const processes = [];
   const queryFn = ({ prompt }) => {
     const frames = [];
@@ -30,14 +33,18 @@ async function liveSession(t, { idleMs = 0 } = {}) {
     processes.push({ feed(...list) { frames.push(...list); poke(); } });
     return gen;
   };
-  const session = new ChatSession({ cwd: '.', model: 'm', idleMs, queryFn, onEvent: (e) => events.push(e.kind) });
+  const session = new ChatSession({ cwd: '.', model: 'm', idleMs, queryFn, onEvent: (e) => {
+    events.push(e.kind);
+    if (e.kind === 'task_lost' || e.kind === 'task_back') told.push([e.kind, e.taskId, e.runId, ...(e.status ? [e.status] : [])]);
+    applyToTrees(tree, [tree], e);
+  } });
   t.after(() => session.close());
   await session.send('go');
   const feed = async (...frames) => {
     processes.at(-1).feed(...frames);
     await new Promise((r) => setTimeout(r, 5));
   };
-  return { session, events, feed };
+  return { session, events, told, tree, feed };
 }
 
 const init = { type: 'system', subtype: 'init', session_id: 's1', model: 'm' };
@@ -172,4 +179,113 @@ test('a new process starts with an empty set and no memory of runs', async (t) =
   assert.equal(session.working, false);
   await feed(started('a', 'r1'));
   assert.equal(session.working, true);
+});
+
+const updated = (task_id, run_id, status) => ({ type: 'system', subtype: 'task_updated', task_id, run_id, patch: { status } });
+const call = (id, name = 'Agent', parent = null) => ({
+  type: 'assistant', parent_tool_use_id: parent, message: { content: [{ type: 'tool_use', id, name, input: {} }] },
+});
+
+test('a listed task that leaves with no notification is told as lost, once', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1'), row('b', 'r2')), started('a', 'r1'), started('b', 'r2'));
+  await feed(level(row('b', 'r2')), level(row('b', 'r2')));
+  assert.deepEqual(told, [['task_lost', 'a', 'r1']]);
+});
+
+test('the end an update told goes with the lost task', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1'), row('b', 'r1'), row('c', 'r1')));
+  await feed(updated('a', 'r1', 'completed'), updated('b', 'r1', 'failed'), updated('c', 'r1', 'killed'), level());
+  assert.deepEqual(told, [
+    ['task_lost', 'a', 'r1', 'completed'], ['task_lost', 'b', 'r1', 'failed'], ['task_lost', 'c', 'r1', 'stopped'],
+  ]);
+});
+
+test('a notified task is not lost, even if a stale level lists it once more', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1')), started('a', 'r1'), ended('a', 'r1'), level());
+  await feed(level(row('b', 'r1')), ended('b', 'r1'), level(row('b', 'r1')), level());
+  assert.deepEqual(told, []);
+});
+
+test('a task no level listed is never lost: foreground, or not listed yet', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(init, level(row('a', 'r1')), started('fg', 'r2', false), started('new', 'r3'), started('old-cli', undefined, undefined));
+  await feed(level(), result);
+  assert.deepEqual(told, [['task_lost', 'a', 'r1']]);
+});
+
+test('the end of a parent does not lose the child that the level still lists', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('p', 'r1'), row('c', 'r2', { parent_task_id: 'p' })), level(row('c', 'r2')));
+  assert.deepEqual(told, [['task_lost', 'p', 'r1']]);
+});
+
+test('a task still listed as ambient, or by a late level, has not left', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1'), row('b', 'r2')));
+  await feed(level(row('a', 'r1', { ambient: true }), row('b', 'r1')));
+  assert.deepEqual(told, []);
+});
+
+test('a newer run started before the level drops the earlier one: only the earlier is lost', async (t) => {
+  const { told, session, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1')), started('a', 'r2'), level());
+  assert.deepEqual(told, [['task_lost', 'a', 'r1']]);
+  assert.equal(session.working, true);
+});
+
+test('a paused task may leave the level: it is not lost until an end is known', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1'), row('b', 'r2')), updated('a', 'r1', 'paused'), level(row('a', 'r1'), row('b', 'r2')));
+  await feed(level(row('b', 'r2')));
+  // Running again, and a level that does not show it yet.
+  await feed(updated('a', 'r1', 'running'), level(row('b', 'r2')));
+  assert.deepEqual(told, []);
+  await feed(level(row('a', 'r1'), row('b', 'r2')), level(row('b', 'r2')));
+  assert.deepEqual(told, [['task_lost', 'a', 'r1']]);
+});
+
+test('a paused task that ends while out of the level is lost at the next one', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1')), updated('a', 'r1', 'paused'), level(), updated('a', 'r1', 'killed'), level(row('b', 'r1')));
+  assert.deepEqual(told, [['task_lost', 'a', 'r1', 'stopped']]);
+});
+
+test('a lost task the level lists again is back; a newer run of it is not', async (t) => {
+  const { told, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1')), level(), level(row('a', 'r1')));
+  assert.deepEqual(told, [['task_lost', 'a', 'r1'], ['task_back', 'a', 'r1']]);
+  told.length = 0;
+  await feed(level(), level(row('a', 'r2')));
+  assert.deepEqual(told, [['task_lost', 'a', 'r1']]);
+});
+
+test('a new process forgets what the last one listed', async (t) => {
+  const { told, session, feed } = await liveSession(t);
+  await feed(level(row('a', 'r1')));
+  session.close();
+  await session.send('again');
+  await feed(level());
+  assert.deepEqual(told, []);
+});
+
+test('the row closes when its task is lost, and the notification that comes after wins', async (t) => {
+  const { tree, feed } = await liveSession(t);
+  await feed(call('c1'), level(row('a', 'r1')), started('a', 'r1', true, { tool_use_id: 'c1' }));
+  assert.equal(tree.items[0].status, 'running');
+  await feed(level());
+  assert.equal(tree.items[0].status, 'stopped');
+  await feed({ ...ended('a', 'r1'), tool_use_id: 'c1', summary: 'report' });
+  assert.equal(tree.items[0].status, 'done');
+  assert.equal(tree.items[0].output, 'report');
+});
+
+test('a start that comes after its task was lost does not leave the row running', async (t) => {
+  const { tree, feed } = await liveSession(t);
+  await feed(call('c1'), level(row('a', 'r1')), level(), started('a', 'r1', true, { tool_use_id: 'c1' }));
+  assert.equal(tree.items[0].status, 'stopped');
+  await feed(level(row('a', 'r2')), started('a', 'r2', true, { tool_use_id: 'c1' }));
+  assert.equal(tree.items[0].status, 'running');
 });
