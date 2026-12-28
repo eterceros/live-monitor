@@ -67,6 +67,7 @@ import { filesRouter } from './files.js';
 import { leftoversRouter } from './leftovers.js';
 import { browseRouter } from './browse.js';
 import { sendEvidence } from './qa.js';
+import { a11yInfo, a11yShot, startA11y } from './a11y.js';
 import { runsOf, RUN_KINDS } from './runs.js';
 import {
   upgradeRouter, upgradeGuard, currentUpgradeState, upgradeEvents, resumeOnBoot, startUpgradeChecks,
@@ -348,6 +349,8 @@ const publicTask = (t, known = machines()) => {
     qaCounts: t.qa?.results?.counts ?? null,
     qaEvidenceCount: t.qa?.evidence?.length ?? 0,
     qaBusy: Boolean(t.qaBusy),
+    // The accessibility check: asked for by its own window (`GET …/a11y`).
+    a11y: undefined,
     design: Boolean(t.design),
     hasWorktree: Boolean(t.worktreePath),
     // A manual task on the one run you started by hand; it stays manual.
@@ -1359,6 +1362,27 @@ app.get('/api/projects/:project/tasks/:issue/qa/evidence/*rel', withTask(async (
     // Ranges included, so the player can jump inside a video instead of
     // downloading it from the start.
     return sendEvidence(req, res, bytes, EVIDENCE_TYPES[ext]);
+  } catch (e) {
+    return res.status(404).json({ error: e.message });
+  }
+}));
+
+// The accessibility check without AI (`a11y.js`): the last report, a new run on
+// demand (answered at once; the window polls), and its captures.
+app.get('/api/projects/:project/tasks/:issue/a11y', withTask(async (task, _req, res) => {
+  try { res.json(await a11yInfo(task)); } catch (e) { res.status(500).json(errorBody(e)); }
+}));
+app.post('/api/projects/:project/tasks/:issue/a11y/run', withTask(async (task, req, res) => {
+  try {
+    startA11y(task, { pages: req.body?.pages, language: req.body?.language });
+    res.json(await a11yInfo(task));
+  } catch (e) {
+    res.status(e.status ?? 400).json({ ...errorBody(e), ...(e.detail && { detail: e.detail }) });
+  }
+}));
+app.get('/api/projects/:project/tasks/:issue/a11y/:run/:shot', withTask(async (task, req, res) => {
+  try {
+    return sendEvidence(req, res, await a11yShot(task, req.params.run, req.params.shot), 'image/png');
   } catch (e) {
     return res.status(404).json({ error: e.message });
   }

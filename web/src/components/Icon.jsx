@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Bandage, Bot, Brain, ChartColumn, ChartLine,
+  Accessibility, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Ban, Bandage, Bot, Brain, ChartColumn, ChartLine,
   ChevronDown, ChevronLeft, ChevronRight, Check, CircleCheck, CircleHelp, CircleMinus, CircleStop,
   CircleX, Circle, ClipboardList, Command, Compass, Construction, Copy, Ellipsis, ExternalLink, Eye, EyeOff,
   File, FileCode, FilePen, FileText, Film, Flame, FlaskConical, Folder, FolderGit2, GitBranch,
@@ -118,6 +118,7 @@ import {
  *   (none)               sliders          SlidersHorizontal (settings, filters)
  *   (none)               moon             Moon             (dark theme marker)
  *   (none)               radio            Radio            (a task's app is serving)
+ *   (none)               accessibility    Accessibility    (the accessibility check)
  *   (none)               locate           LocateFixed      (go to a card on the board)
  *
  * An unknown `name` is drawn as the plain text it is, so a screen can migrate
@@ -230,6 +231,7 @@ const ICONS = {
   moon: Moon,
   radio: Radio,
   locate: LocateFixed,
+  accessibility: Accessibility,
 };
 
 export const ICON_NAMES = Object.keys(ICONS);
