@@ -5,6 +5,7 @@ import { config } from './config.js';
 import { DEFAULT_PROJECT_ID } from './keys.js';
 import { parseGitHubRemote, detectRepo } from './repo-identity.js';
 import { classifyRepoState } from './worktree.js';
+import { withStaleLockRecovery } from './stalelock.js';
 
 /**
  * "The checkout of this project is on this machine": the one step that runs
@@ -175,7 +176,7 @@ export async function checkoutReadiness(machine, {
   const wrong = await shapeProblem(machine, { repo, baseBranch, repoPath });
   if (wrong) return wrong;
 
-  const fetched = await git(['fetch', '--prune', 'origin'], fetchTimeoutMs, { onLine });
+  const fetched = await withStaleLockRecovery(machine, repoPath, (env) => git(['fetch', '--prune', 'origin'], fetchTimeoutMs, { onLine, env }), { onLine });
   if (!fetched.ok) {
     if (NO_ACCESS_RE.test(tail(fetched))) {
       const error = noAccess(repo, machine.name, tail(fetched));

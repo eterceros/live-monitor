@@ -33,6 +33,7 @@ import {
   branchOnOrigin, rebaseInProgress, trackedChanges, rebaseOnMain, ownCommits, squashInPlace, squashOnMain, moveBranchTo, saveBackup,
   verifyRebaseResolution, rollbackRebaseAttempt, forcePushBranch, sameTree,
 } from './worktree.js';
+import { withStaleLockRecovery } from './stalelock.js';
 import {
   getIssue, currentLogin, orgMembers, repoPermission, prFeedback, createDraftPr, linkedPullRequests, findPrForBranch,
   prsForBranch, prView, remoteBranchSha, repo as githubRepoOf, issueReopenInfo, readyPr, addReviewer,
@@ -11635,7 +11636,7 @@ export const autoApplyHooks = {
     const machine = machineOf(task);
     const git = (...args) => machine.exec('git', args, { cwd: task.worktreePath });
     // Whatever is already local would be pushed along with the change.
-    const fetched = await git('fetch', 'origin', task.branch);
+    const fetched = await withStaleLockRecovery(machine, task.worktreePath, (env) => machine.exec('git', ['fetch', 'origin', task.branch], { cwd: task.worktreePath, env }));
     if (!fetched.ok) return 'the branch could not be fetched';
     const [local, remote, dirty] = [await git('rev-parse', 'HEAD'), await git('rev-parse', 'FETCH_HEAD'), await git('status', '--porcelain', '--untracked-files=no')];
     if (!local.ok || !remote.ok || local.stdout.trim() !== remote.stdout.trim()) return 'the worktree and the PR branch differ';
