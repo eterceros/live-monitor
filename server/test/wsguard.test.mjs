@@ -80,8 +80,12 @@ test('heartbeat: an idle silent client goes after two missed pongs, not one', as
   await closed;
 });
 
-/** 32 MB to a client that reads about 64 KB per 5 ms at most, with broadcasts piling up behind. */
-async function slowDownload(t, { deflate, blind = false, ...heartbeat }) {
+/**
+ * 32 MB to a client that reads about 64 KB per 5 ms at most, with broadcasts piling up behind.
+ * `visible`: each interval passes once this side has seen the socket move, and not after a
+ * number of bytes read: how many it takes to see it depends on the buffers of the kernel.
+ */
+async function slowDownload(t, { deflate, blind = false, visible = false, ...heartbeat }) {
   const { wss, port } = await serve(t, { perMessageDeflate: deflate ? { threshold: 1024 } : false });
   const peer = await rawPeer(t, wss, port, { deflate });
   if (blind) Object.defineProperty(peer.client._socket._handle, 'writeQueueSize', { get: () => 0 });
@@ -90,20 +94,35 @@ async function slowDownload(t, { deflate, blind = false, ...heartbeat }) {
   peer.socket.on('data', (b) => { got += b.length; peer.socket.pause(); setTimeout(() => peer.socket.resume(), 5); });
   const time = clock(t);
   t.after(startHeartbeat(wss, { intervalMs: 150, ...heartbeat }));
+  const sent = () => ({
+    writes: peer.client._socket._bytesDispatched, left: peer.client._socket._handle.writeQueueSize, waiting: peer.client.bufferedAmount,
+  });
+  let last;
+  // They make `bufferedAmount` grow, not shrink.
+  const broadcasts = () => { for (let i = 0; i < 7; i += 1) peer.client.send('x'.repeat(500)); };
   const interval = () => {
-    // They make `bufferedAmount` grow, not shrink.
-    for (let i = 0; i < 7; i += 1) peer.client.send('x'.repeat(500));
     time.tick(150);
     assert.equal(peer.isCut(), false, `cut after ${got} bytes`);
+    last = sent();
   };
   // Not a byte is out while it is compressed, however many intervals that takes.
-  for (let i = 0; i < (deflate ? 4 : 1); i += 1) interval();
-  // Two intervals without movement would cut it. The kernel asks for more once a
-  // third of its buffer (4 MB on Linux) is free: 2 MB each are always enough.
-  for (let i = 1; i <= 5; i += 1) {
-    await until('2 MB more', () => got >= i * 2 * 1024 * 1024);
+  for (let i = 0; i < (deflate ? 4 : 1); i += 1) { broadcasts(); interval(); }
+  // Two intervals without movement would cut it where only movement counts.
+  let passed = 0;
+  for (; passed < 5; passed += 1) {
+    if (visible) {
+      if (!last.waiting) break;   // a kernel with large buffers took what was left: no more to see here
+      broadcasts();
+      // Nothing still being compressed, which would save it too.
+      await until('movement in the socket', () => peer.client.bufferedAmount === peer.client._socket.writableLength
+        && (sent().writes > last.writes || sent().left < last.left));
+    } else {
+      await until('2 MB more', () => got >= (passed + 1) * 2 * 1024 * 1024);
+      broadcasts();
+    }
     interval();
   }
+  assert.ok(passed >= 2, `only ${passed} intervals with the data on its way`);
   assert.ok(got < 24 * 1024 * 1024, 'the download was still going on');
 }
 
@@ -118,7 +137,7 @@ for (const deflate of [false, true]) for (const blind of [false, true]) {
 for (const deflate of [false, true]) {
   test(`heartbeat: where the system shows progress, that alone keeps a download (${deflate ? 'compressed' : 'plain'})`,
     { skip: process.platform === 'win32' && 'writeQueueSize is always 0 on Windows' },
-    (t) => slowDownload(t, { deflate, minBytesPerSecond: 1e12 }));
+    (t) => slowDownload(t, { deflate, visible: true, minBytesPerSecond: 1e12 }));
 }
 
 test('heartbeat: broadcasts with accents to a client that vanished are not progress', async (t) => {

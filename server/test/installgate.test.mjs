@@ -652,6 +652,11 @@ const timed = (line) => {
   console.log(`# ${line.slice(0, 24).trim()}... (${line.length} chars): ${cpu.toFixed(1)} ms`);
   return { verdict, cpu };
 };
+/** How many commands `installProblem` reads in a line, once per reading: `Object.hasOwn` looks each one up. */
+const readsOf = (t, line) => {
+  const looks = t.mock.method(Object, 'hasOwn');
+  try { return { verdict: installProblem(line), reads: looks.mock.callCount() }; } finally { looks.mock.restore(); }
+};
 for (const wrapper of BUDGET_WRAPPERS) {
   test(`repeated unknown flags stay fast: ${wrapper}`, { timeout: 5000 }, () => {
     const tenKb = wrapper.repeat(Math.ceil(10240 / wrapper.length)) + 'ls';
@@ -661,10 +666,11 @@ for (const wrapper of BUDGET_WRAPPERS) {
       assert.ok(cpu < CPU_LIMIT, `${wrapper.trim()} x${line.length} chars took ${cpu} ms`);
     }
   });
-  test(`repeated unknown flags before an install are refused, fast: ${wrapper}`, { timeout: 5000 }, () => {
-    const { verdict, cpu } = timed(wrapper.repeat(40) + 'npm ci');
-    assert.notEqual(verdict, null);
-    assert.ok(cpu < CPU_LIMIT, `${wrapper.trim()} took ${cpu} ms`);
+  test(`repeated unknown flags before an install are refused, fast: ${wrapper}`, { timeout: 5000 }, (t) => {
+    const { verdict, reads } = readsOf(t, wrapper.repeat(40) + 'npm ci');
+    assert.equal(verdict, installProblem('npm ci'), 'the install was found, not given up on');
+    // The install is behind the first reading of each flag; reading them all takes the whole budget (5000).
+    assert.ok(reads > 0 && reads < 500, `${reads} commands read`);
   });
   test(`a short line keeps its verdict: ${wrapper}`, { timeout: 5000 }, () => {
     assert.equal(installProblem(`${wrapper}ls`), null);

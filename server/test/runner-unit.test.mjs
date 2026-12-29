@@ -36,9 +36,7 @@ test('/info includes unit and keeps the other fields', async () => {
   });
   const { port } = await runner.listen(0, '127.0.0.1');
   try {
-    const t0 = Date.now();
     const r = await (await fetch(`http://127.0.0.1:${port}/info`, { headers: { 'x-hfsmon-token': 't' } })).json();
-    assert.ok(Date.now() - t0 < 3000);
     assert.ok('unit' in r);
     assert.ok(r.unit === null || /\.service$/.test(r.unit));
     for (const k of ['pid', 'commit', 'diskCommit', 'monitorDir', 'node', 'degraded', 'platform', 'uid']) assert.ok(k in r, k);

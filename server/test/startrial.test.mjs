@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeTreeReported, tempDir } from './teardown.mjs';
 import { lifeline } from './lifeline.mjs';
+import { freePortRange } from './free-port.mjs';
 
 /**
  * Trying a start recipe once, for real: a small git repository, node servers and
@@ -30,7 +31,8 @@ if (process.argv[2] === '--child') {
   setInterval(() => {}, 1000);
 } else {
   const DIR = realpathSync.native(tempDir('trial-'));
-  const PORTS = { from: 18400, to: 18490 };
+  // Of this file alone: another program on one of them would look like a server left behind.
+  const PORTS = await freePortRange(12);
   // Every process of a trial tells it is there, and is known to be gone when it is.
   const life = await lifeline();
   const HERE = life.code("require('fs').appendFileSync(process.env.STARTED, 'one\\n');");
@@ -75,7 +77,7 @@ if (mode !== 'mute') setTimeout(() => require('http').createServer((q, r) => r.e
         await until(() => !existsSync(trash) || !readdirSync(trash).length, 'the folder moved aside to be deleted');
         const machine = Object.assign(Object.create(localMachine()), { worktreeRoot: root });
         assert.equal(existsSync(taskTmpDir(machine, path.join(root, '_prueba'))), false, 'its temp folder is gone');
-        await until(() => !life.running, 'its processes to be gone', 3000);
+        await life.gone();   // one left behind would never end by itself
         const file = path.join(DATA_DIR, 'start-trials.json');
         const text = existsSync(file) ? readFileSync(file, 'utf8') : '{"pending":{}}';
         assert.equal(JSON.parse(text).pending[id], undefined, 'nothing is noted as left to undo');
