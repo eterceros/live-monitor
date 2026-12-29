@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  alive, answers, FILES, SKIP, git, makeSandbox, cleanup, readJob, stepStates, runUpgrade,
+  answers, gone, waitFor, FILES, SKIP, git, makeSandbox, cleanup, readJob, stepStates, runUpgrade,
   pushToOrigin, commitLocally, originHead, headOf, marker, prepareSandboxes,
 } from './upgrade-ps1-sandbox.mjs';
 
@@ -104,7 +104,7 @@ describe('upgrade.ps1 en un repo de prueba: integrar y publicar', { skip: SKIP, 
       assert.match(job.laptop.pushError, /timed out/);
       assert.equal(job.laptop.commit, git(ctx.repo, ctx.env, 'rev-parse', 'HEAD'));
       assert.equal(git(ctx.dir, ctx.env, '--git-dir', ctx.remote, 'rev-parse', 'main'), remoteBefore);
-      assert.equal(alive(board.pid), false);
+      assert.ok(await waitFor(() => gone(board), 5000), 'the old board was stopped');
       assert.ok(await answers(ctx.port));
     } finally {
       await cleanup(ctx);

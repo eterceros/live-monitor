@@ -4,8 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  alive, answers, delay, waitFor, SKIP, writeJson, fakeClaudeExe, git, makeSandbox, spawnNode,
-  cleanup, runPs, runPsPiped, boardPid, prepareSandboxes,
+  answers, delay, waitFor, whoami, SKIP, writeJson, fakeClaudeExe, git, makeSandbox, spawnNode, cleanup, runPs, runPsPiped, boardPid, prepareSandboxes, running,
 } from './upgrade-ps1-sandbox.mjs';
 
 describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, () => {
@@ -22,9 +21,8 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
       assert.ok(r.closeMs < 150_000, `close tardo ${r.closeMs} ms`);
       assert.equal(r.code, 0, r.output);
       assert.match(r.output, /hfs-monitor iniciado \(PID \d+\)/);
-      const pid = boardPid(ctx);
-      assert.ok(alive(pid), 'el tablero sigue vivo tras el close');
       assert.ok(await waitFor(() => answers(ctx.port), 20_000), 'el tablero responde');
+      assert.equal((await whoami(ctx.port))?.pid, boardPid(ctx), 'el tablero sigue vivo tras el close y el .pid lo nombra');
     } finally {
       await cleanup(ctx);
     }
@@ -55,8 +53,8 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
       const dump = path.join(ctx.repo, 'server', 'data', 'fake-board-envnames.txt');
       assert.ok(await waitFor(() => fs.existsSync(dump) && fs.statSync(dump).size > 0, 20_000), 'el tablero volco su entorno');
       const names = fs.readFileSync(dump, 'utf8').split('\n');
-      for (const gone of ['CLAUDECODE', 'CLAUDE_CODE_X', 'ANTHROPIC_X', 'npm_x', 'INIT_CWD']) {
-        assert.ok(!names.some((n) => n.toLowerCase() === gone.toLowerCase()), `${gone} no debia llegar al tablero`);
+      for (const stripped of ['CLAUDECODE', 'CLAUDE_CODE_X', 'ANTHROPIC_X', 'npm_x', 'INIT_CWD']) {
+        assert.ok(!names.some((n) => n.toLowerCase() === stripped.toLowerCase()), `${stripped} no debia llegar al tablero`);
       }
       // The patterns are anchored: look-alikes survive.
       for (const kept of ['CLAUDECODE_X', 'INIT_CWD_X']) assert.ok(names.includes(kept), `${kept} debia sobrevivir`);
@@ -82,7 +80,7 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
       assert.match(r.output, new RegExp(`Archivo \\.pid obsoleto \\(PID ${stranger.pid} no es el tablero\\); se borra\\.`));
       assert.ok(await waitFor(() => answers(ctx.port), 20_000), 'el tablero arranco');
       assert.notEqual(boardPid(ctx), stranger.pid);
-      assert.ok(alive(stranger.pid), 'el node ajeno no se toco');
+      assert.ok(running(stranger), 'el node ajeno no se toco');
     } finally {
       await cleanup(ctx);
     }
@@ -94,14 +92,14 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
       const stranger = spawn('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Seconds 120'], { stdio: 'ignore', windowsHide: true });
       ctx.children.push(stranger);
       await delay(1000);
-      assert.ok(alive(stranger.pid));
+      assert.ok(running(stranger));
       fs.writeFileSync(path.join(ctx.repo, '.hfs-monitor.pid'), `${stranger.pid}\r\n`);
       const r = await runPs(ctx, 'start.ps1');
       assert.equal(r.code, 0, r.output);
       assert.match(r.output, new RegExp(`Archivo \\.pid obsoleto \\(PID ${stranger.pid} no es el tablero\\); se borra\\.`));
       assert.ok(await waitFor(() => answers(ctx.port), 20_000), 'el tablero arranco');
       assert.notEqual(boardPid(ctx), stranger.pid);
-      assert.ok(alive(stranger.pid), 'el proceso ajeno no se toco');
+      assert.ok(running(stranger), 'el proceso ajeno no se toco');
     } finally {
       await cleanup(ctx);
     }
@@ -149,7 +147,7 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
       assert.match(lines.at(-1), warn, 'el aviso es la ultima linea');
       assert.ok(lines.some((l) => /hfs-monitor iniciado \(PID \d+\)/.test(l)));
       assert.ok(await waitFor(() => answers(ctx.port), 20_000), 'el tablero responde');
-      assert.ok(alive(boardPid(ctx)));
+      assert.equal((await whoami(ctx.port))?.pid, boardPid(ctx), 'el .pid nombra al tablero que responde');
     } finally {
       await cleanup(ctx);
     }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  alive, answers, delay, waitFor, SKIP, writeJson, makeSandbox, spawnNode, cleanup, runPs, readRepo,
+  answers, delay, gone, waitFor, SKIP, writeJson, makeSandbox, spawnNode, cleanup, runPs, readRepo,
   headOf, marker, prepareSandboxes,
 } from './upgrade-ps1-sandbox.mjs';
 
@@ -120,7 +120,7 @@ describe('start.ps1 tras una actualización cortada', { skip: SKIP, timeout: 1_2
       assert.ok(fs.existsSync(lockFile), '-Force leaves the lock alone');
 
       holder.kill();
-      assert.ok(await waitFor(() => !alive(holder.pid), 5000));
+      assert.ok(await waitFor(() => gone(holder), 5000));
       r = await runPs(ctx, 'start.ps1');
       assert.equal(r.code, 0, r.output);
       assert.equal(fs.existsSync(lockFile), false);

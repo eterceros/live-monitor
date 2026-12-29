@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
-import { WIN, REPO, delay, freePort, waitFor, answers, cleanEnv } from './ps1-common.mjs';
+import {
+  WIN, REPO, BOARD_CONTROL, STOP_FILE, delay, freePort, waitFor, answers, cleanEnv, stopStartedBoard,
+} from './ps1-common.mjs';
 
 /**
  * upgrade.ps1, start.ps1 and stop.ps1 run for real, but inside a throwaway
@@ -34,7 +36,7 @@ import { WIN, REPO, delay, freePort, waitFor, answers, cleanEnv } from './ps1-co
  * its real range holds the live board's stacks.
  */
 
-export { alive, answers, delay, waitFor } from './ps1-common.mjs';
+export { answers, delay, gone, running, waitFor, whoami } from './ps1-common.mjs';
 
 export const SANDBOX_ROOT = process.env.HFSMON_UPGRADE_SANDBOX || path.join(os.tmpdir(), 'hfsmon-upgrade-sandbox');
 export const JOB_ID = 'u-test1';
@@ -149,18 +151,20 @@ if (pick(scenario.binary, true)) {
 process.exit(pick(scenario.exit, 0));
 `;
 
-export const FAKE_BOARD = `
-const http = require('http');
+export const FAKE_BOARD = `${BOARD_CONTROL}const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const root = path.resolve(__dirname, '..', '..');
 const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
+// Safety net: a board left behind by a failed test ends itself.
+setTimeout(() => process.exit(0), 10 * 60 * 1000);
 const hosts = path.join(root, 'server', 'data', 'fake-board-hosts.log');
 // Proves the environment reached the board.
 try { fs.mkdirSync(path.dirname(hosts), { recursive: true }); fs.writeFileSync(path.join(path.dirname(hosts), 'fake-board-env.txt'), String(process.env.FAKEBOARD_PROBE)); } catch {}
 // The names scriptEnv strips must be absent; the dump is one name per line.
 try { fs.writeFileSync(path.join(path.dirname(hosts), 'fake-board-envnames.txt'), Object.keys(process.env).join('\\n')); } catch {}
 http.createServer((req, res) => {
+  if (__whoami(req, res)) return;
   try { fs.mkdirSync(path.dirname(hosts), { recursive: true }); fs.appendFileSync(hosts, req.headers.host + ' ' + req.url + '\\n'); } catch {}
   if (req.url.startsWith('/api/upgrade')) {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -259,7 +263,10 @@ export async function makeSandbox(name, { binary = [true], versions = null, push
   git(dir, env, 'init', '-q', '--bare', remote);
   git(repo, env, 'remote', 'add', 'origin', remote);
   git(repo, env, 'push', '-q', '-u', 'origin', 'main');
-  if (pushHang) fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nsleep 60\n');
+  // Not one `sleep 60`: Git for Windows starts sleep through an intermediate process that
+  // exits, so upgrade.ps1's tree kill never reaches it and it held the sandbox folder for a
+  // minute. A one second sleep ends by itself right after its shell is killed.
+  if (pushHang) fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\ni=0\nwhile [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\n');
   return ctx;
 }
 
@@ -273,13 +280,11 @@ export async function cleanup(ctx) {
   for (const c of ctx.children) {
     try { c.kill(); } catch { /* already gone */ }
   }
-  try {
-    const pid = Number.parseInt(fs.readFileSync(path.join(ctx.repo, '.hfs-monitor.pid'), 'utf8'), 10);
-    if (pid) process.kill(pid);
-  } catch { /* no board left */ }
+  await stopStartedBoard(ctx.repo);
   await delay(300);
-  // A killed hook may still hold a handle; the next run uses a new folder.
-  await removeTreeReported('upgrade-ps1', ctx.dir, { tolerate: true, timeoutMs: 3000 });
+  // The watcher upgrade.ps1 leaves (start.ps1 -Watch) sleeps 3 s after the script ends,
+  // with the sandbox as its folder: wait for it rather than leave the folder behind.
+  await removeTreeReported('upgrade-ps1', ctx.dir, { tolerate: true, timeoutMs: 10_000 });
 }
 
 export function runPs(ctx, script, args = [], timeoutMs = 480_000) {
@@ -306,8 +311,8 @@ export function runPs(ctx, script, args = [], timeoutMs = 480_000) {
  * Runs a script with PIPED stdout/stderr, as `npm run start | cat` or a node
  * `spawn` would. `exit` and `close` are timed separately: `close` (EOF on both
  * pipes) only arrives when nothing the script launched still holds them.
- * On timeout the board is killed by the pid file BEFORE returning, or the pipes
- * would stay open.
+ * On timeout the board is told to end by its stop file BEFORE returning, or the
+ * pipes would stay open.
  */
 export function runPsPiped(ctx, script, args = [], { env = ctx.env, closeTimeoutMs = 180_000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -320,10 +325,7 @@ export function runPsPiped(ctx, script, args = [], { env = ctx.env, closeTimeout
     child.stdout.on('data', (d) => { output += d; });
     child.stderr.on('data', (d) => { output += d; });
     const timer = setTimeout(() => {
-      try {
-        const pid = Number.parseInt(fs.readFileSync(path.join(ctx.repo, '.hfs-monitor.pid'), 'utf8'), 10);
-        if (pid) process.kill(pid);
-      } catch { /* no board */ }
+      try { fs.writeFileSync(path.join(ctx.repo, STOP_FILE), ''); } catch { /* no sandbox left */ }
       try { child.kill(); } catch { /* gone */ }
       resolve({ closed: false, code: exitCode, exitMs, closeMs: null, output });
     }, closeTimeoutMs);

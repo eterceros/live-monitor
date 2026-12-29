@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
-import { WIN, REPO, delay, freePort, alive, waitFor, answers, cleanEnv } from './ps1-common.mjs';
+import { WIN, REPO, delay, freePort, gone, waitFor, answers, cleanEnv } from './ps1-common.mjs';
 
 /**
  * stop.ps1 in a throwaway copy of the repo, against stub processes this test starts
@@ -15,7 +15,7 @@ import { WIN, REPO, delay, freePort, alive, waitFor, answers, cleanEnv } from '.
  * test's own process holds, and the environment has no HFSMON_* variable.
  */
 
-export { REPO, alive, freePort, waitFor } from './ps1-common.mjs';
+export { REPO, freePort, gone, running, waitFor } from './ps1-common.mjs';
 
 export const SKIP = WIN ? false : 'solo Windows';
 
@@ -110,7 +110,7 @@ export async function sweepOne(ctx, script, cwd, { nodeArgs = [] } = {}) {
   assert.ok(await waitFor(() => reachable(port), 60_000), `the stub listener is up (${script})`);
   const r = await runStop(ctx, ['-PortFrom', String(port), '-PortTo', String(port)]);
   assert.equal(r.code, 0, r.output);
-  const closed = await waitFor(() => !alive(child.pid), 4000);
+  const closed = await waitFor(() => gone(child), 4000);
   if (!closed) assert.match(r.output, /NO se toca/, 'a process left alone is listed');
   return closed;
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  alive, answers, freePort, waitFor, SKIP, SWEEP, makeSandbox, cleanup, startOldBoard, runPiped, workerState,
+  answers, freePort, waitFor, SKIP, SWEEP, makeSandbox, cleanup, startOldBoard, runPiped, workerState, running,
 } from './restart-ps1-sandbox.mjs';
 
 describe('restart.ps1 while something else runs (sandbox)', { skip: SKIP }, () => {
@@ -22,7 +22,7 @@ describe('restart.ps1 while something else runs (sandbox)', { skip: SKIP }, () =
       assert.match(r.output, /se esta actualizando/, r.output);
       assert.ok(r.ms < 180_000, `exited at once, not after the 180 s port wait (${r.ms} ms)`);
       assert.doesNotMatch(r.output, /sigue ocupado/, 'the port is not blamed');
-      assert.ok(alive(old.pid) && await answers(port), 'the board was left alone');
+      assert.ok(running(old) && await answers(port), 'the board was left alone');
     } finally {
       await cleanup(ctx);
     }

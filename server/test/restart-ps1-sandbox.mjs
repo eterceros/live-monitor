@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
-import { WIN, REPO, delay, alive, waitFor, answers, cleanEnv } from './ps1-common.mjs';
+import {
+  WIN, REPO, BOARD_CONTROL, delay, alive, waitFor, answers, cleanEnv, stopStartedBoard,
+} from './ps1-common.mjs';
 
 /**
  * restart.ps1 and stop.ps1 run for real inside a throwaway copy of the repo
@@ -15,14 +17,13 @@ import { WIN, REPO, delay, alive, waitFor, answers, cleanEnv } from './ps1-commo
  * live board's stacks, and nothing here may touch a process it did not start.
  */
 
-export { alive, answers, freePort, waitFor } from './ps1-common.mjs';
+export { answers, freePort, gone, running, waitFor, whoami } from './ps1-common.mjs';
 
 export const SANDBOX_ROOT = process.env.HFSMON_RESTART_SANDBOX || path.join(os.tmpdir(), 'hfsmon-restart-sandbox');
 export const SKIP = WIN ? false : 'solo Windows';
 export const SWEEP = ['-PortFrom', '1', '-PortTo', '0'];
 
-export const FAKE_BOARD = `
-const http = require('http');
+export const FAKE_BOARD = `${BOARD_CONTROL}const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const root = path.resolve(__dirname, '..', '..');
@@ -33,6 +34,7 @@ if (cfg.dies) { console.error('boom: fake board refuses to start'); process.exit
 // Alive but silent for a while, then dead: the case restart's own fail-fast catches.
 if (cfg.dieAfterMs) { setTimeout(() => { console.error('boom: fake board died late'); process.exit(1); }, cfg.dieAfterMs); return; }
 const srv = http.createServer((req, res) => {
+  if (__whoami(req, res)) return;
   if (req.url.startsWith('/api/upgrade')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"job":null}');
@@ -80,9 +82,7 @@ export async function cleanup(ctx) {
   for (const c of ctx.children) {
     try { c.kill(); } catch { /* already gone */ }
   }
-  const pid = readPid(ctx);
-  // Own pid file in a sandbox this test created: the board it names is ours.
-  if (pid && alive(pid)) { try { process.kill(pid); } catch { /* gone */ } }
+  await stopStartedBoard(ctx.repo);
   await delay(300);
   // A handle may linger; the next run uses a new folder.
   await removeTreeReported('restart-ps1', ctx.dir, { tolerate: true, timeoutMs: 3000 });
