@@ -452,11 +452,19 @@ test('un comando callado recibe latidos {hb}: el cuerpo no se queda en silencio,
   const addr = await r.listen(0, '127.0.0.1');
   const url = `http://127.0.0.1:${addr.port}`;
   const args = ['-e', "setTimeout(() => console.log('done'), 300)"];
+  const enough = path.join(ROOT, 'three-heartbeats');
+  // Silent until the third heartbeat has arrived, however long that takes.
+  const silent = ['-e', `setInterval(() => { if (require('fs').existsSync(${JSON.stringify(enough)})) { console.log('done'); process.exit(0); } }, 10)`];
   try {
-    const res = await fetch(`${url}/exec`, execBody(process.execPath, args));
+    const res = await fetch(`${url}/exec`, execBody(process.execPath, silent));
     assert.equal(res.status, 200);
-    const frames = (await res.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
-    assert.ok(frames.filter((f) => f.hb === true).length >= 3, 'al menos tres latidos en 300 ms a 20 ms cada uno');
+    let text = '';
+    for await (const part of res.body.pipeThrough(new TextDecoderStream())) {
+      text += part;
+      if (text.split('"hb":true').length > 3) writeFileSync(enough, '');
+    }
+    const frames = text.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+    assert.ok(frames.filter((f) => f.hb === true).length >= 3);
     const results = frames.filter((f) => f.result);
     assert.equal(results.length, 1, 'un solo resultado');
     assert.equal(results[0].result.ok, true);

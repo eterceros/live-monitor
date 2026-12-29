@@ -21,7 +21,7 @@ import {
 import {
   COLD_VERSION, DETAIL_FIELDS, coldHolderDir, coldChatDir, coldPath, pickDetail, coolable, coldCountsOf, readCold, writeCold,
 } from './coldstore.js';
-import { readJsonDurable, quarantine as moveAside, generationPath } from './durable.js';
+import { readJsonDurable, isKnownGood, quarantine as moveAside, generationPath } from './durable.js';
 import { reportDataProblem, reportRead } from './datahealth.js';
 
 // Pure helpers live in `keys.js` (the runner imports them and must not pull in
@@ -557,6 +557,17 @@ export function flushProjectChats() {
   return failures;
 }
 
+/** Adds to a running write's `keys` the dirty holders that have no data file yet. Returns whether any joined. */
+function joinUnwritten(keys) {
+  const fresh = [...heavyDirty].filter((k) => holders.has(k) && !isKnownGood(heavyFile(k)));
+  for (const k of fresh) {
+    heavyDirty.delete(k);
+    inflightKeys.add(k);
+    keys.push(k);
+  }
+  return fresh.length > 0;
+}
+
 /**
  * The timer's write: same files, written a piece per turn so the loop is never
  * held for all of it. Resolves to the writes that failed, like `flushProjectChats`.
@@ -579,24 +590,33 @@ async function flushProjectChatsAsync() {
     // The migration (once) and the old-format fallback go through the synchronous path.
     if (legacy || noSplit) { writeAllSync(keys); ok = true; return failures; }
     mkdirSync(DATA_DIR, { recursive: true });
-    for (const key of keys) {             // the data files first, the main file last
-      const holder = holders.get(key);
-      if (!holder) continue;
-      const warming = itemSer.warm([...heavyItems(holder)]);
-      if (warming) await warming;
-      if (holders.get(key) !== holder) continue;   // replaced meanwhile
-      const f = heavyFile(key);
-      const parts = heavyOf(holder);       // a snapshot: immutable strings from here on
-      ensureHeavyDir(f);
-      asideUnadopted(f, `Project chat ${key}`);
-      const seq = nextSeq(f);
-      if (await writeChunksAtomic(f, parts, () => current(f, seq), { generations: GENERATIONS })) {
-        landed.set(f, seq);
-        retireLegacyName(DATA_DIR, SCOPE, key, [...holders.keys()]);
+    // The data files first, the main file last. A chat created meanwhile is in that main
+    // file too, so its data file joins them (as in `store.js`).
+    let i = 0;
+    for (;;) {
+      for (; i < keys.length || joinUnwritten(keys); i++) {
+        const key = keys[i];
+        const holder = holders.get(key);
+        if (!holder) continue;
+        const warming = itemSer.warm([...heavyItems(holder)]);
+        if (warming) await warming;
+        if (holders.get(key) !== holder) continue;   // replaced meanwhile
+        const f = heavyFile(key);
+        const parts = heavyOf(holder);       // a snapshot: immutable strings from here on
+        ensureHeavyDir(f);
+        asideUnadopted(f, `Project chat ${key}`);
+        const seq = nextSeq(f);
+        if (await writeChunksAtomic(f, parts, () => current(f, seq), { generations: GENERATIONS })) {
+          landed.set(f, seq);
+          retireLegacyName(DATA_DIR, SCOPE, key, [...holders.keys()]);
+        }
       }
+      const warming = coreSer.warm([...holders.values()]);
+      if (!warming) break;
+      await warming;
+      // No yield from here to the main file's text.
+      if (!joinUnwritten(keys)) break;
     }
-    const warming = coreSer.warm([...holders.values()]);
-    if (warming) await warming;
     const f = file();
     const parts = coreChunks();
     const seq = nextSeq(f);
