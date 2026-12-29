@@ -67,6 +67,8 @@ test('with one address there is no other to offer', async ({ page }) => {
   await board(page, 'en', [{ ...WIFI, network: 'private' }]);
   const t = strings().card.phone;
   await page.getByRole('button', { name: t.enable }).click();
+  // The 20 seconds count from the code on screen, not from the click.
+  await expect(page.getByText(t.waiting)).toBeVisible();
   await page.clock.runFor(21_000);
   await expect(page.getByText(t.late.lan)).toBeVisible();
   await expect(page.getByRole('button', { name: /192\.168|100\./ })).toHaveCount(0);
