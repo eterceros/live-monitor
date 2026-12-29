@@ -4,6 +4,7 @@ import Icon from '../Icon.jsx';
 import Markdown from '../Markdown.jsx';
 import { splitVoice } from '../../voice.js';
 import { isCutShort } from '../../awaiting.js';
+import { stillAsks } from '../../decide.js';
 import { splitQuote, timeOf } from '../../chatQuote.js';
 import { probablyAsks } from '../../pendingHint.js';
 import { VoiceReplayContext } from '../../voiceReplay.js';
@@ -254,7 +255,7 @@ export function ReviewWaitingBubble({ m, task = null, onDecide = null }) {
   const t = useStrings();
   // Chat is history, so the message stays; whether it still asks for a decision is read from the request as it is now.
   const cr = (task?.changeRequests ?? []).find((c) => c.reviewId === m.board.reviewId);
-  const asks = !cr || (cr.status === 'pending' && !cr.answeredAt && !cr.quiet && !cr.decidedAt && cr.reviewId !== task?.activeChangeRequest);
+  const asks = stillAsks(task, m.board.reviewId);
   const cut = isCutShort(cr);
   return (
     <div className="cb-msg cb-msg--board">

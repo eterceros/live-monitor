@@ -8,17 +8,25 @@ import en from '../../web/src/i18n/strings/en.js';
 import fr from '../../web/src/i18n/strings/fr.js';
 import de from '../../web/src/i18n/strings/de.js';
 
-// A cooled activity item (project chats only) arrives `cold: true` without its
-// detail; opening it fetches that detail once. No web test runner: the wiring
+// A finished activity item arrives `cold: true` without its detail; opening it fetches that detail once. No web test runner: the wiring
 // is pinned by reading the sources as text, like web-artifact.test.mjs does.
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/src');
 const read = (rel) => fs.readFileSync(path.join(WEB, rel), 'utf8');
 const api = read('api.js');
 const activity = read('components/ActivityGroup.jsx');
 
-test('api.activityDetail GETs the project-chat detail route', () => {
-  assert.match(api, /activityDetail: \(project, machine, chatId, itemId\) => get\(/);
-  assert.match(api, /\/api\/projects\/\$\{encodeURIComponent\(project\)\}\/project-chats\/\$\{encodeURIComponent\(machine\)\}\/chats\/\$\{encodeURIComponent\(chatId\)\}\/activity\/\$\{encodeURIComponent\(itemId\)\}\/detail`/);
+test('api.activityDetail GETs the detail route of the chat\'s owner', async (t) => {
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const urls = [];
+  globalThis.fetch = async (u) => { urls.push(u); return new Response('{"detail":{}}'); };
+  const { api: calls } = await import('../../web/src/api.js');
+  await calls.activityDetail({ kind: 'project', project: 'p', machine: 'm' }, 'c', 'i/1');
+  await calls.activityDetail({ project: 'p', issue: 7 }, 'c', 'i1');
+  assert.deepEqual(urls, [
+    '/api/projects/p/project-chats/m/chats/c/activity/i%2F1/detail',
+    '/api/projects/p/tasks/7/chats/c/activity/i1/detail',
+  ]);
 });
 
 test('a cold item can be opened, and only an open one fetches', () => {
@@ -26,9 +34,9 @@ test('a cold item can be opened, and only an open one fetches', () => {
   assert.match(activity, /if \(!open \|\| !item\.cold \|\| fetched\.current\) return undefined;/);
 });
 
-test('only a project-chat owner asks for cold detail', () => {
-  assert.match(activity, /owner\?\.kind === 'project'/);
-  assert.match(activity, /api\.activityDetail\(owner\.project, owner\.machine, ctx\.chatId, item\.id\)/);
+test('a task and a project chat ask for cold detail, each by its own address', () => {
+  assert.match(activity, /owner\.kind === 'project' \? owner\.machine : owner\.issue/);
+  assert.match(activity, /api\.activityDetail\(owner, ctx\.chatId, item\.id\)/);
 });
 
 test('the fetched detail is laid over a copy, never onto the item prop', () => {
@@ -37,8 +45,8 @@ test('the fetched detail is laid over a copy, never onto the item prop', () => {
   assert.doesNotMatch(activity, /Object\.assign\(raw/);
 });
 
-test('a cold agent is not backfilled', () => {
-  assert.match(activity, /if \(!open \|\| !isAgent \|\| raw\.cold \|\| backfilled\.current/);
+test('an agent in the cold store is not backfilled; one still in the chat is', () => {
+  assert.match(activity, /if \(!open \|\| !isAgent \|\| \(raw\.cold && !raw\.lazy\) \|\| backfilled\.current/);
 });
 
 test('loading and failure show translated lines', () => {

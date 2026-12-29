@@ -352,6 +352,8 @@
   line-height: 1.5;
 }
 .cp-empty svg { vertical-align: -2px; }
+.cp-earlier { align-self: center; flex: none; }
+.cp-earlier:first-child { margin-top: 10px; }
 
 /* ---- The thread's container ---------------------------------------------- */
 /* No top padding on purpose, as `.messages` in styles.css: a sticky day band

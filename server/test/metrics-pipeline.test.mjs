@@ -285,7 +285,8 @@ test('a task waiting in «assigned» for a slot gets a «slot» wait when it fin
     assert.deepEqual(started, [], 'no free slot: nothing starts');
     assert.ok(queued.slotWaitSince, 'the queue noted since when it waits');
     const since = queued.slotWaitSince;
-    await sleep(30);
+    // Longer than the 30 ms asserted below: a timer may fire a millisecond short of the clock.
+    await sleep(40);
     pipeline.tick();
     assert.equal(queued.slotWaitSince, since, 'noted once, not on every tick');
 

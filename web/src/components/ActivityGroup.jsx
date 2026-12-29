@@ -190,12 +190,12 @@ export default function ActivityGroup({ activity, owner = null, chatId = null })
 }
 
 /**
- * A cooled item's detail, fetched the first time it is opened. A project
- * chat's old activity arrives `cold: true` with only its light fields (the
- * server moved output, command, children, text to a cold file); opening it
- * asks for them once and keeps them here, never on the item itself. Task
- * chats never cool, so a task owner never fetches. A failure is remembered
- * until the item is closed: opening it again tries again.
+ * A cooled item's detail, fetched the first time it is opened. Finished
+ * activity arrives `cold: true` with only its light fields (the server keeps
+ * output, command, children and text: `lazy`, in the chat itself; else, in a
+ * project chat's cold file); opening it asks for them once and keeps them
+ * here, never on the item itself. A failure is remembered until the item is
+ * closed: opening it again tries again. A row that ran again asks again.
  *
  * It only counts while the item is cold. A backfill or «earlier calls» can warm
  * it back (`cold` goes and the fields return live): then the snapshot is
@@ -205,25 +205,26 @@ function useColdDetail(item, open, ctx) {
   const [cold, setCold] = useState(null); // null | { state: 'loading' | 'busy' | 'error' } | { state: 'ok', detail }
   const fetched = useRef(false);
   const owner = ctx?.owner;
-  const canAsk = Boolean(item.cold && owner?.kind === 'project' && owner.project && owner.machine && ctx.chatId);
+  const canAsk = Boolean(item.cold && owner?.project && (owner.kind === 'project' ? owner.machine : owner.issue) && ctx.chatId);
   useEffect(() => {
     if (item.cold) return;
     fetched.current = false;
     setCold(null);
   }, [item.cold]);
+  useEffect(() => { fetched.current = false; }, [item.endedAt]);
   useEffect(() => {
     if (!open || !item.cold || fetched.current) return undefined;
     if (!canAsk) { setCold({ state: 'error' }); return undefined; }
     // Closed before the answer came: it is dropped, and the next open asks again.
     let live = true;
     setCold({ state: 'loading' });
-    api.activityDetail(owner.project, owner.machine, ctx.chatId, item.id)
+    api.activityDetail(owner, ctx.chatId, item.id)
       .then((r) => { if (!live) return; fetched.current = true; setCold({ state: 'ok', detail: r?.detail ?? {} }); })
       // 503: the cold file is there but could not be read right now (a scanner
       // holding it) — worth another try. Anything else: the detail is gone.
       .catch((e) => { if (live) setCold({ state: e?.status === 503 ? 'busy' : 'error' }); });
     return () => { live = false; };
-  }, [open, item.cold, item.id, canAsk]); // owner and chatId are folded into canAsk
+  }, [open, item.cold, item.id, item.endedAt, canAsk]); // owner and chatId are folded into canAsk
   // Warmed mid-fetch or after it: no overlay, no «loading» left behind.
   return item.cold ? cold : null;
 }
@@ -267,14 +268,15 @@ function ActivityItem({ item: raw, now, depth = 0, ctx = null }) {
   });
 
   // Opening an agent the first time fills in what the stream missed. The
-  // server is idempotent; once per mount is enough. A cooled agent is not
-  // backfilled: it ended long ago, and its calls come back whole in the cold
-  // detail's `children` — a backfill would only race that fetch.
+  // server is idempotent; once per mount is enough. An agent in the cold store
+  // is not backfilled: it ended long ago, and its calls come back whole in the
+  // cold detail's `children` — a backfill would only race that fetch. A `lazy`
+  // one is still in the chat, and may have missed calls like any other.
   useEffect(() => {
-    if (!open || !isAgent || raw.cold || backfilled.current || !ctx || !item.taskId) return;
+    if (!open || !isAgent || (raw.cold && !raw.lazy) || backfilled.current || !ctx || !item.taskId) return;
     backfilled.current = true;
     api.backfillAgent(ctx.owner, ctx.chatId, item.id).catch(() => { backfilled.current = false; });
-  }, [open, isAgent, raw.cold, item.id, item.taskId, ctx]);
+  }, [open, isAgent, raw.cold, raw.lazy, item.id, item.taskId, ctx]);
 
   const loadEarlier = () => {
     if (!ctx) return;

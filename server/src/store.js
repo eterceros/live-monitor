@@ -14,7 +14,7 @@ import { isUnpublished, settleLocalReadyOnBoot } from './localready.js';
 import { requireProject } from './machine.js';
 import { metricsHooks } from './metrics.js';
 import { DEFAULT_PROJECT_ID, coerceKey, isProjectId, keyOf, tasksFileOf } from './keys.js';
-import { SerCache, objectChunks, writeAtomicSync, writeChunksAtomic } from './persistcache.js';
+import { SerCache, slicePacer, objectChunks, writeAtomicSync, writeChunksAtomic } from './persistcache.js';
 import {
   SPLIT_MARK, coreText, heavyChunks, heavyItems, heavyPath, mergeHeavy, readHeavy, quarantine, ensureHeavyDir, backupOnce, scopeOf,
   asideUnadopted, newerDataFiles,
@@ -210,6 +210,7 @@ class Store extends EventEmitter {
   /** Registered by `projectchats.js`: the store cannot import it (it imports the store). */
   #holderPersister = null;
   #holderFlusher = null;
+  #holderSlicedFlusher = null;
 
   constructor() {
     super();
@@ -390,8 +391,14 @@ class Store extends EventEmitter {
    */
   setHolderPersister(fn) { this.#holderPersister = typeof fn === 'function' ? fn : null; }
 
-  /** Called by `flush()`, so the exit/handover paths write the holders too. */
-  setHolderFlusher(fn) { this.#holderFlusher = typeof fn === 'function' ? fn : null; }
+  /**
+   * `fn` is called by `flush()`, so the exit/handover paths write the holders
+   * too; `sliced`, its async twin, by `flushSliced()`.
+   */
+  setHolderFlusher(fn, sliced = null) {
+    this.#holderFlusher = typeof fn === 'function' ? fn : null;
+    this.#holderSlicedFlusher = typeof sliced === 'function' ? sliced : null;
+  }
 
   /**
    * The sixth argument of `'chat'`, `'chat-update'` and `'log'` for a holder;
@@ -803,9 +810,12 @@ class Store extends EventEmitter {
    * serialized), then goes to a temp file a piece per turn, renamed over the
    * real one — so a file is always whole. A synchronous `flush()` that lands
    * meanwhile wins: the older text is dropped instead of renamed.
+   *
+   * Resolves to the writes that failed, like `flush()`.
    */
   async #flushAsync() {
-    if (this.#writing) return;   // the running write re-arms the timer if more came in
+    const failures = [];
+    if (this.#writing) return failures;   // the running write re-arms the timer if more came in
     this.#writing = true;
     const pending = [...this.#dirty];
     this.#dirty.clear();
@@ -822,7 +832,9 @@ class Store extends EventEmitter {
           keys.forEach((k) => done.add(k));
           try { this.#writeProjectSync(projectId, keys); } catch (e) {
             this.#dirty.add(projectId);
+            for (const k of keys) this.#heavyDirty.add(k);
             console.error(`[store] no se pudo guardar ${tasksFile(projectId)}: ${e.message}`);
+            failures.push({ file: tasksFile(projectId), error: e.message });
           }
           continue;
         }
@@ -832,6 +844,9 @@ class Store extends EventEmitter {
           for (const key of keys) {            // the data files first, the main file last
             const task = this.tasks[key];
             if (!task) continue;
+            const warming = this.#itemSer.warm([...heavyItems(task)]);
+            if (warming) await warming;
+            if (this.tasks[key] !== task) continue;   // removed (or replaced, and dirty again) meanwhile
             const file = this.#heavyFile(task);
             const chunks = this.#heavyOf(task);   // a snapshot: immutable strings from here on
             ensureHeavyDir(file);
@@ -839,6 +854,8 @@ class Store extends EventEmitter {
             const seq = this.#nextSeq(file);
             if (await writeChunksAtomic(file, chunks, () => this.#current(file, seq), { generations: GENERATIONS })) this.#seqLanded.set(file, seq);
           }
+          const warming = this.#coreSer.warm(Object.values(this.tasks).filter((t) => t.project === projectId));
+          if (warming) await warming;
           const file = tasksFile(projectId);
           const parts = this.#coreChunks(projectId);
           const seq = this.#nextSeq(file);
@@ -847,6 +864,7 @@ class Store extends EventEmitter {
           this.#dirty.add(projectId);
           for (const k of keys) this.#heavyDirty.add(k);
           console.error(`[store] no se pudo guardar ${tasksFile(projectId)}: ${e.message}`);
+          failures.push({ file: tasksFile(projectId), error: e.message });
         }
       }
     } finally {
@@ -857,13 +875,63 @@ class Store extends EventEmitter {
       // More changes arrived while writing (or a write failed): go again.
       if (this.#dirty.size && !this.#timer) this.#arm(PERSIST_DELAY_MS);
     }
+    return failures;
   }
 
-  /** Test seam: the write the timer runs, now, awaitable. */
+  /**
+   * What `flush()` guarantees, without holding the event loop: for the hourly
+   * snapshot of a running board. When it resolves to `[]`, everything that was
+   * in memory when it was called is on disk, changes nobody declared included
+   * (what changes meanwhile may or may not be). A non-empty list, `[{file,
+   * error}]`, means it is not: the caller must not take the disk for complete.
+   *
+   * A synchronous `flush()` at any point of it (a signal, a restart) is safe:
+   * what the check found is marked dirty before each yield, and a write in
+   * flight is written again and drops its older text (`#flushAsync`).
+   *
+   * @returns {Promise<{file: string, error: string}[]>}
+   */
+  async flushSliced() {
+    const holders = this.#holderSlicedFlusher ?? this.#holderFlusher;
+    const failures = [...((await holders?.()) ?? [])];
+    await this.#adoptMovedSliced();
+    failures.push(...await this.flushAsync());
+    return failures;
+  }
+
+  /**
+   * `#revalidateAll` + `#adoptMoved` a slice at a time. Unlike `sweep` it skips
+   * no task: a dirty one may also hold an undeclared edit of an item whose text
+   * is still cached, and its write would carry the old text.
+   */
+  async #adoptMovedSliced() {
+    const pace = slicePacer();
+    for (const [key, task] of Object.entries(this.tasks)) {
+      // At once, not at the end: whatever runs during a yield must find it dirty.
+      // Every item is checked here, so the texts still cached are kept.
+      const adopt = () => {
+        if (this.tasks[key] !== task) return;   // removed meanwhile
+        this.#markDirty(task, false);
+        if (!this.#timer) this.#arm(PERSIST_DELAY_MS);
+      };
+      const coreMoved = this.#coreSer.stale(task);
+      if (coreMoved || this.#shapeMoved(task)) adopt();
+      // A copy: a log trimmed at the front during a yield would shift the rest past the check.
+      for (const item of [...heavyItems(task)]) {
+        if (this.#itemSer.stale(item)) adopt();
+        const rest = pace();
+        if (rest) await rest;
+      }
+      const rest = pace();
+      if (rest) await rest;
+    }
+  }
+
+  /** The write the timer runs, now, awaitable; resolves to the writes that failed. */
   async flushAsync() {
     if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
     while (this.#writing) await new Promise((r) => setTimeout(r, 5));
-    await this.#flushAsync();
+    return this.#flushAsync();
   }
 
   /**
@@ -899,7 +967,12 @@ class Store extends EventEmitter {
       // nobody declared. Once the write lands, the next sweep checks it again.
       if (this.#heavyDirty.has(key) || this.#inflightKeys.has(key)) continue;
       this.#why = new Set();
-      if (this.#coreSer.revalidate([[key, task]]).length) moved.add(key);
+      if (this.#coreSer.revalidate([[key, task]]).length) {
+        moved.add(key);
+        // Its stale text is gone, so no other check can tell any more: a flush
+        // during a yield of this sweep must know the main file is owed.
+        this.#dirty.add(task.project);
+      }
       if (this.#shapeMoved(task)) { moved.add(key); this.#why.add('log/messages length'); }
       for (const label of await this.#itemSer.sweep(this.#itemEntries(key, task))) moved.add(label);
       if (this.#why.size) why.set(key, this.#why);
