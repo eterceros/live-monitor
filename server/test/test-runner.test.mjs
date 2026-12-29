@@ -9,6 +9,7 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 import { SERIAL, nodeArgs, parseArgs, readRows, splitBatches, summaryLines, tidy } from '../../tools/test/run.mjs';
+import { aggregate, parseRepeatArgs } from '../../tools/test/repeat.mjs';
 import { selectAffected } from '../../tools/test/affected.mjs';
 import { usePerformanceCores } from '../../tools/test/cores.mjs';
 import { takeSuiteLock } from '../../tools/test/lock.mjs';
@@ -18,9 +19,9 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const HAS_LOCK = ['win32', 'linux'].includes(process.platform);
 const lockName = (what) => `livemon-lock-test-${process.pid}-${what}`;
 
-function run(args) {
-  const env = { ...process.env, INIT_CWD: ROOT };
-  const child = spawn(process.execPath, ['tools/test/run.mjs', ...args], { cwd: ROOT, env });
+function run(args, { script = 'run', ...extra } = {}) {
+  const env = { ...process.env, INIT_CWD: ROOT, ...extra };
+  const child = spawn(process.execPath, [`tools/test/${script}.mjs`, ...args], { cwd: ROOT, env });
   let out = '';
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out += d; });
   return new Promise((resolve) => { child.on('close', (code) => resolve({ code, out })); });
@@ -197,6 +198,48 @@ test('the ways a process ends that only some systems have', () => {
     fails: [{ file: path.join(ROOT, SERIAL[0]), line: 1, name: 'x', exit: { ...exit, ...o } }] }]).join('\n');
   assert.match(line({ signal: 'SIGKILL' }), /its process was ended by SIGKILL before any of its tests reported/);
   assert.match(line({ code: 4294967295 }), /code 4294967295 \(Stop-Process or \.Kill\(\)\)/);
+});
+
+test('repeating: what each run failed in is counted by test, whatever the reason said', () => {
+  const summary = (...rows) => ['noise', 'Test summary', '  parallel   2 files', ...rows, 'Result: x', ''].join('\r\n');
+  const failures = aggregate([
+    { code: 1, out: summary('  FAILED  a.test.mjs:3  slow  took 512 ms', '  FAILED  b.test.mjs  its process ended with code 1', '          stderr, last lines:', '            EPERM') },
+    { code: 1, out: `Test summary\n  FAILED  z.test.mjs:1  printed by a test\n${summary('  FAILED  a.test.mjs:3  slow  took 734 ms')}` },
+    { code: 0, out: summary() },
+    { code: 124, out: summary('  UNFINISHED  c.test.mjs  had started and never finished') },
+    { code: 7, out: 'crashed' },
+  ]);
+  assert.deepEqual(failures.map((f) => [f.times, f.what]), [
+    [2, 'a.test.mjs:3  slow'], [1, 'b.test.mjs  its process ended with code 1'],
+    [1, 'c.test.mjs  had started and never finished'], [1, 'the run ended with code 7 and named no test'],
+  ]);
+  assert.match(failures[0].detail[0], /took 512 ms/, 'the first time is the one shown');
+  assert.match(failures[1].detail.join('\n'), /stderr, last lines:\n\s+EPERM/);
+
+  const own = parseRepeatArgs(['--times=5', '--strict', '--', '--test-shard=1/4', '--deadline-min=12']);
+  assert.deepEqual(own, { times: 5, strict: true, run: ['--test-shard=1/4', '--deadline-min=12'] });
+  assert.deepEqual(parseRepeatArgs(['--times=2', 'a.test.mjs', '--deadline-min=12']).run, ['a.test.mjs', '--deadline-min=12'], 'a shell dropped the --');
+  assert.throws(() => parseRepeatArgs(['--times=many']), /whole number/);
+});
+
+test('repeating for real: a test that fails the 2nd time of 3', async () => {
+  const dir = tempDir('hfsmon-runner-');
+  const file = sample('second', `import { appendFileSync, readFileSync } from 'node:fs';
+test('fails the second time', () => {
+  appendFileSync(process.env.LIVEMON_TEST_COUNTER, 'x');
+  if (readFileSync(process.env.LIVEMON_TEST_COUNTER, 'utf8').length === 2) throw new Error('this time');
+});`);
+  const page = path.join(dir, 'page.md');
+  const repeat = (counter, ...own) => run(['--times=3', ...own, '--', file], {
+    script: 'repeat', LIVEMON_TEST_COUNTER: path.join(dir, counter), GITHUB_STEP_SUMMARY: page,
+  });
+  const calm = await repeat('calm');
+  assert.equal(calm.code, 0, calm.out);
+  assert.match(calm.out, /1 of 3 {2}\S+second\.test\.mjs:3 {2}fails the second time/);
+  assert.match(calm.out, /^::notice title=Intermittent test::Failed in 1 of 3 runs: /m);
+  assert.match(readFileSync(page, 'utf8'), /\| 1 of 3 \| \S+second\.test\.mjs:3 {2}fails the second time \|[^]*this time/);
+  const strict = await repeat('strict', '--strict');
+  assert.equal(strict.code, 1, strict.out);
 });
 
 test('the full suite keeps to the performance cores, where there are two kinds', async () => {
