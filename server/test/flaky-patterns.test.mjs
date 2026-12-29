@@ -12,6 +12,10 @@ const rulesIn = (text) => scan(text).map((f) => f.rule);
 const EXAMPLES = [
   ['own-free-port', 'const freePort = () => new Promise((resolve) => {', "import { freePort } from './free-port.mjs';"], // flaky-ok: example
   ['own-free-port', 's.listen(0, () => { const p = s.address().port; s.close(() => resolve(p)); });', 's.close(() => resolve());'], // flaky-ok: example
+  ['closed-port', "const probe = net.createServer().listen(0, '127.0.0.1');\nport = probe.address().port;\nawait new Promise((r) => { probe.close(r); });", // flaky-ok: example
+    "before(() => {\n  server = app.listen(0);\n  port = server.address().port;\n});\nafter(async () => {\n  await new Promise((r) => server.close(r));\n});"],
+  ['closed-port', 'const gone = await listen(() => {});\nconst dead = gone.address().port;\nawait closeServer(gone);\nawait ask(dead);', // flaky-ok: example
+    'const srv = await listen(() => {});\nconst port = srv.address().port;\nawait ask(port);\nawait closeServer(srv);'],
   ['kill-by-pid', "process.kill(pid, 'SIGTERM');", 'process.kill(process.pid);'], // flaky-ok: example
   ['kill-by-pid', "execFileSync('taskkill', ['/PID', pid]);", "assert.match(script, /taskkill/);"], // flaky-ok: example
   ['pid-liveness', 'try { process.kill(pid, 0); } catch { gone = true; }', 'function alive(pid) {'], // flaky-ok: example
@@ -20,6 +24,9 @@ const EXAMPLES = [
   ['fixed-sleep', 'await new Promise((r) => { setTimeout(r, 300); });', 'while (!done) await new Promise((r) => { setTimeout(r, 300); });'], // flaky-ok: example
   ['elapsed-bound', 'assert.ok(Date.now() - t0 < 2000);', 'assert.ok(items.length < 2000);'], // flaky-ok: example
   ['elapsed-bound', 'assert.ok(closeMs <= 150, `took ${closeMs}`);', 'assert.ok(elapsed >= 150);'], // flaky-ok: example
+  ['elapsed-variable', 'assert.ok(window < 220, `the triage took ${Math.round(window)} ms`);', 'assert.ok(limit <= 220, `it gives ${limit} ms`);'], // flaky-ok: example
+  ['elapsed-variable', 'const total = performance.now() - t0;\nassert.ok(total < LIMIT_MS);', 'const total = sizes.length;\nassert.ok(total < LIMIT);'], // flaky-ok: example
+  ['page-sleep', 'await page.waitForTimeout(350);', 'while (!(await open())) await page.waitForTimeout(350);'], // flaky-ok: example
 ];
 
 test('each rule finds its pattern and lets the good form pass', () => {
@@ -45,6 +52,10 @@ test('more than the baseline is an error that names the lines; fewer is not', ()
   assert.deepEqual(newInstances(suite, { 'server/test/x.test.mjs': { 'fixed-sleep': 5 }, 'server/test/gone.test.mjs': { 'kill-by-pid': 1 } }), []);
   const [message] = newInstances(suite, {});
   assert.match(message, /^server\/test\/x\.test\.mjs: fixed-sleep, 2 now and 0 in the baseline \(lines 4, 9\): wait for the condition/);
+});
+
+test('the browser tests are looked at too', () => {
+  assert.ok(Object.keys(scanSuite()).some((f) => f.startsWith('web/test/')));
 });
 
 test('no test file has more of them than before', () => {

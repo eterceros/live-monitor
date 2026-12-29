@@ -15,7 +15,8 @@
     "fixed-sleep": 2
   },
   "server/test/files.test.mjs": {
-    "elapsed-bound": 1
+    "elapsed-bound": 1,
+    "elapsed-variable": 1
   },
   "server/test/login-routes.test.mjs": {
     "fixed-sleep": 1
@@ -24,7 +25,8 @@
     "elapsed-bound": 1
   },
   "server/test/metrics-pipeline.test.mjs": {
-    "elapsed-bound": 1
+    "elapsed-bound": 1,
+    "elapsed-variable": 1
   },
   "server/test/move-blockers.test.mjs": {
     "elapsed-bound": 2
@@ -36,7 +38,11 @@
     "elapsed-bound": 1
   },
   "server/test/phoneshare.test.mjs": {
+    "closed-port": 1,
     "fixed-sleep": 2
+  },
+  "server/test/pipeline-overlap.test.mjs": {
+    "elapsed-variable": 3
   },
   "server/test/poll-route.test.mjs": {
     "elapsed-bound": 1
@@ -85,7 +91,7 @@
     "elapsed-bound": 1
   },
   "server/test/stack-command.test.mjs": {
-    "pid-liveness": 16,
+    "pid-liveness": 1,
     "elapsed-bound": 1
   },
   "server/test/start-recipe-ai.test.mjs": {
@@ -94,10 +100,43 @@
   "server/test/startscan.test.mjs": {
     "elapsed-bound": 1
   },
+  "server/test/upgrade-board-requests.test.mjs": {
+    "closed-port": 1
+  },
   "server/test/upgrade-board-steps.test.mjs": {
     "fixed-sleep": 2
   },
   "server/test/upgrade-linux.test.mjs": {
     "fixed-sleep": 1
+  },
+  "web/test/browser/app.spec.js": {
+    "page-sleep": 1
+  },
+  "web/test/browser/carousel.spec.js": {
+    "page-sleep": 9
+  },
+  "web/test/browser/comment-ui.spec.js": {
+    "page-sleep": 2
+  },
+  "web/test/browser/dialogKeys.spec.js": {
+    "page-sleep": 1
+  },
+  "web/test/browser/hydrate.spec.js": {
+    "page-sleep": 2
+  },
+  "web/test/browser/mic.spec.js": {
+    "page-sleep": 11
+  },
+  "web/test/browser/replies.spec.js": {
+    "page-sleep": 1
+  },
+  "web/test/browser/risk.spec.js": {
+    "page-sleep": 3
+  },
+  "web/test/browser/startRecipe.spec.js": {
+    "page-sleep": 3
+  },
+  "web/test/browser/voiceDialog.spec.js": {
+    "page-sleep": 8
   }
 }

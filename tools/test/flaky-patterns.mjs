@@ -30,6 +30,40 @@ function isPolling(lines, i) {
 const givesClosedPort = (lines, i) => /\.close\(\(\) => \w+\(\w/.test(lines[i])
   && lines.slice(Math.max(0, i - 5), i + 1).some((l) => l.includes('.address()'));
 
+/**
+ * Reads the port of a server the system chose, closes it and goes on with the number:
+ * `address()` a few lines above in the same block, and the number used after the close
+ * (or kept in a variable from outside, for whoever uses it later).
+ */
+function usesClosedPort(lines, i) {
+  const [, viaMethod, viaHelper] = /(?:\b(\w+)\.close\(|\bclose\w*\((\w+)\))/.exec(lines[i]) ?? [];
+  const server = viaMethod ?? viaHelper;
+  if (!server) return false;
+  const reads = new RegExp(`^\\s*(const |let )?(?:(\\w+) = ${server}\\.address\\(\\)\\.port|\\{ port(?:: (\\w+))? \\} = ${server}\\.address\\(\\))`);
+  const choosesPort = new RegExp(`\\b${server}\\b.*(?:\\blisten\\(0\\b|= await listen\\((?!\\w*[pP]ort))|\\blisten\\(${server}\\)`);
+  const near = lines.slice(Math.max(0, i - 12), i);
+  const at = near.findLastIndex((l) => reads.test(l) && indent(l) === indent(lines[i]));
+  const sameBlock = !near.slice(at + 1).some((l) => l.trim() && indent(l) < indent(lines[i]));
+  if (at < 0 || !sameBlock || !near.slice(0, at).some((l) => choosesPort.test(l))) return false;
+  const [, declared, name, renamed] = reads.exec(near[at]);
+  if (!declared) return true;
+  const used = new RegExp(`(?<![.\\w])${name ?? renamed ?? 'port'}\\b(?!:)`);
+  for (let j = i + 1; j < lines.length && !(lines[j].trim() && indent(lines[j]) < indent(lines[i])); j += 1) {
+    if (used.test(lines[j])) return true;
+  }
+  return false;
+}
+
+/** An upper bound on a variable that the message of the assert gives in ms, or that a clock was subtracted for. */
+function boundsTime(lines, i) {
+  const name = /\bassert(?:\.\w+)?\(.*?(?<![.\w])([a-z]\w*) *<=? *(?:\d|[A-Z][A-Z\d_]+\b)/.exec(lines[i])?.[1];
+  // `cpu` is what the process used, not what the clock said; a limit is a setting.
+  if (!name || /^cpu|limit|timeout/i.test(name)) return false;
+  if (new RegExp(`\\$\\{[^}]*\\b${name}\\b[^}]*\\} ms\\b`).test(lines[i])) return true;
+  const measured = new RegExp(`\\b${name} = .*\\.now\\(\\) - \\w`);
+  return lines.slice(Math.max(0, i - 40), i).some((l) => measured.test(l));
+}
+
 const definesFreePort = (line) => /\bfunction freePort\b|\bfreePort = (?:async )?(?:\(|function\b)/.test(line);
 
 export const RULES = {
@@ -38,6 +72,10 @@ export const RULES = {
     // The definition already counts for the `close` inside it.
     test: (lines, i) => definesFreePort(lines[i])
       || (givesClosedPort(lines, i) && !lines.slice(Math.max(0, i - 8), i).some(definesFreePort)),
+  },
+  'closed-port': {
+    advice: 'the system may give that port to somebody else once it is closed: take it from freePort in server/test/free-port.mjs',
+    test: (lines, i) => !givesClosedPort(lines, i) && usesClosedPort(lines, i),
   },
   'kill-by-pid': {
     advice: 'Windows reuses pids within seconds: a pid read from a file may now be another test\'s process; '
@@ -59,6 +97,14 @@ export const RULES = {
     advice: 'an upper bound on time fails on a slow runner',
     test: (lines, i) => /\bassert(?:\.\w+)?\(.*(?:\b(?:ms|elapsed|took|duration)|\w(?:Ms|_ms)|\.now\(\) - [\w.]+)\)? *<=? *\d/.test(lines[i]),
   },
+  'elapsed-variable': {
+    advice: 'an upper bound on time fails on a slow runner, whatever the variable is called',
+    test: (lines, i) => !RULES['elapsed-bound'].test(lines, i) && boundsTime(lines, i),
+  },
+  'page-sleep': {
+    advice: 'wait for what the page has to show (`expect(...)`, `waitForFunction`), not for a time',
+    test: (lines, i) => /\.waitForTimeout\(/.test(lines[i]) && !isPolling(lines, i),
+  },
 };
 
 /** @returns {{ rule: string, line: number }[]} */
@@ -74,11 +120,11 @@ export function scan(text) {
   return found;
 }
 
-/** What every file under `server/test` has: `{ file: [{ rule, line }] }`, only files with something. */
+/** What every file of the server and browser tests has: `{ file: [{ rule, line }] }`, only files with something. */
 export function scanSuite(root = ROOT) {
   const out = {};
-  const files = readdirSync(path.join(root, 'server/test'), { recursive: true })
-    .map((f) => `server/test/${f.replaceAll('\\', '/')}`).filter((f) => f.endsWith('.mjs')).sort();
+  const files = ['server/test', 'web/test'].flatMap((dir) => readdirSync(path.join(root, dir), { recursive: true })
+    .map((f) => `${dir}/${f.replaceAll('\\', '/')}`).filter((f) => /\.(?:mjs|js|jsx)$/.test(f)).sort());
   for (const file of files) {
     const found = scan(readFileSync(path.join(root, file), 'utf8')).filter((f) => file !== HELPER || f.rule !== 'own-free-port');
     if (found.length) out[file] = found;
