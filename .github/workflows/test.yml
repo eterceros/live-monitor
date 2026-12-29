@@ -82,7 +82,9 @@ jobs:
             Select-String -Quiet -LiteralPath $_.FullName -Pattern "skip: *(!WIN|!HOST_WIN|WIN \?|process\.platform !== 'win32')"
           })
           if (-not $ps1 -or -not $only) { throw 'The selection of Windows tests is empty' }
-          $files = @($ps1 + $only | ForEach-Object { "server/test/$($_.Name)" } | Sort-Object -Unique)
+          # The runner's own tests and the common helpers have to agree on both systems.
+          $both = @('test-runner', 'free-port', 'flaky-patterns', 'teardown' | ForEach-Object { "server/test/$_.test.mjs" })
+          $files = @(@($ps1 + $only | ForEach-Object { "server/test/$($_.Name)" }) + $both | Sort-Object -Unique)
           $files
           node tools/test/run.mjs @files
           exit $LASTEXITCODE
