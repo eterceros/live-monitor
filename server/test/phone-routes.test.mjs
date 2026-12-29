@@ -8,9 +8,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { WebSocket } from 'ws';
+import { freePort } from './free-port.mjs';
 import { removeTree, tempDir } from './teardown.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -30,10 +30,7 @@ before(async () => {
   mkdirSync(one, { recursive: true });
   writeFileSync(path.join(dataDir, 'tasks.json'), JSON.stringify({ 5: { issue: 5, title: 't', labels: [], url: 'x', state: 'done', log: [], chats: [] } }));
   writeFileSync(path.join(dataDir, 'projects.json'), JSON.stringify([{ id: 'hfs', name: 'hfs', repoPath: one, worktreeRoot: `${one}-wt`, repo: null, assignee: 'nobody', overrides: {} }]));
-  const probe = net.createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  port = probe.address().port;
-  await new Promise((r) => { probe.close(r); });
+  port = await freePort();
   const configFile = path.join(dir, 'config.json');
   writeFileSync(configFile, JSON.stringify({
     port,

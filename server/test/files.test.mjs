@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { execFileSync } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTree, tempDir } from './teardown.mjs';
 
 const dataDir = mkdtempSync(path.join(tmpdir(), 'hfsmon-files-data-'));
@@ -514,10 +515,7 @@ test('runner viejo sin /fs/realpath: realpath -e y stat por exec, con -- delante
 });
 
 test('una máquina que no responde se lista en unreachable sin frenar el resultado local', async () => {
-  const closed = net.createServer();
-  await new Promise((r) => closed.listen(0, '127.0.0.1', r));
-  const closedPort = closed.address().port;
-  await new Promise((r) => closed.close(r));
+  const closedPort = await freePort();
   // And one that accepts the connection and never answers, which is what a
   // box that dropped off the tailnet looks like.
   const sockets = new Set();

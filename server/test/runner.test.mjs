@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { createRunner } from '../src/runner/app.js';
 import { RunnerMachine } from '../src/runner-client.js';
+import { freePort } from './free-port.mjs';
 import { lifeline } from './lifeline.mjs';
 
 /**
@@ -509,9 +510,7 @@ test('cuerpo cortado a mitad: resuelve ok:false code -3; los fallos de la petici
     reply.writeHead(500, { 'Content-Type': 'application/json' });
     reply.end('{"error":"x"}');
   });
-  const gone = await listen(() => {});
-  const gonePort = gone.address().port;
-  await closeServer(gone);
+  const gonePort = await freePort();
   try {
     const lines = [];
     const cm = new RunnerMachine('cortado', { url: `http://127.0.0.1:${cut.address().port}`, token: 'x' });

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { freePort } from './free-port.mjs';
 
 /**
  * A stack the board believes is running, against real sockets: one server
@@ -24,10 +25,8 @@ const listen = (handler) => new Promise((resolve) => {
 // historical `/metadata`), so the test does not depend on which one that is.
 const healthPaths = new Set(['/metadata', ...Object.values(config.stack.services).map((s) => s.healthPath)]);
 const up = await listen((req, res) => { res.statusCode = healthPaths.has(req.url) ? 200 : 404; res.end('{}'); });
-// A port that was free a moment ago and has nothing on it now.
-const gone = await listen(() => {});
-const deadPort = gone.address().port;
-await new Promise((r) => gone.close(r));
+// Claimed by this process, so no other test puts a server on it.
+const deadPort = await freePort();
 
 after(async () => {
   await new Promise((r) => up.close(r));

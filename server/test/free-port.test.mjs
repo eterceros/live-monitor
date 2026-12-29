@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { COUNT, FIRST, claimsDir, freePort } from './free-port.mjs';
+import { COUNT, FIRST, claimsDir, freePort, freePortRange } from './free-port.mjs';
 
 const listen = (port, host = '127.0.0.1') => new Promise((resolve, reject) => {
   const s = net.createServer();
@@ -75,6 +75,21 @@ test('the claim of a process that is gone is taken over; that of one that runs i
   try {
     assert.ok(!held.row.includes(await freePort({ from: held.row[0] })));
   } finally { held.drop(); }
+});
+
+test('a range is a row of ports, and none of them is given again', async () => {
+  const ranges = [await freePortRange(10), await freePortRange(10), await freePortRange(1)];
+  assert.deepEqual(ranges.map((r) => r.to - r.from + 1), [10, 10, 1]);
+  const ports = ranges.flatMap((r) => Array.from({ length: r.to - r.from + 1 }, (_, i) => r.from + i));
+  assert.ok(ports.every(inRange), ports.join(' '));
+  assert.equal(new Set(ports).size, 21);
+  for (const p of ports) assert.equal(readFileSync(path.join(claimsDir(), String(p)), 'utf8'), String(process.pid));
+  for (const { from } of ranges) assert.ok(!ports.includes(await freePort({ from })));
+  // Room for two before a port that is taken: the row of three starts after it.
+  for (const p of [ports[0], ports[1]]) dropClaim(p, process.pid);
+  const after = await freePortRange(3, { from: ports[0] });
+  assert.equal(after.to - after.from, 2);
+  assert.ok(after.to < ports[0] || after.from > ports[2], `${after.from}-${after.to} is over ${ports[2]}`);
 });
 
 test('a port that something else listens on is skipped', async () => {

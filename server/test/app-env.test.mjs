@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { freePortRange } from './free-port.mjs';
 import { tempDir } from './teardown.mjs';
 
 const DIR = tempDir('hfsmon-appenv-');
@@ -27,8 +28,7 @@ const { RunnerMachine } = await import('../src/runner-client.js');
 
 stackHooks.pollMs = 200;
 const win = process.platform === 'win32';
-const FROM = 29500 + (process.pid % 8) * 10;
-const portRange = { from: FROM, to: FROM + 9 };
+const portRange = await freePortRange(10);
 
 // Set for the whole file: every command below runs under a board that has them.
 const FAKE = { ACME_BILLING_KEY: 'fake-one', ACME_ALLOWED: 'fake-two', UNGUESSABLE_THING: 'fake-three', ACME_ONLY_IN_DOCS: 'fake-four' };

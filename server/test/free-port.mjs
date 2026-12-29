@@ -110,3 +110,15 @@ export async function freePort({ from = FIRST + randomInt(COUNT) } = {}) {
   }
   throw new Error(`no free port between ${FIRST} and ${FIRST + COUNT - 1}: every one is claimed in ${dir} or in use`);
 }
+
+/** `count` ports in a row, all claimed like `freePort` does: what a stack's `portRange` needs. */
+export async function freePortRange(count, o) {
+  let from = await freePort(o);
+  let to = from;
+  while (to - from + 1 < count) {
+    const next = await freePort({ from: to + 1 });
+    if (next !== to + 1) from = next; // one in the middle was taken: start again after it
+    to = next;
+  }
+  return { from, to };
+}
