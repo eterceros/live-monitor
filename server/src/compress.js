@@ -134,6 +134,8 @@ export function staticAssets(distDir) {
     res.set('Cache-Control', whole && rel.startsWith('assets/') && settled(st)
       ? 'private, max-age=31536000, immutable'
       : 'no-cache');
+    // A page of another port shares the board's cookie: it must not frame the board and steal clicks.
+    if (ext === '.html') res.set('Content-Security-Policy', "frame-ancestors 'self'");
     if (whole) {
       res.set('ETag', `W/"${version}-${encoding}"`);
       if (req.fresh) return res.status(304).end();

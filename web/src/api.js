@@ -373,6 +373,11 @@ export const api = {
   deleteWorktree: (project, issue) => send(`${T(project, issue)}/worktree/delete`),
   startStack: (project, issue) => send(`${T(project, issue)}/stack/start`),
   stopStack: (project, issue) => send(`${T(project, issue)}/stack/stop`),
+  // The task's app on a phone of the same network: what can be opened, open it, close it.
+  // `wait`: answer once the class of each network (public, private) is known.
+  phone: (project, issue, { wait = false } = {}) => get(`${T(project, issue)}/phone${wait ? '?wait=1' : ''}`),
+  phoneOpen: (project, issue, choice) => send(`${T(project, issue)}/phone`, choice),
+  phoneClose: (project, issue) => send(`${T(project, issue)}/phone/stop`),
   // Moving a task to another machine: what blocks it and what it would do, the
   // move itself, a retry or a discard of a failed one, and a kept worktree deleted.
   movePreflight: async (project, issue, to, { discardTargetLocal = false } = {}) => {

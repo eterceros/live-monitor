@@ -7,7 +7,7 @@ import {
   GitPullRequest, Hand, History, Hourglass, Image, Inbox, Info, KeyRound, LayoutGrid, Layers, Lightbulb, Link,
   LoaderCircle, LocateFixed, Lock, MapPin, Maximize2, Menu, MessageSquare, Mic, Minimize2, Minus, Moon, Palette,
   Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, Puzzle, Radio, Recycle, Redo2, RefreshCw, Repeat, Reply, Rocket,
-  RotateCcw, ScrollText, Search, Server, Settings, SkipForward, Slash, SlidersHorizontal, Sprout, Terminal,
+  RotateCcw, ScrollText, Search, Server, Settings, SkipForward, Slash, SlidersHorizontal, Smartphone, Sprout, Terminal,
   Timer, Trash2, TreeDeciduous, TriangleAlert, OctagonAlert, Truck, Undo2, User, Volume2, VolumeX, Wrench, X, Zap,
 } from 'lucide-react';
 
@@ -117,6 +117,7 @@ import {
  *   ⋯                    more             Ellipsis         (overflow / more)
  *   (none)               sliders          SlidersHorizontal (settings, filters)
  *   (none)               moon             Moon             (dark theme marker)
+ *   (none)               smartphone       Smartphone       (open a task's app on a phone)
  *   (none)               radio            Radio            (a task's app is serving)
  *   (none)               accessibility    Accessibility    (the accessibility check)
  *   (none)               locate           LocateFixed      (go to a card on the board)
@@ -230,6 +231,7 @@ const ICONS = {
   sliders: SlidersHorizontal,
   moon: Moon,
   radio: Radio,
+  smartphone: Smartphone,
   locate: LocateFixed,
   accessibility: Accessibility,
 };

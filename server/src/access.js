@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { config } from './config.js';
+import { config, DEFAULT_PORT_RANGE } from './config.js';
 
 /**
  * The board can start Claude sessions that run arbitrary commands on this
@@ -163,12 +163,34 @@ export function allowedHost(req) {
   return false;
 }
 
-/** An `Origin`, when present, must also name this board. `null`, empty or garbage does not. */
-function allowedOrigin(origin) {
+/**
+ * Ports where the board relays a task's app to a phone (`phoneshare.js`). Such a
+ * page has this machine's address as its host and, cookies having no port, the
+ * device cookie with it: only the port tells it from the board's own page.
+ *
+ * The page stays loaded after its share ends, and after a board restart, so the
+ * whole range those ports come from is refused, shared or not. The set is never
+ * emptied: it covers a range that `config.json` changed since.
+ */
+export const relayedPorts = new Set();
+
+function isAppPort(port) {
+  const { from, to } = config.stack?.portRange ?? DEFAULT_PORT_RANGE;
+  return relayedPorts.has(port) || (port >= from && port <= to);
+}
+
+/**
+ * An `Origin`, when present, must also name this board. `null`, empty or garbage
+ * does not. A board that is itself a task's app has its port in that range: its
+ * own page is the one whose Origin equals the Host, which no page can set.
+ */
+function allowedOrigin({ origin, host }) {
   if (origin === undefined) return true;             // curl and other non-browser clients
   let name = '';
   try {
-    name = hostName(new URL(String(origin)).host);
+    const url = new URL(String(origin));
+    const foreign = isAppPort(Number(url.port)) && url.host !== String(host).trim().toLowerCase();
+    name = foreign ? '' : hostName(url.host);
   } catch {
     name = '';
   }
@@ -214,7 +236,7 @@ export function accessGuard(req, res, next) {
   // Before every exemption, the token included: a rebinding page may already
   // hold the device cookie, so a valid credential proves nothing about the name.
   if (!allowedHost(req)) return res.status(403).json({ error: 'Host no permitido' });
-  if (STATE_CHANGING.has(req.method) && !allowedOrigin(req.headers.origin)) {
+  if (STATE_CHANGING.has(req.method) && !allowedOrigin(req.headers)) {
     return res.status(403).json({ error: 'Origin no permitido' });
   }
   // A plain GET carries no Origin, yet another site can still fire it blind
@@ -259,7 +281,7 @@ export function accessGuard(req, res, next) {
  */
 export function socketRefusal(request) {
   if (!allowedHost(request)) return 'host';
-  if (!allowedOrigin(request.headers.origin)) return 'origin';
+  if (!allowedOrigin(request.headers)) return 'origin';
   const url = new URL(request.url, 'http://localhost');
   const ok = isAllowed({
     remoteAddress: request.socket.remoteAddress,

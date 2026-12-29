@@ -160,7 +160,7 @@ const HOVER_LEAVE_MS = 150;
 
 export default function TaskCard({
   task, compact, parsed, inflightKeys, onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onBootstrapRepo, onChangeBase, onDeleteWorktree,
-  onCreateWorktree, onStartStack, onStopStack, onStart, onToggleManual,
+  onCreateWorktree, onStartStack, onStopStack, onPhone, onStart, onToggleManual,
   onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp, onRewrite = null,
   machines = [], onSetMachine, onQa, onA11y, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal, onCloseIssue,
   onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
@@ -808,7 +808,7 @@ export default function TaskCard({
         </footer>
       )}
       {/* Last, shortened or lengthened: whether the task's app is up, its links, start and stop. */}
-      <AppBand task={task} machine={machine} hideStopped={compact && !expanded} onStartStack={onStartStack} onStopStack={onStopStack} />
+      <AppBand task={task} machine={machine} hideStopped={compact && !expanded} onPhone={onPhone} onStartStack={onStartStack} onStopStack={onStopStack} />
     </article>
   );
 }
