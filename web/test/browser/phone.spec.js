@@ -37,7 +37,7 @@ for (const lang of LOCALES) {
     const t = strings().card.phone;
     await expect(page.getByRole('radio').first()).toBeChecked();
     await page.getByRole('button', { name: t.enable }).click();
-    expect(b.sent[0].address).toBe(TAILNET.address);
+    await expect.poll(() => b.sent[0]?.address).toBe(TAILNET.address);
     await expect(page.getByText(t.waiting)).toBeVisible();
     await page.clock.runFor(19_000);
     await expect(page.getByText(t.waiting)).toBeVisible();
