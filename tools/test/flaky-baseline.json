@@ -60,21 +60,8 @@
     "fixed-sleep": 1,
     "elapsed-bound": 1
   },
-  "server/test/restart-ps1-detached.test.mjs": {
-    "kill-by-pid": 1,
-    "pid-liveness": 4
-  },
-  "server/test/restart-ps1-ok.test.mjs": {
-    "pid-liveness": 2
-  },
-  "server/test/restart-ps1-overlap.test.mjs": {
-    "pid-liveness": 1,
-    "elapsed-bound": 1
-  },
   "server/test/restart-ps1-sandbox.mjs": {
-    "kill-by-pid": 1,
-    "pid-liveness": 2,
-    "fixed-sleep": 1
+    "pid-liveness": 1
   },
   "server/test/rewrite-conflicts.test.mjs": {
     "fixed-sleep": 2
@@ -98,8 +85,7 @@
     "elapsed-bound": 1
   },
   "server/test/stack-command.test.mjs": {
-    "kill-by-pid": 6,
-    "pid-liveness": 18,
+    "pid-liveness": 16,
     "elapsed-bound": 1
   },
   "server/test/start-recipe-ai.test.mjs": {
@@ -108,39 +94,10 @@
   "server/test/startscan.test.mjs": {
     "elapsed-bound": 1
   },
-  "server/test/stop-ps1-flush.test.mjs": {
-    "pid-liveness": 4
-  },
-  "server/test/stop-ps1-sandbox.mjs": {
-    "pid-liveness": 1,
-    "fixed-sleep": 1
-  },
-  "server/test/stop-ps1-sweep.test.mjs": {
-    "pid-liveness": 2
-  },
   "server/test/upgrade-board-steps.test.mjs": {
     "fixed-sleep": 2
   },
   "server/test/upgrade-linux.test.mjs": {
     "fixed-sleep": 1
-  },
-  "server/test/upgrade-ps1-push.test.mjs": {
-    "pid-liveness": 1
-  },
-  "server/test/upgrade-ps1-recovery.test.mjs": {
-    "pid-liveness": 1,
-    "fixed-sleep": 2
-  },
-  "server/test/upgrade-ps1-sandbox.mjs": {
-    "kill-by-pid": 2,
-    "fixed-sleep": 1
-  },
-  "server/test/upgrade-ps1-skips.test.mjs": {
-    "fixed-sleep": 1
-  },
-  "server/test/upgrade-ps1-start.test.mjs": {
-    "pid-liveness": 5,
-    "fixed-sleep": 2,
-    "elapsed-bound": 1
   }
 }

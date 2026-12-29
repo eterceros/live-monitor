@@ -915,17 +915,26 @@ function Save-BoardCrash {
   return $first
 }
 
+# Same test as start.ps1 and stop.ps1 (contract C1): a board that crashed at boot
+# leaves its pid in the file, and Windows may have handed it to another process.
 function Stop-StartedBoard {
   if (Test-Path -LiteralPath $pidFile) {
     $id = 0
-    $raw = ([string](Get-Content -LiteralPath $pidFile -Raw)).Trim()
-    if ([int]::TryParse($raw, [ref]$id)) {
+    $isBoard = $false
+    $raw = ''
+    try { $raw = ([string](Get-Content -LiteralPath $pidFile -Raw)).Trim() } catch { }
+    if ($raw -match '^\d+$' -and [int]::TryParse($raw, [ref]$id) -and $id -gt 0) {
       $p = Get-Process -Id $id -ErrorAction SilentlyContinue
-      if ($p) {
-        Write-Log "stopping the unresponsive board (pid $id)"
-        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
-        [void]$p.WaitForExit(10000)
+      if ($p -and $p.ProcessName -eq 'node') {
+        try { $isBoard = ($p.StartTime -le (Get-Item -LiteralPath $pidFile).LastWriteTime.AddSeconds(5)) } catch { }
       }
+    }
+    if ($isBoard) {
+      Write-Log "stopping the unresponsive board (pid $id)"
+      Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+      [void]$p.WaitForExit(10000)
+    } else {
+      Write-Log "pid $raw is not the board started here (it ended, is not node or started after the pid file was written); left alone"
     }
     Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
   }
