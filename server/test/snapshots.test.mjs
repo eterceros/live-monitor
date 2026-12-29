@@ -319,6 +319,34 @@ test('the hourly timer runs `before` (the cooling in flight), the flush, the sna
   assert.deepEqual(order.slice(0, 3), ['before', 'flush', 'after-linked']);
 });
 
+test('the hourly timer waits for an async flush; one that reports a failure, rejects or throws takes no snapshot', async () => {
+  const hourly = () => listSnapshots(SNAP).filter((s) => s.reason === 'hourly').length;
+  const oneTick = async (flush) => {
+    config.backup = { everyMinutes: 0.001 };
+    let timer;
+    try {
+      await new Promise((resolve) => {
+        timer = snaps.startSnapshotTimer(flush, { after: () => { clearInterval(timer); resolve(); } });
+        timer.ref();
+      });
+    } finally {
+      clearInterval(timer);
+      delete config.backup;
+    }
+  };
+  const wait = () => new Promise((r) => setTimeout(r, 30));
+  const before = hourly();
+  await oneTick(async () => { await wait(); return [{ file: 'tasks.json', error: 'disk full' }]; });
+  await oneTick(async () => { await wait(); throw new Error('rejected'); });
+  await oneTick(() => { throw new Error('thrown'); });
+  assert.equal(hourly(), before, 'nothing linked after a failed save');
+
+  let during = null;
+  await oneTick(async () => { await wait(); during = hourly(); return []; });
+  assert.equal(during, before, 'not linked while the save is still running');
+  assert.equal(hourly(), before + 1, 'and taken once it ended well');
+});
+
 test('takeSnapshot: a cold file that cannot be linked (nor copied) leaves the snapshot invalid, never counted as good', async () => {
   const dir = tempDir('hfsmon-snapcold-');
   seedCold(dir, 5);

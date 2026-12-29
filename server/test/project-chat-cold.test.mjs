@@ -211,6 +211,22 @@ test('crash safety: the cold file is on disk before the hot item is stripped; a 
   assert.equal(pc.coldDetailOf(back, back.chats[0].id, m2.items[0].id).body.detail.output, 'the agent report');
 });
 
+test('coldDetailOf: a row under an agent answers hot and once the agent is cold', async () => {
+  const h = pc.getHolder('hfs', 'local');
+  const chat = h.chats[0];
+  const { m, original } = pushTurn(h, chat);
+  const [read] = original.items[0].children;
+  const want = { status: 200, body: { detail: { output: read.output } } };
+  assert.deepEqual(pc.coldDetailOf(h, chat.id, read.id), want);
+  const agent = pc.coldDetailOf(h, chat.id, original.items[0].id).body.detail;
+  assert.equal(agent.output, 'the agent report');
+  assert.deepEqual([agent.children[0].id, agent.children[0].lazy, agent.children[0].output], [read.id, true, undefined]);
+  pc.flushProjectChats();
+  await pc.coolProjectChats({ now: NOW });
+  assert.equal(m.items[0].cold, true);
+  assert.deepEqual(pc.coldDetailOf(h, chat.id, read.id), want);
+});
+
 test('coldDetailOf: 404 for an unknown chat, item, or a missing / damaged cold file; the item stays cold', async () => {
   const h = pc.getHolder('hfs', 'local');
   const chat = h.chats[0];

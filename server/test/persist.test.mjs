@@ -177,3 +177,33 @@ test('una tarea creada a mitad de una escritura no sale en tasks.json antes que 
   assert.deepEqual(fallos, []);
   assert.ok(enDisco()['13'], 'y la tarea nueva acaba guardada');
 });
+
+test('ni la que se crea en la pausa que precede al texto de tasks.json', async (t) => {
+  await store.flushAsync();
+  const { renameSync } = durableHooks.ops;
+  t.after(() => Object.assign(durableHooks.ops, { renameSync }));
+  const fallos = [];
+  durableHooks.ops.renameSync = (de, a) => {
+    renameSync(de, a);
+    if (a === FILE) try { enDisco(); } catch (e) { fallos.push(e.message); }
+  };
+
+  const lenta = store.addTask(issue(14), 'hfs');
+  let creada = false;
+  // Serializarla gasta el turno: la escritura cede, y la tarea nueva entra antes de que siga.
+  lenta.lenta = {
+    toJSON() {
+      for (const hasta = performance.now() + 20; performance.now() < hasta;);
+      if (!creada) { creada = true; setImmediate(() => store.addTask(issue(15), 'hfs')); }
+      return 1;
+    },
+  };
+  await store.flushAsync();
+  await store.flushAsync();
+  delete lenta.lenta;
+  store.persist(lenta);
+  await store.flushAsync();
+  assert.ok(creada);
+  assert.deepEqual(fallos, []);
+  assert.ok(enDisco()['15'], 'y la tarea nueva acaba guardada');
+});

@@ -42,6 +42,15 @@ if (mode === 'hammer') {
   pc._flushProjectChatsAsyncForTests();
   store.flush();                         // must write again what is in flight
   process.exit(0);
+} else if (mode === 'sliced-exit') {
+  // Silent changes everywhere, the hourly snapshot's save half-way, and then a signal: flush(), exit.
+  pc.migrateProjectChatsOnBoot();
+  for (const t of Object.values(store.tasks).slice(0, 15)) t.title = 'silent, then exit';
+  for (const [, h] of pc._loadedHoldersForTests()) h.head = 'silent, then exit';
+  store.flushSliced();
+  for (let i = 0; i < 15; i++) await new Promise((r) => setImmediate(r));
+  store.flush();
+  process.exit(0);
 } else if (mode === 'exit-late') {
   // upgrade.js: the last flush, then a change, then process.exit() (which fires `exit`, not `beforeExit`).
   store.flush();

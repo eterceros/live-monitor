@@ -13,9 +13,11 @@ const baseOf = (p) => p.split(/[\\/]/).pop();
  * `Map<basename, fullPath[]>`, most recent first, no duplicates. Walks every
  * activity message's items and their `children` at any depth, in the order the
  * tools ran (a node before its children, later nodes after earlier ones).
+ * `earlier` are the paths of the messages not loaded yet, oldest first; an item
+ * whose children stayed in the server names theirs in `coldPaths`.
  */
-export function collectPaths(messages) {
-  const seen = [];
+export function collectPaths(messages, earlier = []) {
+  const seen = [...earlier];
   const walk = (items) => {
     for (const item of items ?? []) {
       if (PATH_TOOLS.has(item?.name) && typeof item.summary === 'string') {
@@ -23,6 +25,7 @@ export function collectPaths(messages) {
         if (ref && ABSOLUTE_RE.test(ref.path)) seen.push(ref.path);
       }
       if (item?.children?.length) walk(item.children);
+      else if (item?.coldPaths) seen.push(...item.coldPaths);
     }
   };
   for (const m of messages ?? []) {

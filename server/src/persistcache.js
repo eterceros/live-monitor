@@ -29,6 +29,18 @@ const CHUNK_CHARS = 1 << 20;
 /** A sweep slice never holds the event loop longer than this (ms), give or take one entry. */
 const SLICE_BUDGET_MS = 8;
 
+/**
+ * For a long loop that must not hold the event loop: call the returned function
+ * after each step; it gives a promise to await when the slice has used its
+ * budget, and null otherwise (`const rest = pace(); if (rest) await rest;`).
+ */
+export function slicePacer(budgetMs = SLICE_BUDGET_MS) {
+  let start = performance.now();
+  return () => (performance.now() - start < budgetMs ? null : new Promise((resolve) => {
+    setImmediate(() => { start = performance.now(); resolve(); });
+  }));
+}
+
 /** Cache of `serialize(obj)` (default `JSON.stringify`) per object, by identity. */
 export class SerCache {
   #texts = new WeakMap();
@@ -108,14 +120,47 @@ export class SerCache {
     return moved;
   }
 
+  /**
+   * Whether `obj` changed without `invalidate` (its stale text is dropped), or
+   * has no text at all: a sweep that has yielded may have dropped it and not said
+   * so yet. One entry, for a caller that slices its own loop and marks what moved
+   * before it yields. `onMoved` is not told.
+   */
+  stale(obj) {
+    if (obj === null || typeof obj !== 'object') return false;   // never cached: the caller's shape check is all there is
+    return !this.#texts.has(obj) || this.#checkOne(obj, false);
+  }
+
+  /**
+   * Serializes whatever of `objs` has no cached text yet, a slice at a time, so
+   * the synchronous assembly of a file's text that follows finds it all done.
+   * Null when it fitted in one slice: the caller then goes on in the same turn,
+   * so a small write still takes its text at the moment it starts.
+   *
+   * @returns {Promise<void> | null}
+   */
+  warm(objs) {
+    const pace = slicePacer();
+    const it = objs[Symbol.iterator]();
+    const go = () => {
+      for (let n = it.next(); !n.done; n = it.next()) {
+        this.text(n.value);
+        const rest = pace();
+        if (rest) return rest.then(go);
+      }
+      return null;
+    };
+    return go();
+  }
+
   /** true when `obj` had cached text that is no longer true (and drops it). */
-  #checkOne(obj) {
+  #checkOne(obj, report = true) {
     const cached = this.#texts.get(obj);
     if (cached === undefined) return false;
     const fresh = this.#serialize(obj);
     if (fresh === cached) return false;
     this.#texts.delete(obj);
-    try { this.#onMoved?.(obj, cached, fresh); } catch { /* a report must never break the check */ }
+    if (report) try { this.#onMoved?.(obj, cached, fresh); } catch { /* a report must never break the check */ }
     return true;
   }
 }

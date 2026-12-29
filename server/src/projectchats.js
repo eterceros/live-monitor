@@ -7,12 +7,13 @@ import { DATA_DIR } from './config.js';
 import { store, movedFields, itemKind } from './store.js';
 import { migrateChats, resetChatsOnBoot, chatById } from './chats.js';
 import { findItem } from './activity.js';
+import { activityItem, detailOf } from './chatwire.js';
 import { machines, machineFor, machineViewFor, ensureHome } from './machine.js';
 import { ensureCheckout } from './checkout.js';
 import { listProjects, projectOf, baseBranchOf } from './projects.js';
 import { ensureDetachedWorktree, refreshDetachedWorktree, isProjectWorktree } from './worktree.js';
 import { PROJECT_WORKTREE_DIR, isHolderKey, parseHolderKey } from './keys.js';
-import { SerCache, objectChunks, writeAtomicSync, writeChunksAtomic } from './persistcache.js';
+import { SerCache, slicePacer, objectChunks, writeAtomicSync, writeChunksAtomic } from './persistcache.js';
 import {
   SPLIT_MARK, coreText, heavyChunks, heavyItems, heavyPath, mergeHeavy, readHeavy, quarantine, ensureHeavyDir, backupOnce, retireLegacyName,
   asideUnadopted, newerDataFiles, safeName,
@@ -556,9 +557,13 @@ export function flushProjectChats() {
   return failures;
 }
 
-/** The timer's write: same files, written a piece per turn so the loop is never held for all of it. */
+/**
+ * The timer's write: same files, written a piece per turn so the loop is never
+ * held for all of it. Resolves to the writes that failed, like `flushProjectChats`.
+ */
 async function flushProjectChatsAsync() {
-  if (writing) return;
+  const failures = [];
+  if (writing) return failures;
   writing = true;
   const keys = [...heavyDirty];
   heavyDirty.clear();
@@ -570,13 +575,16 @@ async function flushProjectChatsAsync() {
   const no = ++flushNo;
   let ok = false;
   try {
-    if (!wasDirty) return;
+    if (!wasDirty) return failures;
     // The migration (once) and the old-format fallback go through the synchronous path.
-    if (legacy || noSplit) { writeAllSync(keys); ok = true; return; }
+    if (legacy || noSplit) { writeAllSync(keys); ok = true; return failures; }
     mkdirSync(DATA_DIR, { recursive: true });
     for (const key of keys) {             // the data files first, the main file last
       const holder = holders.get(key);
       if (!holder) continue;
+      const warming = itemSer.warm([...heavyItems(holder)]);
+      if (warming) await warming;
+      if (holders.get(key) !== holder) continue;   // replaced meanwhile
       const f = heavyFile(key);
       const parts = heavyOf(holder);       // a snapshot: immutable strings from here on
       ensureHeavyDir(f);
@@ -587,6 +595,8 @@ async function flushProjectChatsAsync() {
         retireLegacyName(DATA_DIR, SCOPE, key, [...holders.keys()]);
       }
     }
+    const warming = coreSer.warm([...holders.values()]);
+    if (warming) await warming;
     const f = file();
     const parts = coreChunks();
     const seq = nextSeq(f);
@@ -596,6 +606,7 @@ async function flushProjectChatsAsync() {
     dirty = true;
     keys.forEach((k) => heavyDirty.add(k));
     console.error(`[projectchats] no se pudo guardar ${file()}: ${e.message}`);
+    failures.push({ file: file(), error: e.message });
   } finally {
     inflight = false;
     inflightKeys.clear();
@@ -603,13 +614,47 @@ async function flushProjectChatsAsync() {
     if (ok) runColdDrops(no);
     if (dirty && !timer) arm();
   }
+  return failures;
 }
 
-/** Test seam: the write the timer runs, now, awaitable. */
-export async function _flushProjectChatsAsyncForTests() {
+/** The write the timer runs, now, once the one in flight (if any) has ended. */
+async function flushProjectChatsNow() {
   if (timer) { clearTimeout(timer); timer = null; }
   while (writing) await new Promise((r) => setTimeout(r, 5));
-  await flushProjectChatsAsync();
+  return flushProjectChatsAsync();
+}
+
+/** Test seam. */
+export const _flushProjectChatsAsyncForTests = flushProjectChatsNow;
+
+/**
+ * What `flushProjectChats` guarantees without holding the event loop: the
+ * holders' part of `store.flushSliced()` (same contract, same reasons).
+ */
+export async function flushProjectChatsSliced() {
+  const pace = slicePacer();
+  for (const [key, holder] of [...holders]) {
+    const adopt = () => {
+      if (holders.get(key) !== holder) return;
+      coreSer.invalidate(holder);
+      heavyDirty.add(key);
+      dirty = true;
+      if (!timer) arm();
+    };
+    const coreMoved = coreSer.stale(holder);
+    if (coreMoved || shapeMoved(holder)) adopt();
+    for (const item of [...heavyItems(holder)]) {
+      if (itemSer.stale(item)) adopt();
+      const rest = pace();
+      if (rest) await rest;
+    }
+    const rest = pace();
+    if (rest) await rest;
+  }
+  const failures = await flushProjectChatsNow();
+  // Nothing left to write: a cold folder whose emptying is on disk can go, as in the synchronous flush.
+  if (!dirty && !writing) runColdDrops(flushNo + 1);
+  return failures;
 }
 
 /** Slice-by-slice check for holders changed without `persistHolder`; resolves to their keys. */
@@ -624,7 +669,10 @@ export async function sweepProjectChats() {
     if (heavyDirty.has(key) || inflightKeys.has(key)) continue;
     why = { core: new Set(), heavy: new Set() };
     try {
-      if (coreSer.revalidate([[key, holder]]).length) moved.add(key);
+      if (coreSer.revalidate([[key, holder]]).length) {
+        moved.add(key);
+        dirty = true;   // its stale text is gone: a flush during a yield must know the main file is owed
+      }
       if (shapeMoved(holder)) { moved.add(key); why.heavy.add('log/messages length'); }
       for (const label of await itemSer.sweep(itemEntries(key, holder))) moved.add(label);
       reasons.set(key, describeWhy(why));
@@ -847,22 +895,32 @@ function entryIn(r, itemId) {
 
 /**
  * What `GET …/chats/:chatId/activity/:itemId/detail` answers: `{status, body}`.
- * A cold item's stripped fields come from its cold file; an item that is not
- * (or no longer) cold answers its own fields, so a page that saw it cold a
- * moment ago still gets them. 503 when the file is there but cannot be read
+ * A cold item's stripped fields come from its cold file; one that is not cold
+ * answers its own: the chat's page sent it without them (`chatwire.js`), or a
+ * page saw it cold a moment ago. 503 when the file is there but cannot be read
  * right now (a scanner holding it).
  */
 export function coldDetailOf(holder, chatId, itemId) {
   const chat = chatById(holder, chatId);
   if (!chat) return { status: 404, body: { error: 'that chat does not exist' } };
-  const found = topItemOf(chat, itemId);
+  const key = holderKey(holder.project, holder.machine);
+  let found = topItemOf(chat, itemId);
+  const hot = found?.item ?? activityItem(chat, itemId);
+  if (hot && !hot.cold) return { status: 200, body: { detail: detailOf(hot) } };
+  // A row under an agent that cooled while a page showed it: it went with the agent.
+  let nested = false;
+  if (!found) {
+    const coldTops = coldTopsOf(chat);
+    found = coldTops.length ? nestedOwner(key, chat, coldTops, itemId) : null;
+    nested = Boolean(found);
+  }
   if (!found) return { status: 404, body: { error: 'that item is not in this chat' } };
-  if (!found.item.cold) return { status: 200, body: { detail: pickDetail(found.item) } };
-  const r = readColdOf(holderKey(holder.project, holder.machine), chat.id, found.message.id);
+  const r = readColdOf(key, chat.id, found.message.id);
   if (r.status === 'busy') return { status: 503, body: { error: 'the cold store of that item cannot be read right now; try again' } };
-  const entry = entryIn(r, itemId);
-  if (!entry) return { status: 404, body: { error: 'the detail of that item is not in its cold store' } };
-  return { status: 200, body: { detail: entry.detail } };
+  const entry = entryIn(r, found.item.id);
+  const inner = nested && entry ? findItem(entry.detail.children ?? [], (i) => i.id === itemId) : null;
+  if (!entry || (nested && !inner)) return { status: 404, body: { error: 'the detail of that item is not in its cold store' } };
+  return { status: 200, body: { detail: nested ? pickDetail(inner) : entry.detail } };
 }
 
 /** Records which nested ids (and task ids) a cold top item holds. */
@@ -1449,4 +1507,4 @@ export async function refreshHolderWorktree(holder) {
 
 // The store dispatches on `kind === 'project'` through these.
 store.setHolderPersister(persistHolder);
-store.setHolderFlusher(flushProjectChats);
+store.setHolderFlusher(flushProjectChats, flushProjectChatsSliced);

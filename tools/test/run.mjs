@@ -24,7 +24,7 @@ import { takeSuiteLock } from './lock.mjs';
 const HERE = import.meta.dirname;
 const ROOT = path.resolve(HERE, '..', '..');
 
-export const SERIAL = ['pipeline-overlap', 'metrics-pipeline', 'installgate', 'runner-offline']
+export const SERIAL = ['pipeline-overlap', 'metrics-pipeline', 'installgate', 'runner-offline', 'store-flush-sliced']
   .map((n) => `server/test/${n}.test.mjs`);
 
 // node flags whose value may come as the next argument.

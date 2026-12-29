@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyUpdate, upsertItem } from '../../web/src/activityMerge.js';
+import { applyUpdate, indexItems, keepDetail, upsertItem } from '../../web/src/activityMerge.js';
 
 // How the browser lays `task-chat-update` events over the messages it holds.
 // A row repeated by mistake is never closed, and stays «running» in the strip.
@@ -68,4 +68,31 @@ test('an update does not mutate what it was given, and keeps untouched branches'
   const after = upsertItem(before, row('s1', { status: 'done' }), 'boss');
   assert.deepEqual(before, copy);
   assert.equal(after[1], before[1]);
+});
+
+test('an agent resent with light children keeps the detail its calls had here', () => {
+  const end = { status: 'done', endedAt: 't1' };
+  const light = { cold: true, lazy: true };
+  let messages = [message('m1', [agent('boss', [row('a', { ...end, output: 'read' }), row('b', { ...end, output: 'first run' })], { status: 'running' })])];
+  messages = applyUpdate(messages, {
+    messageId: 'm1', parentId: null,
+    item: agent('boss', [row('a', { ...end, ...light }), row('b', { ...end, endedAt: 't2', ...light }), row('c', { ...end, ...light })], { status: 'running', text: 'on it' }),
+  });
+  const [boss] = messages[0].items;
+  assert.equal(boss.text, 'on it');
+  assert.deepEqual(boss.children.map((c) => [c.id, c.output, Boolean(c.cold)]), [['a', 'read', false], ['b', undefined, true], ['c', undefined, true]]);
+});
+
+test('held detail stays only while it is what the server has: not after a backfill, nor once it is in the cold store', () => {
+  const end = { status: 'done', endedAt: 't1' };
+  const call = (id, over = {}) => row(id, { ...end, output: id, ...over });
+  const inner = agent('in', undefined, { ...end, hiddenChildren: 2, cold: true, lazy: true, coldCounts: { tools: 3, agents: 0, failed: 1 } });
+  const held = agent('boss', [call('a', { status: 'error' }), inner], { ...end, output: 'report' });
+  const { children, output, ...light } = held;
+  const send = (over) => keepDetail({ ...light, cold: true, lazy: true, coldCounts: { tools: 7, agents: 1, failed: 2 }, ...over }, indexItems([held]));
+  assert.deepEqual(send({}), held);
+  for (const over of [
+    { coldCounts: { tools: 8, agents: 1, failed: 2 } }, { coldCounts: undefined }, { hiddenChildren: 1 },
+    { endedAt: 't2' }, { status: 'stopped' }, { lazy: undefined },
+  ]) assert.deepEqual([send(over).cold, send(over).output], [true, undefined], JSON.stringify(over));
 });
