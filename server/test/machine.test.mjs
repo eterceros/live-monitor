@@ -9,6 +9,7 @@ import path from 'node:path';
 import { LocalMachine, machines, machineOf, registerRunnerClient, closeZenProxy, registerZenProxyFactory } from '../src/machine.js';
 import { config } from '../src/config.js';
 import { run, onceEnded } from '../src/exec.js';
+import { fakeChild } from './fake-child.mjs';
 import { lifeline } from './lifeline.mjs';
 
 /**
@@ -190,6 +191,16 @@ test('un demonio: pid, líneas, salida y kill', async () => {
   const { pid, code } = await exited;
   assert.ok(pid > 0);
   assert.ok(code === null || typeof code === 'number');
+});
+
+test('a daemon that ends with its last line still in the pipe: the line first, then the exit', (t) => {
+  const child = fakeChild(t, 'last-line');
+  const seen = [];
+  const h = new LocalMachine('here').daemon.spawn('a-service', { cwd: tmpdir(), args: ['last-line'] });
+  h.on('line', (l) => seen.push(l));
+  h.on('exit', (code) => seen.push({ exit: code }));
+  child.endWithTextInThePipe(3, 'why it ended\n');
+  assert.deepEqual(seen, ['why it ended', { exit: 3 }]);
 });
 
 test('info dice dónde está el home, que es donde viven los transcripts de Claude', async () => {
