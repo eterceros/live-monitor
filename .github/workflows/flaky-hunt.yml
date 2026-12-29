@@ -1,0 +1,92 @@
+name: Flaky hunt
+
+# Repeats the suite every night to find the tests that fail only now and then. It
+# is never red and never blocks anything: repeat.mjs ends with code 0 and leaves
+# the table of what failed, and in how many runs, in the summary page of the run.
+# A night costs 8 jobs (the suite in 4 parts on Linux and on Windows), each up to 3
+# runs of its part, on the free runners of a public repository. The browser tests are not here.
+#
+# The same warnings as in test.yml: never a self-hosted runner, never a secret.
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      times:
+        description: How many times each job repeats its tests
+        default: '3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flaky-hunt
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+  TIMES: ${{ inputs.times || '3' }}
+
+jobs:
+  server:
+    name: Server (Linux ${{ matrix.shard }}/4)
+    # The schedule also fires in forks.
+    if: github.repository == 'eterceros/live-monitor'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+      - run: npm ci --prefix server --no-audit --no-fund
+      # web-build.test.mjs compiles the web bundle, and skips without these.
+      - run: npm ci --prefix web --no-audit --no-fund
+      - run: node tools/test/repeat.mjs --times="$TIMES" -- --test-shard=${{ matrix.shard }}/4 --deadline-min=12
+
+  # The whole suite, not only the files test.yml runs on Windows: the board runs on
+  # Windows too, and this is the only place that tries the rest of the tests there.
+  windows:
+    name: Server (Windows ${{ matrix.shard }}/4)
+    if: github.repository == 'eterceros/live-monitor'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            web/package-lock.json
+      - run: npm ci --prefix server --no-audit --no-fund
+      - run: npm ci --prefix web --no-audit --no-fund
+      - name: Repeat the suite
+        # Windows PowerShell, not pwsh: pwsh leaves its own PSModulePath to the
+        # powershell.exe that the tests start through node, and breaks its modules.
+        shell: powershell
+        env:
+          # The default is an 8.3 short path (RUNNER~1), which never equals the
+          # real path that git and node report back.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          node tools/test/repeat.mjs "--times=$env:TIMES" -- "--test-shard=${{ matrix.shard }}/4" --deadline-min=15
+          exit $LASTEXITCODE

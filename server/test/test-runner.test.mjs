@@ -3,12 +3,13 @@ import './isolate.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
-import { SERIAL, nodeArgs, parseArgs, splitBatches, summaryLines } from '../../tools/test/run.mjs';
+import { SERIAL, nodeArgs, parseArgs, readRows, splitBatches, summaryLines, tidy } from '../../tools/test/run.mjs';
+import { aggregate, parseRepeatArgs } from '../../tools/test/repeat.mjs';
 import { selectAffected } from '../../tools/test/affected.mjs';
 import { usePerformanceCores } from '../../tools/test/cores.mjs';
 import { takeSuiteLock } from '../../tools/test/lock.mjs';
@@ -18,9 +19,9 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const HAS_LOCK = ['win32', 'linux'].includes(process.platform);
 const lockName = (what) => `livemon-lock-test-${process.pid}-${what}`;
 
-function run(args) {
-  const env = { ...process.env, INIT_CWD: ROOT };
-  const child = spawn(process.execPath, ['tools/test/run.mjs', ...args], { cwd: ROOT, env });
+function run(args, { script = 'run', ...extra } = {}) {
+  const env = { ...process.env, INIT_CWD: ROOT, ...extra };
+  const child = spawn(process.execPath, [`tools/test/${script}.mjs`, ...args], { cwd: ROOT, env });
   let out = '';
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out += d; });
   return new Promise((resolve) => { child.on('close', (code) => resolve({ code, out })); });
@@ -32,11 +33,39 @@ function sample(name, body) {
   return file;
 }
 
+const WIN = process.platform === 'win32';
+const summaryOf = (out) => out.slice(out.lastIndexOf('Test summary'));
+/** Runs one sample, which must fail with `code`, and returns the summary. */
+async function failing(name, body, { args = [], code = 1 } = {}) {
+  const r = await run([sample(name, body), ...args]);
+  assert.equal(r.code, code, r.out);
+  return summaryOf(r.out);
+}
+// For a sample that ends its own process: resolves once the events that say the test
+// `name` was queued and started have left it. What is not written yet is lost.
+const STARTED = `
+const write = process.stdout.write;
+let written = '';
+process.stdout.write = function (chunk, ...rest) {
+  written += Buffer.from(chunk).toString('latin1');
+  return write.call(this, chunk, ...rest);
+};
+const started = async (name) => {
+  while (written.split(name).length < 3 || process.stdout.writableLength) await new Promise(setImmediate);
+};`;
+
 test('flags go to node with their value, the rest are files', () => {
   const o = parseArgs(['--test-shard', '1/3', '--test-name-pattern=x y', 'a.test.mjs', '--test-only', '-r', './p.cjs']);
   assert.deepEqual(o.flags, ['--test-shard=1/3', '--test-name-pattern=x y', '--test-only', '-r', './p.cjs']);
   assert.deepEqual(o.files, ['a.test.mjs']);
   assert.equal(parseArgs(['--affected', '--base=origin/x']).base, 'origin/x');
+  const env = { LIVEMON_TEST_DEADLINE_MIN: '25' };
+  assert.equal(parseArgs([], {}).deadlineMin, 0);
+  assert.equal(parseArgs([], env).deadlineMin, 25);
+  const own = parseArgs(['--deadline-min=0.5'], env);
+  assert.equal(own.deadlineMin, 0.5, 'the option wins');
+  assert.deepEqual(own.flags, [], 'node never sees it');
+  assert.throws(() => parseArgs(['--deadline-min=soon'], {}), /number of minutes/);
 });
 
 test('the tight-timing files exist and make a batch of their own, one at a time', () => {
@@ -81,6 +110,136 @@ test('the exit code, the summary and the temp guard, for real', async () => {
   const none = await run(['no-such-file.test.mjs']);
   assert.equal(none.code, 1);
   assert.match(none.out, /no test file matches/);
+});
+
+test('a file whose process is ended in the middle: which one, and what was running', async () => {
+  const text = await failing('killed', `${STARTED}
+test('one passes', () => {});
+test('dies here', async () => { await started('dies here'); process.kill(process.pid); await new Promise(() => { setInterval(() => {}, 1000); }); });
+test('never runs', () => {});`);
+  assert.match(text, WIN
+    ? /FAILED {2}\S+killed\.test\.mjs {2}its process ended with code 1 while its tests were running/
+    : /FAILED {2}\S+killed\.test\.mjs {2}its process was ended by SIGTERM while its tests were running/);
+  assert.match(text, /running: "dies here" \(line \d+\)/);
+  assert.match(text, /1 test had reported, the rest never did/);
+  assert.match(text, /no error output: something ended it from outside/);
+});
+
+test('a file that calls process.exit() in the middle', async () => {
+  const text = await failing('exits', `${STARTED}
+test('exits here', async () => { await started('exits here'); process.exit(3); });
+test('never runs', () => {});`);
+  assert.match(text, /exits\.test\.mjs {2}its process ended with code 3 while its tests were running/);
+  assert.match(text, /running: "exits here"/);
+  assert.match(text, /no error output: .* it called process\.exit\(\)/);
+});
+
+test('an exit handler that throws after the tests passed: its error is in the summary', async () => {
+  const text = await failing('handler', `process.on('exit', () => { throw Object.assign(new Error('EPERM: cannot remove'), { code: 'EPERM' }); });
+test('passes', () => {});`);
+  assert.match(text, /handler\.test\.mjs {2}its process ended with code \d+ after all its tests had finished/);
+  assert.match(text, /stderr, last lines:\r?\n[^]*Error: EPERM: cannot remove[^]*code: 'EPERM'/);
+});
+
+test('an error after the last test, thrown or rejected', async () => {
+  for (const [name, act] of [['throws', "throw new Error('too late')"], ['rejects', "Promise.reject(new Error('too late'))"]]) {
+    const text = await failing(name, `test('passes', () => { setTimeout(() => { ${act}; }, 50); });`);
+    assert.match(text, new RegExp(`${name}\\.test\\.mjs {2}its process ended with code \\d+ after all its tests had finished`));
+    assert.match(text, /asynchronous activity after the test ended.*too late/);
+  }
+});
+
+test('a test over its time limit and a failed assertion say so in the summary', async () => {
+  const hung = await failing('hangs', "test('hangs', () => new Promise((r) => { setTimeout(r, 3000); }));", // flaky-ok: longer than the limit under test
+    { args: ['--test-timeout=1000'] });
+  assert.match(hung, /FAILED {2}\S+hangs\.test\.mjs:2 {2}hangs {2}test timed out after 1000ms/);
+  const wrong = await failing('wrong', "test('adds', () => { assert.equal(1 + 1, 3, 'sum is off\\nsecond line'); });\nimport assert from 'node:assert/strict';");
+  assert.match(wrong, /wrong\.test\.mjs:2 {2}adds {2}sum is off\r?\n/);
+});
+
+test('past its deadline the run ends with everything it started, and names what hung', async () => {
+  // The sample stays connected while it lives: no pid to look at, another process may get it.
+  const server = net.createServer();
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  const ended = new Promise((resolve) => {
+    server.on('connection', (s) => { s.on('error', () => {}); s.on('close', resolve); });
+  });
+  try {
+    const text = await failing('sleeps', `import net from 'node:net';
+net.connect(${server.address().port}, '127.0.0.1');
+test('sleeps', () => new Promise(() => {}));`, { args: ['--deadline-min=0.1'], code: 124 });
+    assert.match(text, /UNFINISHED {2}\S+sleeps\.test\.mjs {2}had started and never finished/);
+    assert.doesNotMatch(text, /FAILED {2}the parallel batch/, 'the limit already says why it ended');
+    assert.match(text, /Stopped: the run passed its 0\.1 minute limit\./);
+    await ended;
+  } finally {
+    server.close();
+  }
+});
+
+test('half a row and a cleanup that fails do not change the result', async () => {
+  const file = path.join(ROOT, SERIAL[0]);
+  const rows = readRows(`${JSON.stringify({ open: file })}\n${JSON.stringify({ fail: { file, line: 3, name: 'x', why: 'because' } })}\n{"counts":{"pas`);
+  assert.deepEqual(rows.unfinished, [file]);
+  const text = summaryLines([{ name: 'parallel', code: 1, files: 0, counts: {}, ms: 5, ...rows }]).join('\n');
+  assert.match(text, /:3 {2}x {2}because\n {2}UNFINISHED {2}server\/test\/pipeline-overlap\.test\.mjs/);
+  assert.deepEqual(readRows([{ open: file }, { shut: file }].map((r) => JSON.stringify(r)).join('\n')).unfinished, []);
+
+  const said = [];
+  const busy = () => { throw Object.assign(new Error('EBUSY: held'), { code: 'EBUSY' }); };
+  await tidy('could not remove C:/x', busy, (l) => said.push(l));
+  await tidy('could not remove C:/y', async () => busy(), (l) => said.push(l));
+  assert.deepEqual(said, ['[test] could not remove C:/x (EBUSY); left behind\n', '[test] could not remove C:/y (EBUSY); left behind\n']);
+});
+
+test('the ways a process ends that only some systems have', () => {
+  const exit = { code: null, signal: null, afterTests: false, stderr: [], running: [], reported: 0, late: [] };
+  const line = (o) => summaryLines([{ name: 'parallel', code: 1, files: 0, counts: {}, ms: 5,
+    fails: [{ file: path.join(ROOT, SERIAL[0]), line: 1, name: 'x', exit: { ...exit, ...o } }] }]).join('\n');
+  assert.match(line({ signal: 'SIGKILL' }), /its process was ended by SIGKILL before any of its tests reported/);
+  assert.match(line({ code: 4294967295 }), /code 4294967295 \(Stop-Process or \.Kill\(\)\)/);
+});
+
+test('repeating: what each run failed in is counted by test, whatever the reason said', () => {
+  const summary = (...rows) => ['noise', 'Test summary', '  parallel   2 files', ...rows, 'Result: x', ''].join('\r\n');
+  const failures = aggregate([
+    { code: 1, out: summary('  FAILED  a.test.mjs:3  slow  took 512 ms', '  FAILED  b.test.mjs  its process ended with code 1', '          stderr, last lines:', '            EPERM') },
+    { code: 1, out: `Test summary\n  FAILED  z.test.mjs:1  printed by a test\n${summary('  FAILED  a.test.mjs:3  slow  took 734 ms')}` },
+    { code: 0, out: summary() },
+    { code: 124, out: summary('  UNFINISHED  c.test.mjs  had started and never finished') },
+    { code: 7, out: 'crashed' },
+  ]);
+  assert.deepEqual(failures.map((f) => [f.times, f.what]), [
+    [2, 'a.test.mjs:3  slow'], [1, 'b.test.mjs  its process ended with code 1'],
+    [1, 'c.test.mjs  had started and never finished'], [1, 'the run ended with code 7 and named no test'],
+  ]);
+  assert.match(failures[0].detail[0], /took 512 ms/, 'the first time is the one shown');
+  assert.match(failures[1].detail.join('\n'), /stderr, last lines:\n\s+EPERM/);
+
+  const own = parseRepeatArgs(['--times=5', '--strict', '--', '--test-shard=1/4', '--deadline-min=12']);
+  assert.deepEqual(own, { times: 5, strict: true, run: ['--test-shard=1/4', '--deadline-min=12'] });
+  assert.deepEqual(parseRepeatArgs(['--times=2', 'a.test.mjs', '--deadline-min=12']).run, ['a.test.mjs', '--deadline-min=12'], 'a shell dropped the --');
+  assert.throws(() => parseRepeatArgs(['--times=many']), /whole number/);
+});
+
+test('repeating for real: a test that fails the 2nd time of 3', async () => {
+  const dir = tempDir('hfsmon-runner-');
+  const file = sample('second', `import { appendFileSync, readFileSync } from 'node:fs';
+test('fails the second time', () => {
+  appendFileSync(process.env.LIVEMON_TEST_COUNTER, 'x');
+  if (readFileSync(process.env.LIVEMON_TEST_COUNTER, 'utf8').length === 2) throw new Error('this time');
+});`);
+  const page = path.join(dir, 'page.md');
+  const repeat = (counter, ...own) => run(['--times=3', ...own, '--', file], {
+    script: 'repeat', LIVEMON_TEST_COUNTER: path.join(dir, counter), GITHUB_STEP_SUMMARY: page,
+  });
+  const calm = await repeat('calm');
+  assert.equal(calm.code, 0, calm.out);
+  assert.match(calm.out, /1 of 3 {2}\S+second\.test\.mjs:3 {2}fails the second time/);
+  assert.match(calm.out, /^::notice title=Intermittent test::Failed in 1 of 3 runs: /m);
+  assert.match(readFileSync(page, 'utf8'), /\| 1 of 3 \| \S+second\.test\.mjs:3 {2}fails the second time \|[^]*this time/);
+  const strict = await repeat('strict', '--strict');
+  assert.equal(strict.code, 1, strict.out);
 });
 
 test('the full suite keeps to the performance cores, where there are two kinds', async () => {

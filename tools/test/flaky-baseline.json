@@ -1,0 +1,238 @@
+{
+  "server/test/access-bind.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/bgclone-routes.test.mjs": {
+    "own-free-port": 1,
+    "fixed-sleep": 2
+  },
+  "server/test/capabilities.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/chat-blocked.test.mjs": {
+    "fixed-sleep": 1
+  },
+  "server/test/checkout-wiring.test.mjs": {
+    "fixed-sleep": 1
+  },
+  "server/test/compat-two-clients.test.mjs": {
+    "own-free-port": 1,
+    "fixed-sleep": 5
+  },
+  "server/test/config-reload.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/conflicts.test.mjs": {
+    "fixed-sleep": 5
+  },
+  "server/test/files.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/flush-route.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/git-refresh-route.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/import-assignee.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/installgate.test.mjs": {
+    "elapsed-bound": 5
+  },
+  "server/test/login-routes.test.mjs": {
+    "own-free-port": 1,
+    "fixed-sleep": 1
+  },
+  "server/test/loginjob.test.mjs": {
+    "pid-liveness": 3,
+    "fixed-sleep": 1
+  },
+  "server/test/machine.test.mjs": {
+    "pid-liveness": 1,
+    "elapsed-bound": 2
+  },
+  "server/test/metrics-api.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/metrics-boardops.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/metrics-pipeline.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/move-blockers.test.mjs": {
+    "elapsed-bound": 2
+  },
+  "server/test/move-chat.test.mjs": {
+    "fixed-sleep": 1
+  },
+  "server/test/move-failures.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/phoneshare.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/plugins-route.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/poll-route.test.mjs": {
+    "own-free-port": 1,
+    "elapsed-bound": 1
+  },
+  "server/test/proc-tree.test.mjs": {
+    "kill-by-pid": 2,
+    "pid-liveness": 3
+  },
+  "server/test/project-chat-cold-boot.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/project-chat-cold.test.mjs": {
+    "own-free-port": 1,
+    "fixed-sleep": 1
+  },
+  "server/test/project-chat-routes.test.mjs": {
+    "own-free-port": 1,
+    "fixed-sleep": 1
+  },
+  "server/test/project-restrict-remove-route.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/project-settings-route.test.mjs": {
+    "own-free-port": 1,
+    "fixed-sleep": 1
+  },
+  "server/test/proposal-progress.test.mjs": {
+    "fixed-sleep": 3
+  },
+  "server/test/ps1-common.mjs": {
+    "pid-liveness": 1
+  },
+  "server/test/qa-replay.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/qa-stop.test.mjs": {
+    "fixed-sleep": 1,
+    "elapsed-bound": 1
+  },
+  "server/test/restart-ps1-detached.test.mjs": {
+    "kill-by-pid": 1,
+    "pid-liveness": 4
+  },
+  "server/test/restart-ps1-ok.test.mjs": {
+    "pid-liveness": 2
+  },
+  "server/test/restart-ps1-overlap.test.mjs": {
+    "pid-liveness": 1,
+    "elapsed-bound": 1
+  },
+  "server/test/restart-ps1-sandbox.mjs": {
+    "kill-by-pid": 1,
+    "pid-liveness": 2,
+    "fixed-sleep": 1
+  },
+  "server/test/rewrite-conflicts.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/rewrite-published.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/routes-wave2.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/routes.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/runner-caps-info.test.mjs": {
+    "elapsed-bound": 2
+  },
+  "server/test/runner-offline.test.mjs": {
+    "elapsed-bound": 2
+  },
+  "server/test/runner-unit.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/runner.test.mjs": {
+    "kill-by-pid": 2,
+    "pid-liveness": 6,
+    "fixed-sleep": 3,
+    "elapsed-bound": 1
+  },
+  "server/test/scenarios-rewrite.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/session.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/siblingboard.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/snapshot-slim-route.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/stack-command.test.mjs": {
+    "kill-by-pid": 6,
+    "pid-liveness": 18,
+    "elapsed-bound": 1
+  },
+  "server/test/start-recipe-ai.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/start-recipe.test.mjs": {
+    "own-free-port": 1
+  },
+  "server/test/startrial.test.mjs": {
+    "kill-by-pid": 1,
+    "pid-liveness": 2
+  },
+  "server/test/startscan.test.mjs": {
+    "elapsed-bound": 1
+  },
+  "server/test/stop-ps1-flush.test.mjs": {
+    "pid-liveness": 4
+  },
+  "server/test/stop-ps1-sandbox.mjs": {
+    "pid-liveness": 1,
+    "fixed-sleep": 1
+  },
+  "server/test/stop-ps1-sweep.test.mjs": {
+    "pid-liveness": 2
+  },
+  "server/test/upgrade-board-steps.test.mjs": {
+    "fixed-sleep": 2
+  },
+  "server/test/upgrade-linux.test.mjs": {
+    "fixed-sleep": 1
+  },
+  "server/test/upgrade-local.test.mjs": {
+    "own-free-port": 1,
+    "kill-by-pid": 2,
+    "pid-liveness": 5,
+    "fixed-sleep": 2
+  },
+  "server/test/upgrade-ps1-push.test.mjs": {
+    "pid-liveness": 1
+  },
+  "server/test/upgrade-ps1-recovery.test.mjs": {
+    "pid-liveness": 1,
+    "fixed-sleep": 2
+  },
+  "server/test/upgrade-ps1-sandbox.mjs": {
+    "kill-by-pid": 2,
+    "fixed-sleep": 1
+  },
+  "server/test/upgrade-ps1-skips.test.mjs": {
+    "fixed-sleep": 1
+  },
+  "server/test/upgrade-ps1-start.test.mjs": {
+    "pid-liveness": 5,
+    "fixed-sleep": 2,
+    "elapsed-bound": 1
+  },
+  "server/test/webstart.test.mjs": {
+    "elapsed-bound": 2
+  },
+  "server/test/wsguard.test.mjs": {
+    "fixed-sleep": 11
+  }
+}

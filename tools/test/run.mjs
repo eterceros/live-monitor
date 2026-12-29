@@ -5,11 +5,14 @@
 //   npm run test:affected           only what the changes against origin/main affect
 //                                   (--base=<ref> compares with another ref,
 //                                    --list prints the files and runs nothing)
+//   npm test -- --deadline-min=<n>  ends the run after n minutes and names the files
+//                                   that had not finished; the variable
+//                                   LIVEMON_TEST_DEADLINE_MIN does the same
 //
 // Any other flag goes to `node --test` as it is (--test-shard, --test-name-pattern,
 // --test-reporter...). The files in SERIAL have tight timing: they run one by one
 // after the rest, when the machine is quiet.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, globSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,20 +35,27 @@ const TAKES_VALUE = new Set([
   '--import', '--require', '-r', '--loader', '--experimental-loader', '--conditions', '-C', '--env-file',
 ]);
 
+/** An error the person can fix from its message alone. */
+const usageError = (message) => Object.assign(new Error(message), { usage: true });
+
 /** Splits the command line into our options, node's flags and test files. */
-export function parseArgs(argv) {
-  const out = { affected: false, list: false, base: 'origin/main', flags: [], files: [] };
+export function parseArgs(argv, env = process.env) {
+  const out = { affected: false, list: false, base: 'origin/main', deadlineMin: 0, flags: [], files: [] };
+  let deadline = env.LIVEMON_TEST_DEADLINE_MIN;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--affected') out.affected = true;
     else if (a === '--list') out.list = true;
     else if (a.startsWith('--base=')) out.base = a.slice('--base='.length);
+    else if (a.startsWith('--deadline-min=')) deadline = a.slice('--deadline-min='.length);
     else if (a === '--test' || a === '--') continue;
     else if (a.startsWith('-')) {
       if (TAKES_VALUE.has(a) && i + 1 < argv.length) out.flags.push(`${a}=${argv[i += 1]}`);
       else out.flags.push(a);
     } else out.files.push(a);
   }
+  out.deadlineMin = Number(deadline || 0);
+  if (!(out.deadlineMin >= 0)) throw usageError(`the deadline is a number of minutes, not "${deadline}"`);
   // Short flags do not accept `=`.
   out.flags = out.flags.flatMap((f) => (/^-\w=/.test(f) ? [f.slice(0, 2), f.slice(3)] : [f]));
   return out;
@@ -81,6 +91,7 @@ export function nodeArgs({ flags, files, countsFile, serial }) {
 }
 
 const slash = (p) => p.replaceAll('\\', '/');
+const fromRoot = (file) => slash(path.relative(ROOT, file));
 
 /** Files and globs as typed, relative to where npm was called or to the root. */
 function expand(patterns) {
@@ -93,7 +104,7 @@ function expand(patterns) {
       hits = existsSync(exact) ? [exact] : globSync(slash(p), { cwd: base }).map((f) => path.resolve(base, f));
       if (hits.length) break;
     }
-    if (!hits.length) throw new Error(`no test file matches ${p}`);
+    if (!hits.length) throw usageError(`no test file matches ${p}`);
     for (const h of hits) found.add(slash(path.relative(ROOT, h)));
   }
   return [...found];
@@ -101,24 +112,57 @@ function expand(patterns) {
 
 let child = null;
 let stopped = null;
+let overtime = false;
+
+/** Ends the running batch and what it started. Its `exit` event goes on from there. */
+function endBatch() {
+  const batch = child;
+  if (!batch) return;
+  if (process.platform === 'win32') {
+    execFile('taskkill', ['/PID', String(batch.pid), '/T', '/F'], { windowsHide: true }, (e) => { if (e) batch.kill(); });
+  } else {
+    batch.kill('SIGTERM');
+    setTimeout(() => { if (child === batch) batch.kill('SIGKILL'); }, 5000).unref();
+  }
+}
+
+/** What the reporter wrote. A batch killed while writing leaves half a line: not a row. */
+export function readRows(text) {
+  const out = { fails: [], unfinished: [] };
+  const open = new Set();
+  for (const line of text.split('\n')) {
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (row.fail) out.fails.push(row.fail);
+    else if (row.open) open.add(row.open);
+    else if (row.shut) open.delete(row.shut);
+    else Object.assign(out, row);
+  }
+  out.unfinished = [...open];
+  return out;
+}
+
+/** Runs a step of the cleanup. It never throws: the tests already have their result. */
+export async function tidy(problem, step, write = (s) => process.stderr.write(s)) {
+  try {
+    await step();
+  } catch (e) {
+    write(`[test] ${problem} (${e.code ?? e.message}); left behind\n`);
+  }
+}
 
 function runBatch(name, files, flags, dir) {
   const countsFile = path.join(dir, `${name}.jsonl`);
   const env = { ...process.env, LIVEMON_SUITE_LOCK_HELD: '1' };
   delete env.NODE_TEST_CONTEXT; // set when a test runs us: node would skip every file
+  delete env.LIVEMON_TEST_DEADLINE_MIN; // ours, not of a run that a test starts
   const started = Date.now();
   return new Promise((resolve) => {
     const done = (code, why) => {
       child = null;
-      const batch = { name, code, why, files: 0, counts: {}, fails: [], ms: Date.now() - started };
       let text = '';
       try { text = readFileSync(countsFile, 'utf8'); } catch { /* it never got to report */ }
-      for (const line of text.split('\n').filter(Boolean)) {
-        const row = JSON.parse(line);
-        if (row.fail) batch.fails.push(row.fail);
-        else Object.assign(batch, row);
-      }
-      resolve(batch);
+      resolve({ name, code, why, overtime, files: 0, counts: {}, ms: Date.now() - started, ...readRows(text) });
     };
     child = spawn(process.execPath, nodeArgs({ flags, files, countsFile, serial: name === 'serial' }), {
       cwd: ROOT, env, stdio: 'inherit',
@@ -126,6 +170,32 @@ function runBatch(name, files, flags, dir) {
     child.on('error', (e) => done(1, e.message));
     child.on('exit', (code, signal) => done(code ?? 1, signal ? `ended by ${signal}` : null));
   });
+}
+
+const plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/** Why a whole file failed, for which node only says `test failed`. */
+function exitLines(file, x) {
+  const early = x.running.length || x.reported ? 'while its tests were running' : 'before any of its tests reported';
+  const how = x.signal ? `was ended by ${x.signal}`
+    : `ended with code ${x.code}${x.code === 4294967295 ? ' (Stop-Process or .Kill())' : ''}`;
+  const lines = [`  FAILED  ${file}  its process ${how} ${
+    x.afterTests ? 'after all its tests had finished (an exit handler, or an error after the last test)' : early}`];
+  const detail = (text) => lines.push(`${' '.repeat(10)}${text}`);
+  if (!x.afterTests) {
+    const running = x.running.map((t) => `"${t.name}" (line ${t.line})`).join(', ');
+    if (running) detail(`running: ${running}`);
+    detail(x.reported ? `${plural(x.reported, 'test')} had reported, the rest never did and are not counted` : 'its tests are not counted');
+  }
+  for (const text of x.late) detail(text);
+  if (x.stderr.length) {
+    detail('stderr, last lines:');
+    for (const text of x.stderr) detail(`  ${text}`);
+  } else if (!x.late.length) {
+    detail(`no error output: something ended it from outside (a kill by pid) or it ${
+      x.afterTests ? 'set process.exitCode' : 'called process.exit()'}`);
+  }
+  return lines;
 }
 
 export function summaryLines(batches) {
@@ -140,10 +210,12 @@ export function summaryLines(batches) {
   }
   for (const b of batches) {
     for (const f of b.fails) {
-      const file = f.file ? slash(path.relative(ROOT, f.file)) : '?';
-      lines.push(`  FAILED  ${file}${f.line ? `:${f.line}` : ''}  ${f.name}`);
+      const file = f.file ? fromRoot(f.file) : '?';
+      if (f.exit) lines.push(...exitLines(file, f.exit));
+      else lines.push(`  FAILED  ${file}${f.line ? `:${f.line}` : ''}  ${f.name}${f.why ? `  ${f.why}` : ''}`);
     }
-    if (b.code && !b.fails.length) lines.push(`  FAILED  the ${b.name} batch ended with code ${b.code}${b.why ? ` (${b.why})` : ''}`);
+    for (const f of b.unfinished ?? []) lines.push(`  UNFINISHED  ${fromRoot(f)}  had started and never finished`);
+    if (b.code && !b.fails.length && !b.overtime) lines.push(`  FAILED  the ${b.name} batch ended with code ${b.code}${b.why ? ` (${b.why})` : ''}`);
   }
   lines.push(batches.some((b) => b.code) ? 'Result: FAILED' : 'Result: passed');
   return lines;
@@ -197,23 +269,27 @@ async function main() {
 
   const dir = mkdtempSync(path.join(tmpdir(), 'hfsmon-run-summary-'));
   const batches = [];
+  let deadline;
   try {
     if (lock) await usePerformanceCores();
+    if (opts.deadlineMin) deadline = setTimeout(() => { overtime = true; endBatch(); }, opts.deadlineMin * 60_000);
     for (const [name, list] of Object.entries(splitBatches(files))) {
-      if (list.length && !stopped) batches.push(await runBatch(name, list, opts.flags, dir));
+      if (list.length && !stopped && !overtime) batches.push(await runBatch(name, list, opts.flags, dir));
     }
+    console.log(summaryLines(batches).join('\n'));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-    await release();
+    clearTimeout(deadline);
+    await tidy(`could not remove ${dir}`, () => rmSync(dir, { recursive: true, force: true }));
+    await tidy('could not release the lock', release);
   }
-  console.log(summaryLines(batches).join('\n'));
   if (stopped) { console.log(`Stopped by ${stopped}.`); return 130; }
+  if (overtime) { console.log(`Stopped: the run passed its ${opts.deadlineMin} minute limit.`); return 124; }
   return batches.find((b) => b.code)?.code ?? 0;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then((code) => process.exit(code), (e) => {
-    console.error(`[test] ${e.message}`);
+    console.error(`[test] ${e.usage ? e.message : e.stack}`);
     process.exit(1);
   });
 }

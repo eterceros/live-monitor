@@ -1,6 +1,7 @@
-// Everything a test run puts in the OS temp folder goes inside one folder of its
-// own, removed when the run ends, so a test that forgets to clean up (or a board
-// it started) leaks nothing. `npm test` loads this with `--import`;
+// Everything a test file puts in the OS temp folder goes inside one folder of its
+// own, removed when the file ends, so a test that forgets to clean up (or a board
+// it started) leaks nothing. `npm test` loads this with `--import`, which under
+// `node --test` runs in the process of each file, not in the one that starts them;
 // `teardown.mjs` imports it for files run on their own. The process that makes
 // the folder removes it; its children inherit it through the environment.
 import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
