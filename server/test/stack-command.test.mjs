@@ -1,17 +1,20 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { freePortRange } from './free-port.mjs';
+import { lifeline } from './lifeline.mjs';
 import { removeTreeReported } from './teardown.mjs';
 
 /**
  * Command-based stack services, for real: small node servers started through
  * the local machine, so the cmd.exe / sh wrapper, `{port}` substitution and the
- * process-tree kill are exercised rather than assumed. The processes are only
- * ever ended by the pids they wrote down.
+ * process-tree kill are exercised rather than assumed. Whether they still run, and
+ * their end when a test leaves them behind, goes by the lifeline of their worktree
+ * (`lifeline.mjs`), never by a pid.
  */
 const DIR = mkdtempSync(path.join(tmpdir(), 'hfsmon-stackcmd-'));
 process.env.HFSMON_DATA_DIR = DIR;
@@ -38,9 +41,9 @@ http.createServer((q, r) => r.end('ok')).listen(port, '127.0.0.1', () => {
  * A stop command: `node stop.cjs <name> <mode> ...`. Every run appends a line to
  * `stop-<name>.log` beside the script (cwd, the SEEN_PORT it got, its argv, and
  * whether the panel server was still alive: the order the board promises).
- * `fail` exits 3, `slow` ends after a moment, `hang` writes its pid and never ends.
+ * `fail` exits 3, `slow` ends after a moment, `hang` never ends by itself.
  */
-const STOP = `
+const stopScript = (life) => `
 const fs = require('fs'), path = require('path');
 const [name, mode] = process.argv.slice(2);
 let panelAlive = null;
@@ -53,67 +56,27 @@ fs.appendFileSync(path.join(__dirname, 'stop-' + name + '.log'), JSON.stringify(
 }) + '\\n');
 if (mode === 'fail') process.exit(3);
 if (mode === 'slow') setTimeout(() => process.exit(0), 800);
-else if (mode === 'hang') {
-  fs.writeFileSync(path.join(__dirname, 'hang-' + name + '.pid'), String(process.pid));
-  setInterval(() => {}, 1000);
-}
+else if (mode === 'hang') { ${life.code()} }
 `;
 
-/** pid -> the last moment (epoch ms) at which it was known to be our process. */
-const pids = new Map();
-// The latest moment wins: a pid written down again is a newer process of ours that was handed it.
-const note = (pid, at = Date.now()) => { if (pid > 0) pids.set(pid, Math.max(at, pids.get(pid) ?? 0)); };
 const real = (p) => realpathSync.native(p).toLowerCase();
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/**
- * The pids of these `[pid, at]` pairs that are still our processes. Windows hands a
- * freed pid out again within seconds, so it must also have been created before it was
- * written down (2 s of slack). When in doubt, none: nothing is killed.
- */
-/** When a Linux process started (epoch ms, within a second); undefined where /proc does not say. */
-const procStart = (pid) => {
-  try {
-    // After the name, which may hold spaces: state is field 3, starttime field 22, in 1/100 s since boot.
-    const ticks = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19]);
-    const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]);
-    const at = boot * 1000 + ticks * 10;
-    return Number.isFinite(at) ? at : undefined;
-  } catch { return undefined; }
-};
-const ours = (list) => {
-  const live = list.filter(([pid]) => alive(pid));
-  if (!live.length) return [];
-  if (process.platform !== 'win32') {
-    // Linux says when a process started in /proc; elsewhere a live pid is taken as ours.
-    const started = live.map(([pid]) => procStart(pid));
-    return live.filter(([, at], i) => started[i] === undefined || started[i] <= at + 2000).map(([pid]) => pid);
-  }
-  const query = `Get-CimInstance Win32_Process -Filter '${live.map(([pid]) => `ProcessId=${pid}`).join(' OR ')}' | Where-Object { $_.CreationDate } | ForEach-Object { [string]::Format([cultureinfo]::InvariantCulture, '{0} {1}', $_.ProcessId, [DateTimeOffset]::new($_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()) }`;
-  let out = '';
-  try { out = execFileSync('powershell.exe', ['-NoProfile', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return []; }
-  const created = new Map([...out.matchAll(/^(\d+) (\d+)\r?$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
-  return live.filter(([pid, at]) => created.get(pid) <= at + 2000).map(([pid]) => pid);
-};
-/** Ends the ones of these noted pids that are still our processes. */
-const endOurs = (...ps) => {
-  for (const pid of ours(ps.filter(Boolean).map((p) => [p, pids.get(p)]))) {
-    // flaky-ok: only a process created before its pid was written down
-    try { process.kill(pid); } catch { /* gone */ }
-  }
-};
 const until = async (fn, ms = 15_000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 100)); }
   return false;
 };
 
+/** worktree -> the lifeline of the servers started in it. */
+const lives = new Map();
 /** A git repo with the test server and an `app/` + `app/svc/` folder: the "worktree". */
-function worktree(label) {
+async function worktree(label) {
   const wt = path.join(DIR, label);
+  const life = await lifeline();
+  lives.set(wt, life);
   mkdirSync(path.join(wt, 'app', 'svc'), { recursive: true });
   execFileSync('git', ['init', '-q'], { cwd: wt });
-  writeFileSync(path.join(wt, 'srv.cjs'), SERVER);
-  writeFileSync(path.join(wt, 'stop.cjs'), STOP);
+  writeFileSync(path.join(wt, 'srv.cjs'), life.code(SERVER));
+  writeFileSync(path.join(wt, 'stop.cjs'), stopScript(life));
   return wt;
 }
 let n = 700;
@@ -126,27 +89,14 @@ function taskIn(wt) {
   tasks.push(task);
   return task;
 }
-/** Writes down every pid a test server recorded in this worktree, so cleanup can reach it. */
-const collect = (wt) => {
-  let names = [];
-  try { names = readdirSync(wt).filter((f) => /^rec-.*\.json$/.test(f)); } catch { /* no worktree */ }
-  for (const f of names) {
-    try {
-      const at = statSync(path.join(wt, f)).mtimeMs;
-      note(JSON.parse(readFileSync(path.join(wt, f), 'utf8')).pid, at);
-    } catch { /* half-written */ }
-  }
-};
 // A service without a health path counts as up as soon as its port answers, which can be a
 // moment before the process finished writing its record: wait for a readable one.
 const rec = async (wt, name) => {
   const file = path.join(wt, `rec-${name}.json`);
   let rec = null;
-  let at = 0;
   assert.ok(await until(() => {
-    try { at = statSync(file).mtimeMs; rec = JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; }
+    try { rec = JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; }
   }, 10_000), `the ${name} service wrote its record`);
-  note(rec.pid, at);
   return rec;
 };
 /** True when nothing listens on the port any more: one connection attempt, no polling. */
@@ -160,10 +110,9 @@ const hfsStack = config.stack;
 // Look often instead of every 3 s: the services answer within a second, and the
 // fixed sleeps made the test mostly waiting (and slow enough to trip under load).
 stackHooks.pollMs = 200;
-// A slice of the range per process, so two suites running at once do not fight
-// for the same ports between `portFree` (0.0.0.0) and the service's bind.
-const SLICE = 29100 + (process.pid % 8) * 10;
-const PORTS = { from: SLICE, to: SLICE + 9 };
+// Claimed, so two suites running at once do not fight for the same ports between
+// `portFree` (0.0.0.0) and the service's bind.
+const PORTS = await freePortRange(10);
 // Above the 60 s health deadline of `base()`, so a slow start reports the health
 // warning rather than the start loop giving up first.
 const START_MS = 120_000;
@@ -209,22 +158,18 @@ after(async () => {
   for (const t of tasks) {
     if (t.stack) await stopStack(t.issue).catch(() => {});
   }
-  // Then the recorded pids, after a moment for trees that are still ending. One that is
-  // alive may be another process by now (Windows hands a freed pid out again within
-  // seconds), so only one created before it was written down is ended.
-  await until(() => [...pids.keys()].every((pid) => !alive(pid)), 1500);
-  endOurs(...pids.keys());
+  // Then whatever is left of what the tests started.
+  for (const life of lives.values()) await life.close();
   store.flush();
   // Daemons ran with their cwd inside DIR; a tree that is still ending holds it on Windows.
   await removeTreeReported('stack-command', DIR, { tolerate: true, timeoutMs: 3000 });
 });
 
 test('servicios por comando: shell, cwd, {port}, primary primero, sin build, instala una vez', async () => {
-  const wt = worktree('wt-a');
+  const wt = await worktree('wt-a');
   const t = taskIn(wt);
-  try { await withStack(base(), async () => {
+  await withStack(base(), async () => {
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
-    collect(wt);
     assert.deepEqual(Object.keys(t.stack.services), ['panel', 'mock'], 'primary primero');
     assert.equal(t.stack.status, 'running');
     assert.ok(!t.log.some((l) => /building/.test(l.line)), 'sin buildCommand no hay build');
@@ -244,29 +189,27 @@ test('servicios por comando: shell, cwd, {port}, primary primero, sin build, ins
     await stopStack(t.issue);
     // stopStack waits for the trees: no polling, one look.
     assert.deepEqual(await Promise.all(ports.map(closed)), [true, true], 'los puertos quedan cerrados al volver stopStack');
-    assert.ok(await until(() => !alive(panel.pid) && !alive(mock.pid)), 'los procesos hijos murieron');
+    await lives.get(wt).gone(); // the servers themselves, not only their shells
 
     // Same lockfile (none): the marker skips the install.
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
     assert.equal(readFileSync(path.join(wt, 'app', 'installs.txt'), 'utf8'), 'x', 'no se reinstala');
     assert.ok(t.log.some((l) => /skipping the install/.test(l.line)));
     assert.ok(!existsSync(path.join(wt, 'app', '.board-stack-installed')), 'la marca no ensucia el árbol');
-    const again = [await rec(wt, 'panel'), await rec(wt, 'mock')];
     await stopStack(t.issue);
-    assert.ok(await until(() => again.every((r) => !alive(r.pid))));
+    await lives.get(wt).gone();
 
     // A changed lockfile installs again.
     writeFileSync(path.join(wt, 'app', 'package-lock.json'), '{"v":1}');
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
     assert.equal(readFileSync(path.join(wt, 'app', 'installs.txt'), 'utf8'), 'xx');
-    const last = [await rec(wt, 'panel'), await rec(wt, 'mock')];
     await stopStack(t.issue);
-    assert.ok(await until(() => last.every((r) => !alive(r.pid))));
-  }); } finally { collect(wt); }
+    await lives.get(wt).gone();
+  });
 });
 
 test('la instalación que falla da un error claro con el final de la salida', async () => {
-  const wt = worktree('wt-b');
+  const wt = await worktree('wt-b');
   const t = taskIn(wt);
   const stack = { ...base(), installCommand: `node -e "console.log('out-qrs');console.error('boom-xyz');process.exit(2)"` };
   await withStack(stack, async () => {
@@ -276,7 +219,7 @@ test('la instalación que falla da un error claro con el final de la salida', as
 });
 
 test('un stack con forma hfs sigue igual: compila y pide el binario', async () => {
-  const wt = worktree('wt-c');
+  const wt = await worktree('wt-c');
   const t = taskIn(wt);
   const stack = {
     buildCommand: `node -e "console.log('built')"`, profile: 'debug', healthTimeoutMinutes: 1,
@@ -314,7 +257,7 @@ test('la validación rechaza lo que no se puede ejecutar', () => {
 });
 
 test('un cwd inválido es un 409 con el motivo al arrancar', async () => {
-  const t = taskIn(worktree('wt-d'));
+  const t = taskIn(await worktree('wt-d'));
   await withStack({ ...base(), cwd: '../fuera' }, async () => {
     await assert.rejects(
       async () => ensureStackRunning(t.issue, { timeoutMs: 5_000 }),
@@ -331,7 +274,6 @@ test('matar un handle ya terminado no lanza taskkill ni señales (pid reutilizab
   const realKill = process.kill;
   procTools.spawn = (...a) => { calls.push(a[0]); return realSpawn(...a); };
   const handle = daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', ''] });
-  note(handle.pid);
   try {
     await new Promise((r) => handle.on('exit', r));
     if (!win) process.kill = (...a) => { calls.push(`kill:${a[0]}`); return realKill(...a); };
@@ -343,44 +285,38 @@ test('matar un handle ya terminado no lanza taskkill ni señales (pid reutilizab
   }
   // A live one does go through the tree kill, and kill() settles once it is dead.
   procTools.spawn = (...a) => { calls.push(a[0]); return realSpawn(...a); };
-  const live = daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', 'setInterval(()=>{},1000)'] });
-  note(live.pid);
+  const life = await lifeline();
+  const live = daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', life.code()] });
   try {
-    assert.ok(await until(() => alive(live.pid), 5000));
+    await life.up();
     await live.kill();
-    assert.equal(alive(live.pid), false, 'muerto al volver kill()');
+    await life.gone();
     if (win) assert.deepEqual(calls, ['taskkill']);
   } finally {
     procTools.spawn = realSpawn;
+    await life.close();
   }
 });
 
 // The tree kill is `taskkill /T` on Windows: a grandchild must go with its parent.
 // (`run` in exec.js does not do this, see exec.js; machine.test.mjs skips its POSIX twins.)
-test('kill() de un daemon mata también al nieto (Windows)', { skip: process.platform !== 'win32' && 'solo Windows: en POSIX lo cubre machine.test.mjs', timeout: 20_000 }, async () => {
-  const grandchildFile = path.join(DIR, 'grandchild.pid');
+test('kill() de un daemon mata también al nieto (Windows)', { skip: process.platform !== 'win32' && 'solo Windows: en POSIX lo cubre machine.test.mjs' }, async () => {
+  const life = await lifeline();
+  // detached: without it the grandchild also dies on a plain kill of the parent
+  // (measured), and the test could not tell `/T` from its absence.
   const parent = `
-    const { spawn } = require('child_process');
-    const fs = require('fs');
-    // detached: without it the grandchild also dies on a plain kill of the parent
-    // (measured), and the test could not tell \`/T\` from its absence.
-    const g = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore', detached: true });
-    fs.writeFileSync(${JSON.stringify(grandchildFile)}, String(g.pid));
+    require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(life.code())}], { stdio: 'ignore', detached: true });
     setInterval(() => {}, 1000);
   `;
   const handle = localMachine().daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', parent] });
-  note(handle.pid);
-  let grandchild = null;
   try {
-    assert.ok(await until(() => existsSync(grandchildFile), 10_000), 'the parent started its child');
-    grandchild = Number(readFileSync(grandchildFile, 'utf8'));
-    note(grandchild, statSync(grandchildFile).mtimeMs);
-    assert.ok(alive(grandchild), 'the grandchild is running before the kill');
+    await life.up();
+    assert.equal(life.running, 1, 'the grandchild is running before the kill');
     await handle.kill();
-    assert.ok(await until(() => !alive(grandchild), 5000), 'the grandchild died with its parent');
+    await life.gone(); // it died with its parent
   } finally {
-    // Only the processes this test started, and only if they are still there.
-    endOurs(handle.pid, grandchild);
+    await handle.kill();
+    await life.close();
   }
 });
 
@@ -407,11 +343,10 @@ test('stopCommand y stopTimeoutSeconds: la validación los rechaza si no valen',
 });
 
 test('parar corre la orden de parada con {port}, env y cwd resueltos, antes de matar el proceso', async () => {
-  const wt = worktree('wt-s1');
+  const wt = await worktree('wt-s1');
   const t = taskIn(wt);
-  try { await withStack(withStop(), async () => {
+  await withStack(withStop(), async () => {
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
-    collect(wt);
     const panel = await rec(wt, 'panel');
     const saved = t.stack.services.panel.stop;
     assert.equal(saved.command, `node ../stop.cjs panel ok ${panel.port}`, '{port} sustituido al arrancar');
@@ -431,25 +366,24 @@ test('parar corre la orden de parada con {port}, env y cwd resueltos, antes de m
     assert.equal(real(runs[0].cwd), real(path.join(wt, 'app')), 'cwd del registro');
     assert.equal(runs[0].panelAlive, true, 'corre antes de matar el proceso');
     assert.equal(t.stack, null);
-    assert.ok(await until(() => !alive(panel.pid)), 'y después el proceso muere');
-  }); } finally { collect(wt); }
+    await lives.get(wt).gone(); // and then the process dies
+  });
 });
 
 test('el registro no cambia si la configuración se edita después de arrancar', async () => {
-  const wt = worktree('wt-s2');
+  const wt = await worktree('wt-s2');
   const t = taskIn(wt);
-  try { await withStack(withStop(), async () => {
+  await withStack(withStop(), async () => {
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
-    collect(wt);
     config.stack.services.panel.stopCommand = 'node ../stop.cjs edited ok';
     await stopStack(t.issue);
     assert.equal(stopLog(wt, 'panel').length, 1, 'corrió lo guardado');
     assert.equal(stopLog(wt, 'edited').length, 0, 'no lo editado');
-  }); } finally { collect(wt); }
+  });
 });
 
 test('un stack como queda tras un reinicio (error, registro, sin handles) se limpia al parar', async () => {
-  const wt = worktree('wt-s3');
+  const wt = await worktree('wt-s3');
   const t = taskIn(wt);
   t.stack = restarted({ command: 'node stop.cjs hand ok', cwd: wt });
   await stopStack(t.issue);
@@ -458,7 +392,7 @@ test('un stack como queda tras un reinicio (error, registro, sin handles) se lim
 });
 
 test('una orden de parada que falla deja el registro, el stack en error y lanza; el segundo intento la repite', async () => {
-  const wt = worktree('wt-s4');
+  const wt = await worktree('wt-s4');
   const t = taskIn(wt);
   t.stack = restarted({ command: 'node stop.cjs boom fail', cwd: wt });
   await assert.rejects(() => stopStack(t.issue), /could not stop everything: panel: the stop command failed \(exit code 3\)/);
@@ -474,7 +408,7 @@ test('una orden de parada que falla deja el registro, el stack en error y lanza;
 });
 
 test('una orden de parada colgada se corta al llegar a su tiempo', { timeout: 30_000 }, async () => {
-  const wt = worktree('wt-s5');
+  const wt = await worktree('wt-s5');
   const t = taskIn(wt);
   const graceBefore = stackHooks.stopGraceMs;
   stackHooks.stopGraceMs = 300;
@@ -489,17 +423,12 @@ test('una orden de parada colgada se corta al llegar a su tiempo', { timeout: 30
     stackHooks.stopGraceMs = graceBefore;
     // The global cleanup would run the hanging command again: nothing is owed now.
     t.stack = null;
-    // Only the pid the hung command wrote down, if it is still there.
-    try {
-      const pid = Number(readFileSync(path.join(wt, 'hang-stuck.pid'), 'utf8'));
-      note(pid, statSync(path.join(wt, 'hang-stuck.pid')).mtimeMs);
-      endOurs(pid);
-    } catch { /* it never started, or is gone */ }
+    await lives.get(wt).close(); // ends the hung command, if it is still there
   }
 });
 
 test('dos paradas a la vez: la segunda se rechaza con 409 y la primera termina', async () => {
-  const wt = worktree('wt-s6');
+  const wt = await worktree('wt-s6');
   const t = taskIn(wt);
   t.stack = restarted({ command: 'node stop.cjs slow slow', cwd: wt });
   const first = stopStack(t.issue);
@@ -511,7 +440,7 @@ test('dos paradas a la vez: la segunda se rechaza con 409 y la primera termina',
 });
 
 test('si la carpeta del registro ya no existe, la orden corre desde el repo de la máquina', async () => {
-  const wt = worktree('wt-s7');
+  const wt = await worktree('wt-s7');
   const t = taskIn(wt);
   // The fixture's repoPath does not exist: give the machine a real one for this test.
   const repo = path.join(DIR, 'repo-s7');
@@ -527,7 +456,7 @@ test('si la carpeta del registro ya no existe, la orden corre desde el repo de l
 });
 
 test('un registro de una máquina que no existe falla y se queda', async () => {
-  const wt = worktree('wt-s8');
+  const wt = await worktree('wt-s8');
   const t = taskIn(wt);
   t.stack = restarted({ command: 'node stop.cjs far ok', cwd: wt, machine: 'no-such-box' });
   await assert.rejects(() => stopStack(t.issue), /could not stop everything: panel: .*no-such-box/);
@@ -536,9 +465,9 @@ test('un registro de una máquina que no existe falla y se queda', async () => {
 });
 
 test('startStack corre las sobras del stack anterior antes de lanzar, y no arranca si fallan', async () => {
-  const wt = worktree('wt-s9');
+  const wt = await worktree('wt-s9');
   const t = taskIn(wt);
-  try { await withStack(base(), async () => {
+  await withStack(base(), async () => {
     t.stack = restarted({ command: 'node stop.cjs old fail', cwd: wt });
     startStack(t.issue);
     assert.deepEqual(t.stack.leftover.map((r) => r.name), ['panel'], 'el nuevo stack hereda lo que se debía');
@@ -551,26 +480,24 @@ test('startStack corre las sobras del stack anterior antes de lanzar, y no arran
     t.stack.leftover[0].command = 'node stop.cjs old ok';
     startStack(t.issue);
     assert.ok(await until(() => t.stack.status === 'running', START_MS));
-    collect(wt);
     assert.equal(t.stack.leftover, undefined, 'las sobras se vaciaron');
     assert.equal(stopLog(wt, 'old').length, 2, 'primero falló, luego corrió bien');
     await stopStack(t.issue);
-  }); } finally { collect(wt); }
+  });
 });
 
 test('un arranque que falla corre las órdenes de parada ya guardadas', async () => {
-  const wt = worktree('wt-s10');
+  const wt = await worktree('wt-s10');
   const t = taskIn(wt);
   // The panel launches (and saves its stop record); the next service has no binary to run.
   const stack = withStop('ok');
   stack.services = { panel: stack.services.panel, extra: { label: 'Extra', binName: 'no-such-binary' } };
-  try { await withStack(stack, async () => {
+  await withStack(stack, async () => {
     await assert.rejects(() => ensureStackRunning(t.issue, { timeoutMs: START_MS }), /the stack did not start: .*not found/);
-    collect(wt);
     assert.equal(stopLog(wt, 'panel').length, 1, 'la limpieza corrió en el catch');
     assert.equal(t.stack.services.panel.stop, undefined, 'y su registro se consumió');
     t.stack = null;
-  }); } finally { collect(wt); }
+  });
 });
 
 test('publicStack quita los registros de parada y las sobras, y deja lo demás', () => {
@@ -600,7 +527,7 @@ async function squatAfterExit(t, name) {
 const only = (command, over = {}) => ({ portRange: PORTS, healthTimeoutMinutes: 1, services: { app: { label: 'App', command, ...over } } });
 
 test('a service that died is not healthy because another process answers on its port', async () => {
-  const t = taskIn(worktree('wt-squat'));
+  const t = taskIn(await worktree('wt-squat'));
   await withStack(only('node -e "setTimeout(()=>process.exit(1),500)"'), async () => {
     startStack(t.issue);
     const release = await squatAfterExit(t, 'app');
@@ -613,7 +540,7 @@ test('a service that died is not healthy because another process answers on its 
 });
 
 test('a launcher with a stopCommand that exits 0 is not a death: the start goes on', async () => {
-  const t = taskIn(worktree('wt-launcher'));
+  const t = taskIn(await worktree('wt-launcher'));
   await withStack(only('node -e "setTimeout(()=>process.exit(0),500)"', { stopCommand: 'node -e "0"' }), async () => {
     startStack(t.issue);
     const release = await squatAfterExit(t, 'app');
@@ -640,7 +567,7 @@ async function runningLauncher(t, code, ms) {
 const launcher = (code) => only(`node -e "setTimeout(()=>process.exit(${code}),1500)"`, { stopCommand: 'node -e "0"' });
 
 test('a launcher with a stopCommand that exits 0 after the stack is running leaves it running', async () => {
-  const t = taskIn(worktree('wt-launcher-late'));
+  const t = taskIn(await worktree('wt-launcher-late'));
   await withStack(launcher(0), async () => {
     const close = await runningLauncher(t, 0);
     try {
@@ -653,7 +580,7 @@ test('a launcher with a stopCommand that exits 0 after the stack is running leav
 });
 
 test('after a clean launcher exit the health check still decides: nothing answering is an error', async () => {
-  const t = taskIn(worktree('wt-launcher-gone'));
+  const t = taskIn(await worktree('wt-launcher-gone'));
   await withStack(launcher(0), async () => {
     const close = await runningLauncher(t, 0);
     try {
@@ -668,7 +595,7 @@ test('after a clean launcher exit the health check still decides: nothing answer
 });
 
 test('a launcher with a stopCommand that exits non-zero while running is still an error', async () => {
-  const t = taskIn(worktree('wt-launcher-crash'));
+  const t = taskIn(await worktree('wt-launcher-crash'));
   await withStack(launcher(1), async () => {
     const close = await runningLauncher(t, 1);
     try {
@@ -679,7 +606,7 @@ test('a launcher with a stopCommand that exits non-zero while running is still a
 });
 
 test('exiting 0 without a stopCommand is a death like any other', async () => {
-  const t = taskIn(worktree('wt-exit0'));
+  const t = taskIn(await worktree('wt-exit0'));
   await withStack(only('node -e "setTimeout(()=>process.exit(0),500)"'), async () => {
     startStack(t.issue);
     const release = await squatAfterExit(t, 'app');
@@ -692,7 +619,7 @@ test('exiting 0 without a stopCommand is a death like any other', async () => {
 });
 
 test('a late exit from a replaced stack leaves the new one alone', async () => {
-  const wt = worktree('wt-late-exit');
+  const wt = await worktree('wt-late-exit');
   const t = taskIn(wt);
   await withStack(only('node srv.cjs app {port}'), async () => {
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
@@ -716,7 +643,7 @@ test('{port:<service>} hands one service the port of the other, whichever starts
       api: { label: 'Api', command: 'node srv.cjs api', portEnv: 'MOCK_PORT', env: { SEEN_PORT: '{port:web}' } },
     },
   };
-  const wts = [worktree('wt-pair-1'), worktree('wt-pair-2')];
+  const wts = [await worktree('wt-pair-1'), await worktree('wt-pair-2')];
   const pair = wts.map(taskIn);
   await withStack(stack, async () => {
     await Promise.all(pair.map((t) => ensureStackRunning(t.issue, { timeoutMs: START_MS })));
@@ -735,11 +662,11 @@ test('{port:<service>} hands one service the port of the other, whichever starts
 });
 
 test('a port taken for a service that never started is given back', async () => {
-  const t = taskIn(worktree('wt-pair-fail'));
+  const t = taskIn(await worktree('wt-pair-fail'));
   // Only two ports, out of every other test's range: a leaked one leaves none for the next start.
-  const from = 29200 + (process.pid % 40) * 2;
+  const portRange = await freePortRange(2);
   await withStack({
-    portRange: { from, to: from + 1 },
+    portRange,
     services: { web: { label: 'Web', binName: 'nope', env: { SEEN_PORT: '{port:api}' } }, api: { label: 'Api', command: 'x' } },
   }, async () => {
     for (let round = 0; round < 2; round++) {
@@ -752,7 +679,7 @@ test('a port taken for a service that never started is given back', async () => 
 });
 
 test('healthAny: a 404 is an answer, a 500 is not; without it only a success counts', async () => {
-  const wt = worktree('wt-health-any');
+  const wt = await worktree('wt-health-any');
   writeFileSync(path.join(wt, 'code.cjs'), "const c = Number(process.argv[3]); require('http').createServer((q, r) => { r.statusCode = c; r.end(); }).listen(process.argv[2], '127.0.0.1');");
   for (const [code, healthAny, healthy] of [[404, true, true], [500, true, false], [404, undefined, false]]) {
     const t = taskIn(wt);
@@ -766,11 +693,11 @@ test('healthAny: a 404 is an answer, a 500 is not; without it only a success cou
 });
 
 test('installFolders: a lockfile that changes in one of them installs again', async () => {
-  const wt = worktree('wt-install-folders');
+  const wt = await worktree('wt-install-folders');
   const t = taskIn(wt);
   const stack = { ...base(), installFolders: ['svc'] };
   const count = () => readFileSync(path.join(wt, 'app', 'installs.txt'), 'utf8').length;
-  const cycle = async () => { await ensureStackRunning(t.issue, { timeoutMs: START_MS }); collect(wt); await stopStack(t.issue); };
+  const cycle = async () => { await ensureStackRunning(t.issue, { timeoutMs: START_MS }); await stopStack(t.issue); };
   writeFileSync(path.join(wt, 'app', 'svc', 'yarn.lock'), '1');
   await withStack(stack, async () => {
     await cycle();
@@ -797,29 +724,28 @@ test('the validation covers what a front end and its backend declare', () => {
 async function orphan(wt, port) {
   const { spawn } = await import('node:child_process');
   const child = spawn(process.execPath, [path.join(wt, 'srv.cjs'), 'orphan', String(port)], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
-  note(child.pid);
   await rec(wt, 'orphan');
   return { pid: child.pid, startedAt: await localMachine().daemon.startedAt(child.pid) };
 }
 
 test('Stop ends a server a board crash left behind, and never a process that only shares its pid', async () => {
-  const wt = worktree('wt-orphan');
+  const wt = await worktree('wt-orphan');
   const t = taskIn(wt);
   const process_ = await orphan(wt, PORTS.to);
   const crashed = (process) => ({ status: 'error', error: 'The board restarted', lost: true, services: { app: { label: 'App', port: PORTS.to, healthy: false, process } } });
   await withStack(only('node srv.cjs app {port}'), async () => {
     t.stack = crashed({ ...process_, startedAt: 'another time' });
     await stopStack(t.issue);
-    assert.equal(alive(process_.pid), true, 'not the process the board started: left alone');
+    assert.equal(await closed(PORTS.to), false, 'not the process the board started: left alone');
     t.stack = crashed(process_);
     assert.equal(publicStack(t.stack).services.app.process, undefined);
     await stopStack(t.issue);
-    assert.ok(await until(() => !alive(process_.pid)), 'the orphan is gone');
+    await lives.get(wt).gone();
   });
 });
 
 test('a started service keeps which process it is', async () => {
-  const t = taskIn(worktree('wt-process'));
+  const t = taskIn(await worktree('wt-process'));
   await withStack(only('node srv.cjs app {port}'), async () => {
     await ensureStackRunning(t.issue, { timeoutMs: START_MS });
     assert.ok(await until(() => t.stack.services.app.process), 'recorded');
@@ -831,23 +757,24 @@ test('a started service keeps which process it is', async () => {
 });
 
 test('requireHealthy: a server that never listens or only answers 500 is a failed start, and is stopped', async () => {
-  const wt = worktree('wt-required');
-  writeFileSync(path.join(wt, 'bad.cjs'), "const [, , port, mode] = process.argv; require('fs').writeFileSync('rec-bad.json', JSON.stringify({ pid: process.pid })); if (mode === 'mute') setInterval(() => {}, 1000); else require('http').createServer((q, r) => { r.statusCode = 500; r.end(); }).listen(port, '127.0.0.1');");
-  for (const mode of ['mute', '500']) {
+  const wt = await worktree('wt-required');
+  const life = lives.get(wt);
+  writeFileSync(path.join(wt, 'bad.cjs'), life.code("const [, , port, mode] = process.argv; if (mode !== 'mute') require('http').createServer((q, r) => { r.statusCode = 500; r.end(); }).listen(port, '127.0.0.1');"));
+  for (const [i, mode] of ['mute', '500'].entries()) {
     const t = taskIn(wt);
     const stack = { requireHealthy: true, healthTimeoutMinutes: 0.1, portRange: PORTS, services: { api: { label: 'Api', command: `node bad.cjs {port} ${mode}`, healthAny: true } } };
     await withStack(stack, async () => {
       await assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /no good answer from Api/);
       assert.equal(t.stack.status, 'error', mode);
-      const { pid } = await rec(wt, 'bad');
-      assert.ok(await until(() => !alive(pid)), 'it is not left running');
+      await life.up(i + 1);
+      await life.gone(); // it is not left running
       await stopStack(t.issue);
     });
   }
 });
 
 test('a lost stack with healthAny is taken back only from the process the board started', async () => {
-  const wt = worktree('wt-foreign');
+  const wt = await worktree('wt-foreign');
   const t = taskIn(wt);
   const process_ = await orphan(wt, PORTS.to);
   const lost = (process) => ({ status: 'error', error: 'The board restarted', lost: true, services: { app: { label: 'App', port: PORTS.to, url: `http://127.0.0.1:${PORTS.to}`, healthy: false, process } } });
@@ -861,12 +788,12 @@ test('a lost stack with healthAny is taken back only from the process the board 
     assert.equal(await refreshStackHealth(t), true);
     assert.equal(t.stack.status, 'running');
     await stopStack(t.issue);
-    assert.ok(await until(() => !alive(process_.pid)));
+    await lives.get(wt).gone();
   });
 });
 
 test('fixedPort: the service gets that port, and a second start is refused naming who has it', async () => {
-  const [a, b] = [taskIn(worktree('wt-fixed-a')), taskIn(worktree('wt-fixed-b'))];
+  const [a, b] = [taskIn(await worktree('wt-fixed-a')), taskIn(await worktree('wt-fixed-b'))];
   const port = PORTS.to - 1;
   const stack = only('node srv.cjs app {port}', { fixedPort: port, usesPorts: [PORTS.to - 2] });
   await withStack(stack, async () => {
@@ -885,7 +812,7 @@ test('fixedPort: the service gets that port, and a second start is refused namin
 });
 
 test('fixedPort: another program on it, or on a port the service also uses, is a refusal too', async () => {
-  const t = taskIn(worktree('wt-fixed-other'));
+  const t = taskIn(await worktree('wt-fixed-other'));
   const srv = net.createServer().listen(PORTS.to, '127.0.0.1');
   await new Promise((resolve) => { srv.once('listening', resolve); });
   stackHooks.portRetryMs = 10;
@@ -900,7 +827,7 @@ test('fixedPort: another program on it, or on a port the service also uses, is a
 });
 
 test('oneAtATime: refused while another task of the project runs, whatever the port', async () => {
-  const [a, b] = [taskIn(worktree('wt-alone-a')), taskIn(worktree('wt-alone-b'))];
+  const [a, b] = [taskIn(await worktree('wt-alone-a')), taskIn(await worktree('wt-alone-b'))];
   await withStack({ ...only('node srv.cjs app {port}'), oneAtATime: true }, async () => {
     await ensureStackRunning(a.issue, { timeoutMs: START_MS });
     await rec(a.worktreePath, 'app');
@@ -919,7 +846,7 @@ const HFS = createHash('sha256').update('hfs').digest('hex').slice(0, 6);
 
 test('{value:NAME} reaches the process and the stop, and nothing the board keeps', async () => {
   const { saveValues, valuesFile } = await import('../src/recipevalues.js');
-  const t = taskIn(worktree('wt-values'));
+  const t = taskIn(await worktree('wt-values'));
   assert.ok(valuesFile('hfs').startsWith(DIR), 'never the real folder');
   const stack = only('node -e "console.log(process.env.SECRET)" && node srv.cjs app {port}', { env: { SECRET: '{value:MY_SECRET}', SEEN_PORT: '{value:MY_SECRET}' }, stopCommand: 'node stop.cjs {task} ok' });
   await withStack(stack, async () => {
@@ -970,24 +897,24 @@ const wait = setInterval(() => {
 /** A recipe with docker, over {@link withFakeDocker}. */
 const composed = ({ code = 0, ms = 300, ...more } = {}) => only('docker compose -p {task} -f compose.yaml up -d', { portEnv: 'PORT', env: { FAKE_CODE: String(code), FAKE_MS: String(ms) }, stopCommand: 'docker compose -p {task} -f compose.yaml down', ...more });
 /** A worktree with a compose file. */
-const composeTree = (label) => { const wt = worktree(label); writeFileSync(path.join(wt, 'compose.yaml'), 'services: {}\n'); return wt; };
+const composeTree = async (label) => { const wt = await worktree(label); writeFileSync(path.join(wt, 'compose.yaml'), 'services: {}\n'); return wt; };
 
 test('a command gets none of the board own keys, with docker compose or without, nor does its stop', async () => {
   process.env.SEEN_PORT = 'the-owner-key';
   try {
     await withFakeDocker(() => withDocker(() => ({}), async () => {
-      const t = taskIn(composeTree('wt-bare'));
+      const t = taskIn(await composeTree('wt-bare'));
       await withStack(composed(), async () => {
         await ensureStackRunning(t.issue, { timeoutMs: START_MS });
-        const { seen, pid } = await rec(t.worktreePath, 'app');
+        const { seen } = await rec(t.worktreePath, 'app');
         assert.equal(seen, undefined);
         t.stack = JSON.parse(JSON.stringify(t.stack));   // as after a restart
         await stopStack(t.issue);
         assert.equal(readFileSync(path.join(t.worktreePath, 'down.log'), 'utf8'), `undefined hfs-wt-bare-${HFS}\n`);
-        endOurs(pid);
+        await lives.get(t.worktreePath).close();
       });
     }));
-    const t = taskIn(worktree('wt-not-bare'));
+    const t = taskIn(await worktree('wt-not-bare'));
     await withStack(only('node srv.cjs app {port}', { stopCommand: 'node stop.cjs bare ok' }), async () => {
       await ensureStackRunning(t.issue, { timeoutMs: START_MS });
       assert.equal((await rec(t.worktreePath, 'app')).seen, undefined);
@@ -999,7 +926,7 @@ test('a command gets none of the board own keys, with docker compose or without,
 
 test('a line with docker that cannot be read is refused, and a values file that cannot be read stops only who uses it', async () => {
   const { valuesFile } = await import('../src/recipevalues.js');
-  const t = taskIn(composeTree('wt-unread'));
+  const t = taskIn(await composeTree('wt-unread'));
   await withDocker(() => ({}), () => withStack(composed({ command: '@cd app && docker compose -p {task} -f compose.yaml up -d' }), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /nothing was started/)));
   assert.equal(t.stack.errorCode, 'compose_command');
   t.stack = null;
@@ -1016,7 +943,7 @@ test('a line with docker that cannot be read is refused, and a values file that 
 test('containers of that compose name made from another folder: the start is refused, nothing is run', async () => {
   const { dockerHooks } = await import('../src/taskdocker.js');
   const real = dockerHooks.exec;
-  const t = taskIn(worktree('wt-taken'));
+  const t = taskIn(await worktree('wt-taken'));
   dockerHooks.exec = async (_m, args) => ({ ok: true, code: 0, stderr: '', stdout: args.includes(`label=com.docker.compose.project=hfs-wt-taken-${HFS}`) ? `${t.worktreePath}\n${path.join(DIR, 'other')}\n` : '' });
   try {
     await withStack(composed(), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), new RegExp(`already has containers called hfs-wt-taken-${HFS}`)));
@@ -1026,7 +953,7 @@ test('containers of that compose name made from another folder: the start is ref
 });
 
 test('docker does not answer: a compose start is refused, nothing is run', async () => {
-  const t = taskIn(worktree('wt-silent'));
+  const t = taskIn(await worktree('wt-silent'));
   await withStack(composed(), async () => {
     for (const [code, said] of [[1, 'docker_stopped'], [-1, 'docker_missing']]) {
       await withDocker(() => ({ ok: false, code }), () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /docker does not answer/));
@@ -1038,7 +965,7 @@ test('docker does not answer: a compose start is refused, nothing is run', async
 
 test('a compose file that reaches out is refused right before the start, with nothing to stop', async (ctx) => {
   try { execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' }); } catch { ctx.skip('there is no docker compose here'); return; }
-  const t = taskIn(worktree('wt-reaches'));
+  const t = taskIn(await worktree('wt-reaches'));
   writeFileSync(path.join(t.worktreePath, 'compose.yaml'), 'services: {web: {image: lmtest-no-such-image, volumes: ["${LM_WHERE:-.}:/x"]}}\n');
   const stack = only('docker compose -p {task} -f compose.yaml up -d --no-build', { env: { LM_WHERE: '..' }, stopCommand: 'node stop.cjs app ok' });
   await withDocker(() => ({}), () => withStack(stack, () => assert.rejects(ensureStackRunning(t.issue, { timeoutMs: START_MS }), /mounts something outside/)));
@@ -1054,13 +981,13 @@ test('a launcher is started when its whole command ended well and its containers
   const answer = (args) => ({ stdout: args[0] === 'ps' ? (args.includes('-aq') ? boxes.map((b) => b.Id).join('\n') : '') : args[0] === 'logs' ? 'relation "users" does not exist' : JSON.stringify(boxes) });
   /** Starts it and answers how it ended and the steps it said. */
   const go = async (label, code) => {
-    const t = taskIn(composeTree(label));
+    const t = taskIn(await composeTree(label));
     const died = await withStack({ ...composed({ code, ms: 2500 }), requireHealthy: true }, () => ensureStackRunning(t.issue, { timeoutMs: START_MS }).then(() => null, (e) => e.message));
     const steps = t.log.map((l) => /^App: (.*(?:running|waiting for).*)$/.exec(l.line)?.[1]).filter(Boolean);
     assert.ok(existsSync(path.join(t.worktreePath, 'rec-app.json')), `its page never opened: ${died}`);
-    const { pid } = await rec(t.worktreePath, 'app');
+    await rec(t.worktreePath, 'app');
     await stopStack(t.issue);   // its port goes back: this file has ten
-    endOurs(pid);
+    await lives.get(t.worktreePath).close();
     return { t, died, steps };
   };
   stackHooks.containersMs = 0;
