@@ -19,7 +19,7 @@ import {
   SPLIT_MARK, coreText, heavyChunks, heavyItems, heavyPath, mergeHeavy, readHeavy, quarantine, ensureHeavyDir, backupOnce, scopeOf,
   asideUnadopted, newerDataFiles,
 } from './splitfmt.js';
-import { readJsonDurable, quarantine as moveAside } from './durable.js';
+import { readJsonDurable, isKnownGood, quarantine as moveAside } from './durable.js';
 import { reportDataProblem, reportRead } from './datahealth.js';
 import { currentRunId, interruptOpenRuns } from './runs.js';
 
@@ -829,7 +829,10 @@ class Store extends EventEmitter {
         const keys = heavy.filter((k) => this.tasks[k]?.project === projectId);
         keys.forEach((k) => done.add(k));
         try {
-          for (const key of keys) {            // the data files first, the main file last
+          // The data files first, the main file last. A task created while these are being
+          // written is in that main file too, so its data file joins them.
+          for (let i = 0; i < keys.length || this.#joinUnwritten(projectId, keys, done); i++) {
+            const key = keys[i];
             const task = this.tasks[key];
             if (!task) continue;
             const file = this.#heavyFile(task);
@@ -857,6 +860,23 @@ class Store extends EventEmitter {
       // More changes arrived while writing (or a write failed): go again.
       if (this.#dirty.size && !this.#timer) this.#arm(PERSIST_DELAY_MS);
     }
+  }
+
+  /**
+   * Adds to a running write's `keys` the dirty tasks of its project that have no
+   * data file yet: the main file must never list a task whose data is not on disk
+   * (a cut there would start it without its history). Returns whether any joined.
+   */
+  #joinUnwritten(projectId, keys, done) {
+    const fresh = [...this.#heavyDirty].filter((k) => this.tasks[k]?.project === projectId
+      && !isKnownGood(this.#heavyFile(this.tasks[k])));
+    for (const k of fresh) {
+      this.#heavyDirty.delete(k);
+      this.#inflightKeys.add(k);
+      done.add(k);
+      keys.push(k);
+    }
+    return fresh.length > 0;
   }
 
   /** Test seam: the write the timer runs, now, awaitable. */

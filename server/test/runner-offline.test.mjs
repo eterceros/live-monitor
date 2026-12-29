@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { freePort } from './free-port.mjs';
 
 /**
  * A runner that is not there.
@@ -31,14 +32,9 @@ const { RunnerMachine, runnerHealth, runnerEvents, forgetRunnerHealth, isRunnerO
 const { config } = await import('../src/config.js');
 const { registerRunnerClient } = await import('../src/machine.js');
 
-// A port that was free a moment ago and has nothing on it now: connecting to
-// it is refused at once, which is what a runner that is down looks like.
-const gone = await new Promise((resolve) => {
-  const srv = createServer(() => {});
-  srv.listen(0, '127.0.0.1', () => resolve(srv));
-});
-const DEAD_PORT = gone.address().port;
-await new Promise((r) => gone.close(r));
+// A port with nothing on it: connecting to it is refused at once, which is what
+// a runner that is down looks like.
+const DEAD_PORT = await freePort();
 const DEAD_URL = `http://127.0.0.1:${DEAD_PORT}`;
 
 const machine = (name = 'devbox') => new RunnerMachine(name, {
@@ -298,25 +294,35 @@ test('/exec sin ninguna respuesta tras los tres intentos: RUNNER_OFFLINE y tres 
   } finally { await srv.close(); }
 });
 
-test('si el llamante aborta durante la espera, no hay más intentos y su error sale intacto', async () => {
+/** Every wait between attempts goes through `take(run, ms)` instead of the clock. The timers of `fetch` do not. */
+function ownWaits(t, take) {
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => (
+    new Error().stack.includes('runner-client.js') ? take(fn, ms) : real(fn, ms, ...args)));
+}
+
+test('si el llamante aborta durante la espera, no hay más intentos y su error sale intacto', async (t) => {
   forgetRunnerHealth();
   let conns = 0;
   const srv = await listening(null, (socket) => { conns += 1; socket.destroy(); });
   const w = offlineWatcher();
   try {
     const ctrl = new AbortController();
-    // El segundo intento cae a los ~300 ms y abre una espera de 1 s: aquí dentro.
-    const timer = setTimeout(() => ctrl.abort(), 450);
-    const started = Date.now();
-    const e = await machineAt(srv.url).fs.exists('/tmp', { signal: ctrl.signal }).then(() => null, (err) => err);
-    const elapsed = Date.now() - started;
-    clearTimeout(timer);
+    const waits = [];
+    // La segunda espera no acaba nunca por sí sola: solo el abort, que llega
+    // cuando ya ha empezado, puede despertarla.
+    ownWaits(t, (run, ms) => {
+      waits.push(ms);
+      setImmediate(waits.length === 1 ? run : () => ctrl.abort());
+    });
+    const stuck = new Promise((_, reject) => { setTimeout(() => reject(new Error('el abort no despierta la espera')), 60_000).unref(); });
+    const call = machineAt(srv.url).fs.exists('/tmp', { signal: ctrl.signal }).then(() => null, (err) => err);
+    const e = await Promise.race([call, stuck]);
+    assert.deepEqual(waits, [300, 1000]);
     assert.ok(e, 'la llamada abortada falla');
     assert.equal(e.name, 'AbortError', 'sale el error del abort del llamante, no el «fetch failed» del intento anterior');
     assert.notEqual(e.code, 'RUNNER_OFFLINE', 'y desde luego no una máquina declarada caída');
     assert.equal(conns, 2, 'no se intentó una tercera vez');
-    // El único testigo de que la espera despierta con el abort: si no, serían ~1300 ms.
-    assert.ok(elapsed < 800, `sale en cuanto se aborta, no al acabar la espera (tardó ${elapsed} ms)`);
     assert.equal(w.seen.length, 0, 'colgar el teléfono no es declarar la máquina caída');
     assert.equal(runnerHealth('devbox')?.online ?? null, null, 'ni se anota nada de su salud');
   } finally { w.stop(); await srv.close(); }
@@ -369,14 +375,14 @@ test('una caja que ya consta caída se pregunta una sola vez', async () => {
   } finally { await srv.close(); }
 });
 
-test('el peor caso con la conexión rechazada se queda muy por debajo de 4 s', async () => {
+test('el peor caso con la conexión rechazada solo espera 1,3 s entre los tres intentos', async (t) => {
   forgetRunnerHealth();
+  const waits = [];
+  ownWaits(t, (run, ms) => { waits.push(ms); setImmediate(run); });
   const m = machine();
-  const started = Date.now();
   const e = await m.fs.readFile('/tmp/x').then(() => null, (err) => err);
-  const elapsed = Date.now() - started;
   assert.equal(e?.code, 'RUNNER_OFFLINE');
-  assert.ok(elapsed < 4000, `tres intentos y dos esperas cortas: ${elapsed} ms`);
+  assert.deepEqual(waits, [300, 1000], 'tres intentos y dos esperas cortas; lo demás es lo que el sistema tarda en rechazar');
 });
 
 test('las sondas sin efectos también aguantan un parpadeo: /port/free y /fs/download', async () => {

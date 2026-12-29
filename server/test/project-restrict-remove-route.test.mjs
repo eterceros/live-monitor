@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTree, tempDir } from './teardown.mjs';
 
 /**
@@ -34,15 +34,6 @@ async function call(method, p, body) {
   try { parsed = JSON.parse(text); } catch { parsed = text; }
   return { status: res.status, body: parsed };
 }
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port: p } = srv.address();
-    srv.close(() => resolve(p));
-  });
-});
 
 const task = (issue, title) => ({
   issue, title, labels: [], url: `https://example.invalid/${issue}`,

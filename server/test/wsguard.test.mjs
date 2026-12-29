@@ -1,6 +1,7 @@
 import './isolate.mjs';
 // Heartbeat, tick and broadcast dedupe over real sockets. The silent and slow
-// peers are raw TCP clients: a `ws` client always answers pings.
+// peers are raw TCP clients: a `ws` client always answers pings. The intervals
+// pass when a test says so (`t.mock.timers`), so a slow machine changes nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -11,6 +12,11 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { startHeartbeat, startTick, createDedupe } from '../src/wsguard.js';
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+// Only for what never happens: compressing 32 MB takes a minute on a machine that keeps freezing.
+const until = async (what, ok) => {
+  for (const end = Date.now() + 300_000; !ok(); await sleep(5)) assert.ok(Date.now() < end, `never happened: ${what}`);
+};
+const clock = (t) => { t.mock.timers.enable({ apis: ['setInterval'] }); return t.mock.timers; };
 
 async function serve(t, options = {}) {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1', ...options });
@@ -29,39 +35,49 @@ async function rawPeer(t, wss, port, { deflate = false } = {}) {
     'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13',
     ...(deflate ? ['Sec-WebSocket-Extensions: permessage-deflate'] : []), '', ''].join('\r\n'));
   const [client] = await connected;
-  let closed = false;
-  client.on('close', () => { closed = true; });
-  return { socket, client, isClosed: () => closed };
+  // `terminate()` shows here at once; the `close` event comes later.
+  return { socket, client, isCut: () => client.readyState !== WebSocket.OPEN };
 }
 
 test('heartbeat: a client that answers stays, and stop() ends the pings', async (t) => {
   const { wss, port } = await serve(t);
+  const connected = once(wss, 'connection');
   const ws = new WebSocket(`ws://127.0.0.1:${port}`);
   let pings = 0;
   ws.on('ping', () => { pings += 1; });
-  await once(ws, 'open');
+  const [[client]] = await Promise.all([connected, once(ws, 'open')]);
+  const time = clock(t);
   const stop = startHeartbeat(wss, { intervalMs: 40 });
   t.after(stop);
-  await sleep(500);
+  for (let i = 1; i <= 10; i += 1) {
+    const pong = once(client, 'pong');
+    time.tick(40);
+    await pong;
+    assert.equal(pings, i);
+  }
   assert.equal(ws.readyState, WebSocket.OPEN);
-  assert.ok(pings >= 3, `pinged ${pings} times`);
   stop();
-  await sleep(60);
-  const seen = pings;
-  await sleep(150);
-  assert.equal(pings, seen);
+  time.tick(80); // no more: a heartbeat still alive would cut the client at 120
+  // Sent after any ping there was, so it arrives after it.
+  const last = once(ws, 'message');
+  client.send('last');
+  await last;
+  assert.equal(pings, 10);
 });
 
 test('heartbeat: an idle silent client goes after two missed pongs, not one', async (t) => {
   const { wss, port } = await serve(t);
   const peer = await rawPeer(t, wss, port);
   peer.socket.resume();
+  const time = clock(t);
   t.after(startHeartbeat(wss, { intervalMs: 200 }));
   // Ping at 200, first miss at 400, second at 600.
-  await sleep(480);
-  assert.equal(peer.isClosed(), false, 'one missed pong is not enough');
-  await sleep(500);
-  assert.equal(peer.isClosed(), true);
+  time.tick(400);
+  assert.equal(peer.isCut(), false, 'one missed pong is not enough');
+  const closed = once(peer.client, 'close');
+  time.tick(200);
+  assert.equal(peer.isCut(), true);
+  await closed;
 });
 
 /** 32 MB to a client that reads about 64 KB per 5 ms at most, with broadcasts piling up behind. */
@@ -72,12 +88,22 @@ async function slowDownload(t, { deflate, blind = false, ...heartbeat }) {
   peer.client.send(randomBytes(24 * 1024 * 1024).toString('base64'));
   let got = 0;
   peer.socket.on('data', (b) => { got += b.length; peer.socket.pause(); setTimeout(() => peer.socket.resume(), 5); });
+  const time = clock(t);
   t.after(startHeartbeat(wss, { intervalMs: 150, ...heartbeat }));
-  // They make `bufferedAmount` grow, not shrink.
-  const chatter = setInterval(() => { if (peer.client.readyState === WebSocket.OPEN) peer.client.send('x'.repeat(500)); }, 20);
-  t.after(() => clearInterval(chatter));
-  await sleep(1200);
-  assert.equal(peer.isClosed(), false, `cut after ${got} bytes`);
+  const interval = () => {
+    // They make `bufferedAmount` grow, not shrink.
+    for (let i = 0; i < 7; i += 1) peer.client.send('x'.repeat(500));
+    time.tick(150);
+    assert.equal(peer.isCut(), false, `cut after ${got} bytes`);
+  };
+  // Not a byte is out while it is compressed, however many intervals that takes.
+  for (let i = 0; i < (deflate ? 4 : 1); i += 1) interval();
+  // Two intervals without movement would cut it. The kernel asks for more once a
+  // third of its buffer (4 MB on Linux) is free: 2 MB each are always enough.
+  for (let i = 1; i <= 5; i += 1) {
+    await until('2 MB more', () => got >= i * 2 * 1024 * 1024);
+    interval();
+  }
   assert.ok(got < 24 * 1024 * 1024, 'the download was still going on');
 }
 
@@ -100,11 +126,14 @@ test('heartbeat: broadcasts with accents to a client that vanished are not progr
   const peer = await rawPeer(t, wss, port);
   peer.socket.pause();
   peer.client.send('x'.repeat(24 * 1024 * 1024)); // fills the kernel: the rest queues here
+  const time = clock(t);
   t.after(startHeartbeat(wss, { intervalMs: 80, minBytesPerSecond: 1e12 }));
-  const chatter = setInterval(() => { if (peer.client.readyState === WebSocket.OPEN) peer.client.send('ñandú — '.repeat(100)); }, 10);
-  t.after(() => clearInterval(chatter));
-  await sleep(900);
-  assert.equal(peer.isClosed(), true);
+  // Were they progress, it would never be cut.
+  await until('the cut', () => {
+    if (!peer.isCut()) peer.client.send('ñandú — '.repeat(100));
+    time.tick(80);
+    return peer.isCut();
+  });
 });
 
 test('heartbeat: a client that stops reading halfway is terminated', async (t) => {
@@ -112,9 +141,9 @@ test('heartbeat: a client that stops reading halfway is terminated', async (t) =
   const peer = await rawPeer(t, wss, port);
   peer.socket.pause();
   peer.client.send('x'.repeat(24 * 1024 * 1024));
+  const time = clock(t);
   t.after(startHeartbeat(wss, { intervalMs: 80, minBytesPerSecond: 1e12 }));
-  await sleep(900);
-  assert.equal(peer.isClosed(), true);
+  await until('the cut', () => { time.tick(80); return peer.isCut(); });
 });
 
 test('heartbeat: data already handed to the kernel buys time in proportion', async (t) => {
@@ -122,12 +151,13 @@ test('heartbeat: data already handed to the kernel buys time in proportion', asy
   const peer = await rawPeer(t, wss, port);
   peer.socket.resume();
   peer.client.send('x'.repeat(10_000)); // 1 s at 10 KB/s: ten intervals
+  await until('the kernel took it all', () => peer.client.bufferedAmount === 0);
+  const time = clock(t);
   t.after(startHeartbeat(wss, { intervalMs: 100, minBytesPerSecond: 10_000 }));
-  await sleep(700);
-  assert.equal(peer.client.bufferedAmount, 0);
-  assert.equal(peer.isClosed(), false);
-  await sleep(1000);
-  assert.equal(peer.isClosed(), true);
+  time.tick(1000);
+  assert.equal(peer.isCut(), false);
+  time.tick(700);
+  assert.equal(peer.isCut(), true);
 });
 
 test('heartbeat: a snapshot of 400 kB at 1 kB/s fits by default, and a dead client still goes', (t) => {
@@ -163,16 +193,15 @@ test('tick: every open client receives it until stop()', async (t) => {
   const got = [];
   ws.on('message', (b) => got.push(JSON.parse(String(b))));
   await once(ws, 'open');
+  const time = clock(t);
   const stop = startTick(wss, { intervalMs: 30 });
   t.after(stop);
-  await sleep(300);
-  assert.ok(got.length >= 2);
-  assert.deepEqual(got[0], { type: 'tick' });
+  time.tick(60);
   stop();
-  await sleep(50);
-  const seen = got.length;
-  await sleep(120);
-  assert.equal(got.length, seen);
+  time.tick(300);
+  for (const client of wss.clients) client.send('"last"');
+  await until('the last message', () => got.includes('last'));
+  assert.deepEqual(got, [{ type: 'tick' }, { type: 'tick' }, 'last']);
 });
 
 test('dedupe: only a real change counts, per key, until cleared', () => {

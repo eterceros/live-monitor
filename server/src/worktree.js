@@ -784,6 +784,8 @@ async function commitTree(machine, wtPath, { tree, parent, message, author = nul
   ], {
     cwd: wtPath,
     timeoutMs: GIT_WRITE.timeoutMs,
+    // The signer is git's child: on Windows it would outlive the timeout and hold the answer back.
+    killTree: true,
     env: {
       ...GIT_WRITE.env,
       ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_AUTHOR_DATE: author.date } : {}),

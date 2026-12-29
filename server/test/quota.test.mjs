@@ -55,12 +55,24 @@ test('«in 42 minutes» se toma tal cual, y «in 2 hours» también', () => {
 
 test('sin zona se lee en la hora de la máquina, y sigue dentro del tope', () => {
   const now = utc(12, 0);
-  const local = new Date(now);
-  const hour = (local.getHours() + 1) % 24;
-  const read = quota.parseResetTime(notice(`resets at ${hour}:15`), now);
-  assert.ok(read !== null, 'una hora de dentro de una hora se lee');
-  assert.equal(new Date(read).getHours(), hour);
-  assert.ok(read - now > 0 && read - now <= quota.MAX_RECONSTRUCTED_MS);
+  // La zona de la máquina se fija aquí: con una hora entera, con media, con un
+  // cuarto y con la medianoche entre el aviso y la reapertura.
+  const zones = { UTC: 13, 'America/La_Paz': 9, 'Asia/Kolkata': 18, 'Asia/Kathmandu': 18, 'Pacific/Noumea': 0 };
+  // Borrar la variable no devuelve a node la zona de antes: hay que nombrarla.
+  const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const { TZ } = process.env;
+  try {
+    for (const [zone, hour] of Object.entries(zones)) {
+      process.env.TZ = zone;
+      const read = quota.parseResetTime(notice(`resets at ${hour}:15`), now);
+      assert.ok(read !== null, `una hora de dentro de una hora se lee (${zone})`);
+      assert.equal(new Date(read).getHours(), hour, zone);
+      assert.ok(read - now > 0 && read - now <= 75 * 60_000, zone);
+    }
+  } finally {
+    process.env.TZ = own;
+    if (TZ === undefined) delete process.env.TZ;
+  }
 });
 
 test('lo que no se puede leer no se inventa', () => {

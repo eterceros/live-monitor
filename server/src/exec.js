@@ -297,6 +297,26 @@ function execute(fileOrCmd, args, shell, { cwd, onLine, timeoutMs, env, signal, 
   });
 }
 
+/**
+ * Calls `fn(code, signal)` once `child` has ended and its output has been read: Node may
+ * say 'exit' while the last lines are still in the pipe. What the process left running
+ * can hold that pipe open, so after `graceMs` it is called anyway.
+ */
+export function onceEnded(child, fn, graceMs = 1_000) {
+  child.once('exit', (code, signal) => {
+    let told = false;
+    const tell = () => {
+      if (told) return;
+      told = true;
+      clearTimeout(timer);
+      fn(code, signal);
+    };
+    // One more turn first: after a stall the timer is due before what is there to read.
+    const timer = setTimeout(() => setImmediate(tell), graceMs);
+    child.once('close', tell);
+  });
+}
+
 export function stripAnsi(s) {
   // eslint-disable-next-line no-control-regex
   return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');

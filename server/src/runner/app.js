@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { LocalMachine } from '../machine.js';
+import { onceEnded } from '../exec.js';
 import { captureTree, endCaptured } from '../holders.js';
 import { PROJECT_WORKTREE_DIR } from '../keys.js';
 import { readOwnUnit, unitFromCgroup } from '../systemd.js';
@@ -378,7 +379,7 @@ function serveClaude(ws, claudeCommand, hosting) {
       child.stderr.on('data', (b) => send({ stderr: b.toString('utf8') }));
       child.on('error', (e) => send({ error: e.message }));
       child.on('exit', endTree);
-      child.on('exit', (code, signal) => { send({ exit: { code, signal } }); ws.close(); });
+      onceEnded(child, (code, signal) => { send({ exit: { code, signal } }); ws.close(); });
     } else if (child && typeof msg.stdin === 'string') {
       child.stdin.write(msg.stdin);
     } else if (child && msg.end) {

@@ -19,6 +19,9 @@ settings.update({ autoStart: false });
 progressHooks.everyMs = 20;
 const WT = '/srv/hfsmon-test/wt';
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const until = async (what, ok) => {
+  for (const end = Date.now() + 60_000; !ok(); await sleep(2)) assert.ok(Date.now() < end, `never happened: ${what}`);
+};
 const answer = { resultText: `<proposal>${JSON.stringify({ points: [{ summary: 'a change', suggestion: 'do', reason: 'r', quote: 'q' }] })}</proposal>` };
 
 /** Every session started, held open until the test ends it. */
@@ -46,6 +49,13 @@ function request() {
 }
 const started = async (count) => { while (sessions.length < count) await sleep(2); };
 const seen = (cr) => cr.proposal.progress;
+/** Emits what `act` emits and waits for the announcement that carries it: `at` is when the last event came. */
+const announced = async (cr, act) => {
+  await sleep(5);   // so that `at` cannot be the same millisecond
+  const from = new Date().toISOString();
+  act();
+  await until('the announcement', () => seen(cr).at >= from);
+};
 const drain = async () => {
   for (const s of sessions) s.end();
   await decide.sessionsSettled();
@@ -78,25 +88,26 @@ test('progress follows the session, is throttled with a last call, and is gone w
   assert.ok(seen(cr).runningAt);
   assert.equal(seen(cr).estimateRough, true);
   await started(1);
-  await sleep(60);
-  assert.equal(seen(cr).stage, 'code');
+  await until('the session begins', () => seen(cr).stage === 'code');
 
   progressHooks.everyMs = 200;
   store.on('task', count);
   const [s] = sessions;
-  for (let i = 0; i < 30; i += 1) {
-    s.emit({ kind: 'tool', id: `r${i}`, name: 'Read', args: { file_path: `${WT}/src/f${i % 3}.js` } });
-    s.emit({ kind: 'tool_end', id: `r${i}`, ok: true });
-  }
-  s.emit({ kind: 'tool', id: 'g', name: 'Grep', args: { pattern: 'x'.repeat(200) } });
-  await sleep(350);
+  await announced(cr, () => {
+    for (let i = 0; i < 30; i += 1) {
+      s.emit({ kind: 'tool', id: `r${i}`, name: 'Read', args: { file_path: `${WT}/src/f${i % 3}.js` } });
+      s.emit({ kind: 'tool_end', id: `r${i}`, ok: true });
+    }
+    s.emit({ kind: 'tool', id: 'g', name: 'Grep', args: { pattern: 'x'.repeat(200) } });
+  });
   assert.ok(touches >= 1 && touches <= 2, `coalesced, got ${touches}`);
   assert.equal(seen(cr).filesRead, 3);
   assert.equal(seen(cr).activity.kind, 'search');
   assert.equal(seen(cr).activity.target.length, 80);
-  s.emit({ kind: 'tool', id: 'l', name: 'Glob', args: { pattern: `${WT}/src/*.js` } });
-  s.emit({ kind: 'text', text: 'Let me look further.' });
-  await sleep(350);
+  await announced(cr, () => {
+    s.emit({ kind: 'tool', id: 'l', name: 'Glob', args: { pattern: `${WT}/src/*.js` } });
+    s.emit({ kind: 'text', text: 'Let me look further.' });
+  });
   store.off('task', count);
   progressHooks.everyMs = 20;
   assert.deepEqual(seen(cr).activity, { kind: 'list', target: 'src/*.js' });
@@ -105,24 +116,21 @@ test('progress follows the session, is throttled with a last call, and is gone w
   // A silent answer streaming: every piece is a sign of life, and the mark may be split.
   assert.equal(s.partial, true);
   const quiet = seen(cr).at;
-  await sleep(30);
-  s.emit({ kind: 'chunk', start: true, parentId: null, text: null });
-  await sleep(60);
+  await announced(cr, () => s.emit({ kind: 'chunk', start: true, parentId: null, text: null }));
   assert.ok(seen(cr).at > quiet);
-  s.emit({ kind: 'chunk', parentId: 'sub', text: '<proposal>' });
-  await sleep(60);
+  await announced(cr, () => s.emit({ kind: 'chunk', parentId: 'sub', text: '<proposal>' }));
   assert.equal(seen(cr).stage, 'code', 'a subagent does not write the answer');
   let inherited = 'none';
   const look = () => { inherited = currentRunControl(); };
   store.on('task', look);
-  s.emit({ kind: 'chunk', parentId: null, text: 'Done. <prop' });
-  s.emit({ kind: 'chunk', parentId: null, text: 'osal>{' });
-  await sleep(60);
+  await announced(cr, () => {
+    s.emit({ kind: 'chunk', parentId: null, text: 'Done. <prop' });
+    s.emit({ kind: 'chunk', parentId: null, text: 'osal>{' });
+  });
   store.off('task', look);
   assert.equal(inherited, null, 'listeners run outside the session\'s control');
   assert.equal(seen(cr).stage, 'writing');
-  s.emit({ kind: 'tool', id: 'again', name: 'Grep', args: { pattern: 'x' } });
-  await sleep(60);
+  await announced(cr, () => s.emit({ kind: 'tool', id: 'again', name: 'Grep', args: { pattern: 'x' } }));
   assert.equal(seen(cr).stage, 'writing', 'only forward');
 
   const [sent] = stampRequests(task.changeRequests);
@@ -132,8 +140,7 @@ test('progress follows the session, is throttled with a last call, and is gone w
   // An answer that cannot be read: the second attempt keeps counting.
   s.end({ resultText: 'nonsense' });
   await started(2);
-  await sleep(250);
-  assert.equal(seen(cr).stage, 'code');
+  await until('the second attempt is announced', () => seen(cr).stage === 'code');
   assert.equal(seen(cr).activity, null);
   assert.equal(seen(cr).filesRead, 3);
 
@@ -147,7 +154,7 @@ test('the line is told, and a restart ends a stalled one or takes it out of the 
   const all = [request(), request(), request(), request()];
   for (const { task } of all) pipeline.pipelineHooks.review(task);
   await started(2);
-  await sleep(60);
+  await until('each one says where it is', () => all.every(({ cr }, i) => (i < 2 ? seen(cr).stage === 'code' : seen(cr).queueAhead === i - 2)));
   assert.deepEqual(all.map(({ cr }) => seen(cr).stage === 'queued'), [false, false, true, true]);
   assert.deepEqual([seen(all[2].cr).queueAhead, seen(all[3].cr).queueAhead], [0, 1]);
   assert.equal(seen(all[2].cr).runningAt, null);
@@ -157,8 +164,7 @@ test('the line is told, and a restart ends a stalled one or takes it out of the 
   const before = third.cr.proposal;
   decide.requestProposal(third.task.issue, third.cr.reviewId, { restart: true });
   assert.notEqual(third.cr.proposal, before);
-  await sleep(60);
-  assert.deepEqual([seen(all[3].cr).queueAhead, seen(third.cr).queueAhead], [0, 1]);
+  await until('the line moves', () => seen(all[3].cr).queueAhead === 0 && seen(third.cr).queueAhead === 1);
 
   // Running: its session is cut, the slot is free at once, its late answer is ignored.
   const first = all[0];

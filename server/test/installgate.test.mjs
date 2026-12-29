@@ -6,6 +6,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { installProblem, INSTALL_GATED_PHASES, SAFE_CONCURRENT } from '../src/installgate.js';
 
+// CPU time of this thread, not time on the clock: what else the machine runs does not count.
+const cpuOf = (fn) => {
+  const from = process.threadCpuUsage();
+  const value = fn();
+  const { user, system } = process.threadCpuUsage(from);
+  return { value, cpu: (user + system) / 1000 };
+};
+// The lines below take some 0.2 s; one that is read again at every word, minutes.
+const CPU_LIMIT = 5000;
+/** The answer when a cap stopped the reading, on any machine. Without the caps these lines get another one, or none ever. */
+const GAVE_UP = /no he podido/;
+
 const denied = [
   'npm ci',
   'npm install',
@@ -450,12 +462,10 @@ for (const command of unknownFlagAllowed) {
 
 test('a long whitespace-free line of assignment-like text is read in linear time', () => {
   for (const unit of ["'a=", ';a=', '(a=']) {
-    const line = unit.repeat(Math.ceil(100000 / unit.length)).slice(0, 100000) + ' npm ci';
-    const t0 = performance.now();
-    const verdict = installProblem(line);
-    const ms = performance.now() - t0;
-    console.log(`adversarial ${JSON.stringify(unit)}: ${ms.toFixed(1)} ms`);
-    assert.ok(ms < 500, `${JSON.stringify(unit)} took ${ms} ms`);
+    const line = unit.repeat(Math.ceil(400000 / unit.length)).slice(0, 400000) + ' npm ci';
+    const { value: verdict, cpu } = cpuOf(() => installProblem(line));
+    console.log(`adversarial ${JSON.stringify(unit)}: ${cpu.toFixed(1)} ms`);
+    assert.ok(cpu < CPU_LIMIT, `${JSON.stringify(unit)} took ${cpu} ms`);
     assert.equal(typeof verdict, 'string');
   }
 });
@@ -479,12 +489,10 @@ for (const command of wrapperRegressions) {
 test('long wrapper chains are read in bounded time and still refused', () => {
   for (const unit of ['sudo ', 'timeout 1 ', 'a=b env ']) {
     const line = unit.repeat(Math.ceil(100000 / unit.length)).slice(0, 100000) + ' npm ci';
-    const t0 = performance.now();
-    const verdict = installProblem(line);
-    const ms = performance.now() - t0;
-    console.log(`chain ${JSON.stringify(unit)}: ${ms.toFixed(1)} ms`);
-    assert.ok(ms < 500, `${JSON.stringify(unit)} took ${ms} ms`);
-    assert.equal(typeof verdict, 'string');
+    const { value: verdict, cpu } = cpuOf(() => installProblem(line));
+    console.log(`chain ${JSON.stringify(unit)}: ${cpu.toFixed(1)} ms`);
+    assert.match(verdict, GAVE_UP);
+    assert.ok(cpu < CPU_LIMIT, `${JSON.stringify(unit)} took ${cpu} ms`);
   }
 });
 
@@ -623,12 +631,10 @@ const slowLines = {
 };
 for (const [name, line] of Object.entries(slowLines)) {
   test(`a long chain stays fast and refused: ${name}`, () => {
-    const t0 = performance.now();
-    const verdict = installProblem(line);
-    const ms = performance.now() - t0;
-    console.log(`# ${name}: ${ms.toFixed(1)} ms`);
-    assert.notEqual(verdict, null);
-    assert.ok(ms < 500, `${name} took ${ms.toFixed(0)} ms`);
+    const { value: verdict, cpu } = cpuOf(() => installProblem(line));
+    console.log(`# ${name}: ${cpu.toFixed(1)} ms`);
+    assert.match(verdict, GAVE_UP);
+    assert.ok(cpu < CPU_LIMIT, `${name} took ${cpu} ms`);
   });
 }
 
@@ -642,24 +648,23 @@ test('more unknown-flag candidates than the cap fail closed', () => {
 // exponential. The budget makes the worst case a fast, fail-closed answer.
 const BUDGET_WRAPPERS = ['nice -Z ', 'time -Z ', 'nohup -Z ', 'sudo -Z ', 'env -Z ', 'xargs -Z '];
 const timed = (line) => {
-  const t0 = performance.now();
-  const verdict = installProblem(line);
-  const ms = performance.now() - t0;
-  console.log(`# ${line.slice(0, 24).trim()}... (${line.length} chars): ${ms.toFixed(1)} ms`);
-  return { verdict, ms };
+  const { value: verdict, cpu } = cpuOf(() => installProblem(line));
+  console.log(`# ${line.slice(0, 24).trim()}... (${line.length} chars): ${cpu.toFixed(1)} ms`);
+  return { verdict, cpu };
 };
 for (const wrapper of BUDGET_WRAPPERS) {
   test(`repeated unknown flags stay fast: ${wrapper}`, { timeout: 5000 }, () => {
     const tenKb = wrapper.repeat(Math.ceil(10240 / wrapper.length)) + 'ls';
     for (const line of [wrapper.repeat(22) + 'ls', wrapper.repeat(40) + 'ls', tenKb]) {
-      const { ms } = timed(line);
-      assert.ok(ms < 500, `${wrapper.trim()} x${line.length} chars took ${ms.toFixed(0)} ms`);
+      const { verdict, cpu } = timed(line);
+      assert.match(verdict, GAVE_UP);
+      assert.ok(cpu < CPU_LIMIT, `${wrapper.trim()} x${line.length} chars took ${cpu} ms`);
     }
   });
   test(`repeated unknown flags before an install are refused, fast: ${wrapper}`, { timeout: 5000 }, () => {
-    const { verdict, ms } = timed(wrapper.repeat(40) + 'npm ci');
+    const { verdict, cpu } = timed(wrapper.repeat(40) + 'npm ci');
     assert.notEqual(verdict, null);
-    assert.ok(ms < 500, `${wrapper.trim()} took ${ms.toFixed(0)} ms`);
+    assert.ok(cpu < CPU_LIMIT, `${wrapper.trim()} took ${cpu} ms`);
   });
   test(`a short line keeps its verdict: ${wrapper}`, { timeout: 5000 }, () => {
     assert.equal(installProblem(`${wrapper}ls`), null);
