@@ -2,18 +2,18 @@
 // as its own process against a throwaway checkout: a bare origin and a clone
 // that plays the board's. `systemctl` and `npm` on PATH are fakes. The fake
 // `systemctl --user start` launches a tiny HTTP server that plays the board
-// on the port the script health-checks, `stop` kills it, `is-active` asks for
-// its PID. Nothing here reaches the real user manager, npm or a live board.
+// on the port the script health-checks, `stop` kills it, `is-active` looks for
+// that very process. Nothing here reaches the real user manager, npm or a live board.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:net';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from './teardown.mjs';
+import { freePort } from './free-port.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'upgrade-local.mjs');
 const WORK = tempDir('hfsmon-upgrade-local-');
@@ -56,24 +56,38 @@ const FAKE = process.env.FAKE_DIR;
 const args = process.argv.slice(2).filter((a) => a !== '--user');
 appendFileSync(FAKE + '/calls.log', 'systemctl ' + args.join(' ') + '\\n');
 const pidFile = FAKE + '/board.pid';
-const alive = () => { try { const p = Number(readFileSync(pidFile, 'utf8')); process.kill(p, 0); return p; } catch { return 0; } };
+// When a process started, or null once it has ended (a zombie has too): after the name,
+// the state is field 3 of its stat and the start field 22.
+const startOf = (pid) => {
+  try {
+    const fields = readFileSync('/proc/' + pid + '/stat', 'utf8').split(') ').pop().split(' ');
+    return fields[0] === 'Z' ? null : fields[19];
+  } catch { return null; }
+};
+// The board's pid while that pid is still the process started here, or 0.
+const running = () => {
+  if (!existsSync(pidFile)) return 0;
+  const [pid, start] = readFileSync(pidFile, 'utf8').split(' ');
+  return startOf(pid) === start ? Number(pid) : 0;
+};
 const startBoard = () => {
   const child = spawn(process.execPath, [FAKE + '/board.mjs', process.env.FAKE_PORT, process.env.FAKE_ROOT], { detached: true, stdio: 'ignore' });
   child.unref();
-  writeFileSync(pidFile, String(child.pid));
+  writeFileSync(pidFile, child.pid + ' ' + startOf(child.pid));
 };
 const stopBoard = () => {
-  const p = alive();
+  const p = running();
   if (!p) return;
+  // flaky-ok: just seen to be the process that was started, by its start time
   process.kill(p, 'SIGTERM');
   const until = Date.now() + 5000;
-  while (alive() && Date.now() < until) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); }
+  while (running() && Date.now() < until) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); }
   rmSync(pidFile, { force: true });
 };
 switch (args[0]) {
-  case 'is-active': console.log(alive() ? 'active' : 'inactive'); process.exit(alive() ? 0 : 3);
+  case 'is-active': { const p = running(); console.log(p ? 'active' : 'inactive'); process.exit(p ? 0 : 3); }
   case 'stop': if (existsSync(FAKE + '/stop-fails')) { console.error('Failed to stop'); process.exit(1); } stopBoard(); break;
-  case 'start': if (!alive()) startBoard(); break;
+  case 'start': if (!running()) startBoard(); break;
   case 'restart': stopBoard(); startBoard(); break;
   // The runner's MainPID, as the test declared it; unknown units have none.
   case 'show': { const f = FAKE + '/main-' + args[args.length - 1]; console.log(existsSync(f) ? readFileSync(f, 'utf8') : '0'); break; }
@@ -118,13 +132,6 @@ if (args[0] === 'ci') {
 let port;
 let n = 0;
 const repos = {};
-
-async function freePort() {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-  });
-}
 
 /**
  * A fresh origin and board checkout: the board at OLD, installed and built;
@@ -407,12 +414,18 @@ test('install: an SDK on disk that is not the target is installed even with the 
   assert.ok(calls().includes('npm ci @server'));
 });
 
+/** Resolves when `child` prints for the first time. */
+const spoke = (child) => new Promise((resolve, reject) => {
+  child.stdout.once('data', resolve);
+  child.once('exit', () => reject(new Error('it ended before it said anything')));
+});
+
 test('install: another process started from server/ is warned about, not restarted', linuxOnly, async () => {
   const s = await scenario();
   // Plays the runner: started from server/, idle (no claude below it).
-  const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: path.join(s.board, 'server'), stdio: 'ignore' });
+  const runner = spawn(process.execPath, ['-e', "console.log('up'); setInterval(() => {}, 1000)"], { cwd: path.join(s.board, 'server'), stdio: ['ignore', 'pipe', 'ignore'] });
   try {
-    await new Promise((r) => setTimeout(r, 200));
+    await spoke(runner);
     const r = await runScript(s);
     assert.equal(r.code, 0, r.out);
     const install = jobOf(s).steps.find((x) => x.name === 'laptop_install');
@@ -453,15 +466,16 @@ const scheduled = () => calls().filter((l) => l.startsWith('systemd-run '));
  * the fake systemctl, with one child process when `busy`.
  */
 async function withRunner(s, { busy = false }, fn) {
-  const code = busy
-    ? "require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: require('node:os').tmpdir(), stdio: 'ignore' }); setInterval(() => {}, 1000)"
-    : 'setInterval(() => {}, 1000)';
-  const runner = spawn(process.execPath, ['-e', code], { cwd: path.join(s.board, 'server'), stdio: 'ignore', detached: true });
+  const code = `${busy
+    ? "require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: require('node:os').tmpdir(), stdio: 'ignore' });"
+    : ''} console.log('up'); setInterval(() => {}, 1000)`;
+  const runner = spawn(process.execPath, ['-e', code], { cwd: path.join(s.board, 'server'), stdio: ['ignore', 'pipe', 'ignore'], detached: true });
   writeFileSync(path.join(FAKE, `main-${RUNNER_UNIT}`), String(runner.pid));
   try {
-    await new Promise((r) => setTimeout(r, 400));
+    await spoke(runner);
     await fn(runner);
   } finally {
+    // flaky-ok: a group of ours, whose processes only end here
     try { process.kill(-runner.pid, 'SIGKILL'); } catch { /* gone */ }
     rmSync(path.join(FAKE, `main-${RUNNER_UNIT}`), { force: true });
   }

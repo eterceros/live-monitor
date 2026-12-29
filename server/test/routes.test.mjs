@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTree } from './teardown.mjs';
 
 /**
@@ -49,16 +49,6 @@ async function call(method, p, body) {
   try { parsed = JSON.parse(text); } catch { parsed = text; }
   return { status: res.status, body: parsed };
 }
-
-/** Un puerto libre, pedido al sistema y devuelto en el acto. */
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port: p } = srv.address();
-    srv.close(() => resolve(p));
-  });
-});
 
 const task = (issue, title, over = {}) => ({
   issue, title, labels: [], url: `https://example.invalid/${issue}`,

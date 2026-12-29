@@ -159,10 +159,14 @@ export async function captureTree(pid) {
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const signal = (pid, name) => { try { process.kill(pid, name); } catch { /* gone, or not ours to end */ } };
 
-/** SIGTERM, a moment, SIGKILL. On Windows either one ends the process at once. */
+/**
+ * SIGTERM, a moment, SIGKILL. On Windows the first one already ends the process at once,
+ * and its pid may be another process's a moment later: there is no second one there.
+ */
 async function endPids(pids) {
   for (const pid of pids) signal(pid, 'SIGTERM');
   for (let i = 0; i < 10 && pids.some(alive); i += 1) await sleep(50);
+  if (process.platform === 'win32') return;
   for (const pid of pids.filter(alive)) signal(pid, 'SIGKILL');
 }
 

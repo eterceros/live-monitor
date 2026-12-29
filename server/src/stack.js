@@ -640,7 +640,7 @@ export function startStack(issue) {
       await task.onFailure?.().catch(() => {});
       if (task.stack) await recordComposeProjects(task, machine);
       if (!cleanupFailed && task.stack) await runPendingStops(task, log).catch(() => {});
-      await stopProcesses(key);
+      await stopProcesses(key, machine, task.stack?.services, log);
       // A port taken for a service that never got to start has no record to be
       // released by when the stack is stopped.
       releasePorts(machine, Object.entries(ports).filter(([name]) => !task.stack?.services?.[name]).map(([, port]) => port));
@@ -911,11 +911,14 @@ async function stillOurs(task, name, svc) {
  * processes the board itself started, checked by pid and start time.
  */
 async function stopOrphans(machine, services, held, log) {
+  const ended = [];
   for (const [name, svc] of Object.entries(services ?? {})) {
     if (held.includes(name) || svc.exited || !(await ownProcessAlive(machine, svc))) continue;
     log(`stopping ${svc.label ?? name} (PID ${svc.process.pid}), left running by an earlier board`);
     await machine.daemon.kill(svc.process.pid);
+    ended.push(svc);
   }
+  await portsLetGo(machine, ended, log);
 }
 
 /**
@@ -923,7 +926,7 @@ async function stopOrphans(machine, services, held, log) {
  * looks more often: it tells the person the seconds), and how much longer the
  * other services of a trial are waited for once one of them ended.
  */
-export const stackHooks = { pollMs: 3000, trialPollMs: 500, trialRestMs: 30_000, containersMs: 2000, stopGraceMs: 5000, portRetryMs: 500 };
+export const stackHooks = { pollMs: 3000, trialPollMs: 500, trialRestMs: 30_000, containersMs: 2000, stopGraceMs: 5000, portRetryMs: 500, portGoneMs: 10_000 };
 
 /** Whether a service ended while it should be up: a launcher with a `stopCommand` may exit 0. */
 const died = (svc, spec) => Boolean(svc?.failed) || Boolean(svc?.exited) && !(spec.stopCommand !== undefined && svc.exitCode === 0);
@@ -1144,13 +1147,38 @@ async function freeWorktree(task, machine, log, stack) {
   return found.length;
 }
 
+/**
+ * Waits until nothing holds the ports of services that were just ended. The end of
+ * a kill is not that moment: Windows closes a process's sockets after `taskkill`
+ * has returned (its pid already reads as gone), and a runner's `kill` only sends
+ * the order. So the port itself is asked, up to `stackHooks.portGoneMs`.
+ */
+async function portsLetGo(machine, all, log) {
+  const services = all.filter((svc) => Number.isInteger(svc.port));
+  if (!services.length) return;
+  const waiting = new Set(services);
+  const ctl = new AbortController();
+  const gone = Promise.all(services.map(async (svc) => {
+    try {
+      while (!ctl.signal.aborted && !(await machine.portFree(svc.port))) await sleep(50);
+    } catch { /* a machine that does not answer: nothing to wait for */ }
+    waiting.delete(svc);
+  }));
+  await Promise.race([gone, sleep(stackHooks.portGoneMs, undefined, { signal: ctl.signal }).catch(() => {})]);
+  for (const svc of waiting) log(`⚠️ ${svc.label}: port ${svc.port} is still in use after stopping it`);
+  ctl.abort();
+}
+
 /** @param {string} key a composite task key, never a bare issue number. */
-async function stopProcesses(key) {
+async function stopProcesses(key, machine, services, log) {
   const procs = children.get(key) ?? {};
   children.delete(key);
+  // Read before the kill, which marks them all: the port of one that had already ended may be somebody else's.
+  const live = Object.keys(procs).map((name) => services?.[name]).filter((svc) => svc && !svc.exited);
   // Waits for every tree to die: a port or a file is not free until it has.
   // `kill` may be sync (a runner handle) or async; a throw is a gone process.
   await Promise.allSettled(Object.values(procs).map((handle) => Promise.resolve().then(() => handle.kill())));
+  await portsLetGo(machine, live, log);
 }
 
 /**
@@ -1254,7 +1282,7 @@ export async function stopStack(issue) {
     // runs first, and also after a restart, when `children` is empty.
     const failures = await runPendingStops(task, log);
     const held = Object.keys(children.get(key) ?? {});
-    await stopProcesses(key);
+    await stopProcesses(key, machine, task.stack.services, log);
     await stopOrphans(machine, task.stack.services, held, log);
     // And anything left from before a restart, which `children` cannot know about.
     // `stackOrNull`: stopping is cleanup, and it has to work for a task whose

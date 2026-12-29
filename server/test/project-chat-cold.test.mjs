@@ -5,9 +5,9 @@ import {
   readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, rmSync, utimesSync, renameSync,
 } from 'node:fs';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { DATA_DIR } from './isolate.mjs';
+import { freePort } from './free-port.mjs';
 import { removeTreeReported, tempDir } from './teardown.mjs';
 import { readTasksFileMerged } from '../src/splitfmt.js';
 import { coldPath, coldChatDir, coldHolderDir, DETAIL_FIELDS, finishedAt } from '../src/coldstore.js';
@@ -978,12 +978,6 @@ async function call(method, p, body) {
   try { parsed = JSON.parse(text); } catch { parsed = text; }
   return { status: res.status, body: parsed };
 }
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); });
-});
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const OLD = Date.now() - 3 * DAY;

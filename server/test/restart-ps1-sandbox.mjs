@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
-import { WIN, REPO, delay, alive, waitFor, answers, cleanEnv } from './ps1-common.mjs';
+import {
+  WIN, REPO, BOARD_CONTROL, STOP_FILE, alive, killTree, waitFor, answers, cleanEnv, stopStartedBoard,
+} from './ps1-common.mjs';
 
 /**
  * restart.ps1 and stop.ps1 run for real inside a throwaway copy of the repo
@@ -15,14 +17,13 @@ import { WIN, REPO, delay, alive, waitFor, answers, cleanEnv } from './ps1-commo
  * live board's stacks, and nothing here may touch a process it did not start.
  */
 
-export { alive, answers, freePort, waitFor } from './ps1-common.mjs';
+export { answers, freePort, gone, running, waitFor, whoami } from './ps1-common.mjs';
 
 export const SANDBOX_ROOT = process.env.HFSMON_RESTART_SANDBOX || path.join(os.tmpdir(), 'hfsmon-restart-sandbox');
 export const SKIP = WIN ? false : 'solo Windows';
 export const SWEEP = ['-PortFrom', '1', '-PortTo', '0'];
 
-export const FAKE_BOARD = `
-const http = require('http');
+export const FAKE_BOARD = `${BOARD_CONTROL}const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const root = path.resolve(__dirname, '..', '..');
@@ -33,6 +34,7 @@ if (cfg.dies) { console.error('boom: fake board refuses to start'); process.exit
 // Alive but silent for a while, then dead: the case restart's own fail-fast catches.
 if (cfg.dieAfterMs) { setTimeout(() => { console.error('boom: fake board died late'); process.exit(1); }, cfg.dieAfterMs); return; }
 const srv = http.createServer((req, res) => {
+  if (__whoami(req, res)) return;
   if (req.url.startsWith('/api/upgrade')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"job":null}');
@@ -58,7 +60,8 @@ export const readPid = (ctx) => {
 };
 
 export function makeSandbox(name, port, config = {}, npmExit = 0) {
-  const dir = path.join(SANDBOX_ROOT, `${Date.now().toString(36)}-${name}`);
+  fs.mkdirSync(SANDBOX_ROOT, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(SANDBOX_ROOT, `${name}-`));
   const repo = path.join(dir, 'repo');
   const tools = path.join(dir, 'tools');
   for (const d of [repo, tools, path.join(repo, 'server', 'src'), path.join(repo, 'server', 'node_modules'),
@@ -80,10 +83,7 @@ export async function cleanup(ctx) {
   for (const c of ctx.children) {
     try { c.kill(); } catch { /* already gone */ }
   }
-  const pid = readPid(ctx);
-  // Own pid file in a sandbox this test created: the board it names is ours.
-  if (pid && alive(pid)) { try { process.kill(pid); } catch { /* gone */ } }
-  await delay(300);
+  await stopStartedBoard(ctx.repo);
   // A handle may linger; the next run uses a new folder.
   await removeTreeReported('restart-ps1', ctx.dir, { tolerate: true, timeoutMs: 3000 });
 }
@@ -117,7 +117,12 @@ export function runPiped(ctx, script, args, timeoutMs = 300_000) {
     let output = '';
     child.stdout.on('data', (d) => { output += d; });
     child.stderr.on('data', (d) => { output += d; });
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`${script} did not close its pipes in ${timeoutMs} ms:\n${output}\n${workerState(ctx)}`)); }, timeoutMs);
+    const timer = setTimeout(() => {
+      const state = workerState(ctx);   // before anything here is ended
+      try { fs.writeFileSync(path.join(ctx.repo, STOP_FILE), ''); } catch { /* no sandbox left */ }
+      killTree(child);
+      reject(new Error(`${script} did not close its pipes in ${timeoutMs} ms:\n${output}\n${state}`));
+    }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, output, ms: Date.now() - t0 }); });
   });

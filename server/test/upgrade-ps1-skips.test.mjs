@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  answers, delay, SDK, SKIP, BOOTSTRAP, git, makeSandbox, spawnNode, cleanup, readJob, stepStates,
+  answers, SDK, SKIP, BOOTSTRAP, git, makeSandbox, spawnNode, cleanup, readJob, stepStates,
   npmInstalls, readRepo, claudeInstalls, runUpgrade, pushToOrigin, prepareSandboxes,
 } from './upgrade-ps1-sandbox.mjs';
 
@@ -38,7 +38,6 @@ describe('upgrade.ps1 en un repo de prueba: pasos que se omiten o abortan', { sk
       fs.mkdirSync(holdDir, { recursive: true });
       fs.writeFileSync(path.join(holdDir, 'hold.js'), 'setInterval(() => {}, 1000);\n');
       const holder = spawnNode(ctx, [path.join(holdDir, 'hold.js')]);
-      await delay(300);
       const headBefore = git(ctx.repo, ctx.env, 'rev-parse', 'HEAD');
       const pkgBefore = readRepo(ctx, 'server/package.json');
 

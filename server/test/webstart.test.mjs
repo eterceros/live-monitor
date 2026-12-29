@@ -333,11 +333,12 @@ test('odd manifests and hostile text: an answer, and in time', async () => {
     const body = text.repeat(Math.floor(190_000 / text.length));
     const from = Date.now();
     await propose({ ...WEB, 'web/vite.config.ts': body, 'web/src/a.ts': body, 'web/.env': body, 'api/main.py': body });
+    // flaky-ok: it takes 0.1 s, a hundredth of the limit; an expression that backtracks over 190 KB takes minutes
     assert.ok(Date.now() - from < 10_000, `${JSON.stringify(text)} took ${Date.now() - from} ms`);
   }
   const from = Date.now();
   await propose({ ...WEB, 'package.json': { workspaces: [`${'*a'.repeat(40)}!`] } });
-  assert.ok(Date.now() - from < 10_000);
+  assert.ok(Date.now() - from < 10_000); // flaky-ok: as above; that glob has 40 stars to backtrack over
   const big = await propose({ ...WEB, 'web/src/big.ts': 'x'.repeat(600_000) });
   assert.deepEqual([big.level, big.cut], ['needs_ai', 'files'], 'a look that did not finish is not ready');
 });

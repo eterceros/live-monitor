@@ -6,8 +6,8 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTree, tempDir } from './teardown.mjs';
 
 /**
@@ -23,15 +23,6 @@ let port;
 let child;
 
 const url = (p) => `http://127.0.0.1:${port}${p}`;
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port: p } = srv.address();
-    srv.close(() => resolve(p));
-  });
-});
 
 before(async () => {
   dir = tempDir('hfsmon-flushroute-');

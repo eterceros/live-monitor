@@ -1,13 +1,16 @@
 import './isolate.mjs';   // primero: aisla el directorio de datos
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { LocalMachine, machines, machineOf, registerRunnerClient, closeZenProxy, registerZenProxyFactory } from '../src/machine.js';
 import { config } from '../src/config.js';
-import { run } from '../src/exec.js';
+import { run, onceEnded } from '../src/exec.js';
+import { fakeChild } from './fake-child.mjs';
+import { lifeline } from './lifeline.mjs';
 
 /**
  * `LocalMachine` is where the board's assumptions about "here" now live, in
@@ -57,73 +60,91 @@ test('el env que se pasa se suma al de la máquina, nunca lo sustituye', async (
   assert.equal(r.ok, true, 'git sigue encontrándose con un env parcial');
 });
 
-/** Resolves true once `pid` no longer exists, false if it outlives `ms`. */
-async function goneWithin(pid, ms) {
-  const until = Date.now() + ms;
-  for (;;) {
-    try { process.kill(pid, 0); } catch { return true; }
-    if (Date.now() > until) return false;
-    await new Promise((r) => setTimeout(r, 20));
-  }
+/** Processes that never end by themselves: that they did is because `run` killed them. */
+async function endless(t) {
+  const life = await lifeline();
+  t.after(() => life.close());
+  return life;
 }
+// A kill that does not work must fail the test, not leave it waiting.
+const LIMIT = { timeout: 60_000 };
+// The background node is a grandchild: only a process-group kill reaches it.
+const inBackground = (life) => ['-c', '"$0" -e "$1" & wait', process.execPath, life.code()];
 
-test('abortar la señal mata el comando y resuelve con -3, sin rechazar', async () => {
+test('abortar la señal mata el comando y resuelve con -3, sin rechazar', LIMIT, async (t) => {
+  const life = await endless(t);
   const ac = new AbortController();
-  const t0 = Date.now();
-  setTimeout(() => ac.abort(), 100);
-  const r = await run(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { signal: ac.signal });
+  const running = run(process.execPath, ['-e', life.code()], { signal: ac.signal });
+  await life.up();
+  ac.abort();
+  const r = await running;
   assert.equal(r.ok, false);
   assert.equal(r.code, -3);
   assert.match(r.stderr, /aborted/);
-  assert.ok(Date.now() - t0 < 2000, 'muy por debajo de 2 s');
+  await life.gone();
 });
 
-test('una señal ya abortada resuelve con -3 enseguida', async () => {
-  const t0 = Date.now();
-  const r = await run(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { signal: AbortSignal.abort() });
+test('una señal ya abortada resuelve con -3 sin esperar al comando', LIMIT, async (t) => {
+  const life = await endless(t);
+  const r = await run(process.execPath, ['-e', life.code()], { signal: AbortSignal.abort() });
   assert.equal(r.ok, false);
   assert.equal(r.code, -3);
-  assert.ok(Date.now() - t0 < 2000);
 });
 
-// The background `sleep` is a grandchild: only a process-group kill reaches it.
-test('abortar mata también lo que el comando lanzó', { skip: process.platform === 'win32' }, async () => {
+test('abortar mata también lo que el comando lanzó', { ...LIMIT, skip: process.platform === 'win32' }, async (t) => {
+  const life = await endless(t);
   const ac = new AbortController();
-  let pid = null;
-  const r = await run('sh', ['-c', 'sleep 30 & echo $!; wait'], {
-    signal: ac.signal,
-    onLine: (l) => { if (pid === null) { pid = Number(l); ac.abort(); } },
-  });
-  assert.equal(r.code, -3);
-  assert.ok(pid > 0);
-  assert.equal(await goneWithin(pid, 2000), true, 'el sleep nieto ha muerto');
+  const running = run('sh', inBackground(life), { signal: ac.signal });
+  await life.up();
+  ac.abort();
+  assert.equal((await running).code, -3);
+  await life.gone();
 });
 
 // On Windows only with `killTree`: a browser, for one, is a process of its own.
-test('con killTree, abortar mata también en Windows lo que el comando lanzó', async () => {
+test('con killTree, abortar mata también en Windows lo que el comando lanzó', LIMIT, async (t) => {
+  const life = await endless(t);
   const ac = new AbortController();
-  let pid = null;
-  const code = "const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }); console.log(c.pid); setTimeout(() => {}, 30000)";
-  const r = await run(process.execPath, ['-e', code], {
-    signal: ac.signal,
-    killTree: true,
-    onLine: (l) => { if (pid === null) { pid = Number(l); ac.abort(); } },
-  });
-  assert.equal(r.code, -3);
-  assert.ok(pid > 0);
-  assert.equal(await goneWithin(pid, 2000), true, 'el nieto ha muerto');
+  const code = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(life.code())}], { stdio: 'ignore' }); ${life.code()}`;
+  const running = run(process.execPath, ['-e', code], { signal: ac.signal, killTree: true });
+  await life.up(2);
+  ac.abort();
+  assert.equal((await running).code, -3);
+  await life.gone();   // the grandchild too
 });
 
-test('el timeout mata también lo que el comando lanzó', { skip: process.platform === 'win32' }, async () => {
-  let pid = null;
-  const r = await run('sh', ['-c', 'sleep 30 & echo $!; wait'], {
-    timeoutMs: 300,
-    onLine: (l) => { if (pid === null) pid = Number(l); },
-  });
+test('el timeout mata también lo que el comando lanzó', { ...LIMIT, skip: process.platform === 'win32' }, async (t) => {
+  const life = await endless(t);
+  // The 300 ms pass once the grandchild is there, however long it takes to start.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const running = run('sh', inBackground(life), { timeoutMs: 300 });
+  await life.up();
+  t.mock.timers.tick(300);
+  const r = await running;
   assert.equal(r.code, -2);
   assert.match(r.stderr, /timeout after 300ms/);
-  assert.ok(pid > 0);
-  assert.equal(await goneWithin(pid, 2000), true, 'el sleep nieto ha muerto');
+  await life.gone();
+});
+
+test('un proceso se da por terminado cuando su salida ya se leyó, o tras un momento si algo la retiene', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setImmediate'] });
+  const told = [];
+  const child = new EventEmitter();
+  onceEnded(child, (...how) => told.push(how), 1_000);
+  child.emit('exit', 3, null);
+  assert.deepEqual(told, [], 'the last lines may still be in the pipe');
+  child.emit('close', 3, null);
+  assert.deepEqual(told, [[3, null]]);
+
+  const held = new EventEmitter();
+  onceEnded(held, (...how) => told.push(how), 1_000);
+  held.emit('exit', null, 'SIGTERM');
+  t.mock.timers.tick(999);
+  assert.equal(told.length, 1);
+  t.mock.timers.tick(2);
+  held.emit('close');
+  assert.deepEqual(told[1], [null, 'SIGTERM']);
+  assert.equal(told.length, 2, 'only once');
 });
 
 test('fs: existe, lee, escribe, lista, copia, borra, y tail devuelve el final', async () => {
@@ -170,6 +191,16 @@ test('un demonio: pid, líneas, salida y kill', async () => {
   const { pid, code } = await exited;
   assert.ok(pid > 0);
   assert.ok(code === null || typeof code === 'number');
+});
+
+test('a daemon that ends with its last line still in the pipe: the line first, then the exit', (t) => {
+  const child = fakeChild(t, 'last-line');
+  const seen = [];
+  const h = new LocalMachine('here').daemon.spawn('a-service', { cwd: tmpdir(), args: ['last-line'] });
+  h.on('line', (l) => seen.push(l));
+  h.on('exit', (code) => seen.push({ exit: code }));
+  child.endWithTextInThePipe(3, 'why it ended\n');
+  assert.deepEqual(seen, ['why it ended', { exit: 3 }]);
 });
 
 test('info dice dónde está el home, que es donde viven los transcripts de Claude', async () => {

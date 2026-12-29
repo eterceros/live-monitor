@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import {
-  alive, freePort, waitFor, SKIP, LISTENER, makeSandbox, startListener, runStop, cleanup, sweepOne,
-  put,
+  freePort, gone, waitFor, SKIP, LISTENER, makeSandbox, startListener, runStop, cleanup, sweepOne, put, running,
 } from './stop-ps1-sandbox.mjs';
 
 describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () => {
@@ -23,7 +22,7 @@ describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () 
       const kept = await runStop(ctx, ['-PortFrom', String(foreignPort), '-PortTo', String(foreignPort)]);
       assert.equal(kept.code, 0, kept.output);
       assert.match(kept.output, /NO se toca/);
-      assert.ok(alive(foreign.pid), `the foreign process survived:\n${kept.output}`);
+      assert.ok(running(foreign), `the foreign process survived:\n${kept.output}`);
       // 2. One whose command line is under the board's folder: closed.
       const ownPort = await freePort();
       const own = startListener(ctx, path.join(ctx.repo, 'helper', 'listen.js'), ctx.repo, ownPort);
@@ -31,7 +30,7 @@ describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () 
       const swept = await runStop(ctx, ['-PortFrom', String(ownPort), '-PortTo', String(ownPort)]);
       assert.equal(swept.code, 0, swept.output);
       assert.match(swept.output, /cerrando/);
-      assert.ok(await waitFor(() => !alive(own.pid), 5000), `the board's own listener was closed:\n${swept.output}`);
+      assert.ok(await waitFor(() => gone(own), 5000), `the board's own listener was closed:\n${swept.output}`);
     } finally { await cleanup(ctx); }
   });
 });

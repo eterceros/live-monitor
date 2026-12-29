@@ -291,14 +291,15 @@ export class RunnerMachine {
   }
 
   // --- the interface --------------------------------------------------------
-  exec(file, args, { cwd, env, onLine, timeoutMs, signal } = {}) {
-    return this.#streamed('/exec', { file, args, cwd, env, timeoutMs }, onLine, signal);
+  // `killTree`: an older runner ignores it, and on Windows ends only the command itself.
+  exec(file, args, { cwd, env, onLine, timeoutMs, signal, killTree } = {}) {
+    return this.#streamed('/exec', { file, args, cwd, env, timeoutMs, killTree }, onLine, signal);
   }
 
   // An older runner does not know `passEnv` and gives the command its whole
   // environment; `withheldEnv` is how the board finds out.
-  shell(command, { cwd, env, onLine, timeoutMs, signal, passEnv } = {}) {
-    return this.#streamed('/shell', { command, cwd, env, timeoutMs, passEnv }, onLine, signal);
+  shell(command, { cwd, env, onLine, timeoutMs, signal, killTree, passEnv } = {}) {
+    return this.#streamed('/shell', { command, cwd, env, timeoutMs, killTree, passEnv }, onLine, signal);
   }
 
   /** As the local machine's; throws on a runner that does not hold anything back yet. */

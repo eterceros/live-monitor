@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTree, tempDir } from './teardown.mjs';
 
 /**
@@ -27,15 +27,6 @@ const SKIP = lanAddress ? false : 'no non-loopback IPv4 address on this machine'
 
 const dirs = [];
 const children = [];
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port } = srv.address();
-    srv.close(() => resolve(port));
-  });
-});
 
 /** Boots the board with or without `access.token`; resolves once 127.0.0.1 answers. */
 async function startBoard(token) {

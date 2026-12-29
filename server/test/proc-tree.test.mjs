@@ -2,20 +2,17 @@ import './isolate.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 import { tempDir } from './teardown.mjs';
+import { lifeline } from './lifeline.mjs';
 import { classifyHolders, treeOf, captureTree, endCaptured, endHolders } from '../src/holders.js';
 import { ChatSession, sessionHooks } from '../src/session.js';
 
 const p = (pid, ppid, name, inside = false, start = pid) => ({ pid, ppid, name, what: name, inside, start });
 const pids = (list) => list.map((x) => x.pid).sort((a, b) => a - b);
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-async function gone(pid) {
-  for (let i = 0; i < 200 && alive(pid); i += 1) await new Promise((r) => setTimeout(r, 50));
-  return !alive(pid);
-}
 
 test('the person\'s terminal and editor are spared; orphans and the board\'s own are not', () => {
   const procs = [
@@ -41,24 +38,30 @@ test('the board and its ancestors are in neither list, and a reused parent pid i
   assert.deepEqual(pids(treeOf(procs, 40, 10)), [40]);
 });
 
-/** A parent that starts a child, standing in `cwd`; both are ours. */
+/**
+ * A parent that starts a child, standing in `cwd`; both are ours. `parentGone` and
+ * `childGone()` settle when each has ended.
+ */
 async function family(t, cwd) {
-  const script = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });"
+  const life = await lifeline();
+  const script = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(life.code())}], { stdio: 'ignore' });`
     + "process.stdout.write(String(c.pid)); setInterval(() => {}, 1000)";
   const parent = spawn(process.execPath, ['-e', script], { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
+  const parentGone = once(parent, 'exit');
+  t.after(() => { parent.kill(); return life.close(); });
   const child = await new Promise((r) => parent.stdout.once('data', (d) => r(Number(d))));
-  t.after(() => { for (const pid of [parent.pid, child]) { try { process.kill(pid); } catch { /* gone */ } } });
-  return { parent: parent.pid, child };
+  await life.up();
+  return { parent: parent.pid, child, endParent: () => parent.kill(), parentGone, childGone: () => life.gone() };
 }
 
 test('a captured tree is ended even after its parent has gone', async (t) => {
   const f = await family(t, tempDir('hfsmon-tree-'));
   const tree = await captureTree(f.parent);
   assert.ok(pids(tree).includes(f.child));
-  process.kill(f.parent);
-  assert.ok(await gone(f.parent));
+  f.endParent();
+  await f.parentGone;
   await endCaptured(tree);
-  assert.ok(await gone(f.child));
+  await f.childGone();
 });
 
 test('endHolders ends what stands inside a folder, with its children, and logs each', async (t) => {
@@ -67,8 +70,8 @@ test('endHolders ends what stands inside a folder, with its children, and logs e
   const f = await family(t, dir);
   const lines = [];
   assert.deepEqual(await endHolders(dir, { onLine: (l) => lines.push(l) }), []);
-  assert.ok(await gone(f.parent));
-  assert.ok(await gone(f.child));
+  await f.parentGone;
+  await f.childGone();
   for (const pid of [f.parent, f.child]) assert.ok(lines.some((l) => l.startsWith(`ending pid ${pid},`)), lines.join('\n'));
   assert.ok(existsSync(dir));
 });

@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTree } from './teardown.mjs';
 
 /**
@@ -34,15 +34,6 @@ async function call(method, p, body) {
   try { parsed = JSON.parse(text); } catch { parsed = text; }
   return { status: res.status, body: parsed };
 }
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port: p } = srv.address();
-    srv.close(() => resolve(p));
-  });
-});
 
 const task = (issue, title) => ({
   issue, title, labels: [], url: `https://example.invalid/${issue}`,
@@ -199,22 +190,25 @@ test('a project settings change re-broadcasts the tasks with the new browserQaPr
   const msgs = [];
   ws.on('message', (b) => { try { msgs.push(JSON.parse(String(b))); } catch { /* ignore */ } });
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  const settle = () => new Promise((r) => { setTimeout(r, 1100); });
+  const until = async (what, ok) => {
+    for (const end = Date.now() + 30_000; !ok(); await new Promise((r) => { setTimeout(r, 10); })) assert.ok(Date.now() < end, `never arrived: ${what}`);
+  };
+  // A change is announced as `settings`, and the cards it alters come right after it. So what
+  // a change sent is what lies between its announcement and the next one's.
+  const announced = () => msgs.flatMap((m, i) => (m.type === 'settings' ? [i] : []));
+  const docsAfter = (i) => msgs.slice(i).filter((m) => m.type === 'task' && m.task.project === 'docs');
   try {
-    await settle();
-    msgs.length = 0;
     await call('POST', '/api/projects/docs/settings', { browserQa: false });
-    await settle();
-    const tasks = msgs.filter((m) => m.type === 'task' && m.task.project === 'docs');
-    assert.ok(tasks.length > 0, 'the tasks of the board are sent again');
-    assert.ok(tasks.every((m) => m.task.browserQaProjectOn === false), 'carrying the new value');
+    await until('the three tasks of docs again', () => announced().length === 1 && docsAfter(announced()[0]).length >= 3);
+    assert.ok(docsAfter(announced()[0]).every((m) => m.task.browserQaProjectOn === false), 'carrying the new value');
 
-    msgs.length = 0;
     const wide = await call('POST', '/api/settings', { maxActiveTasks: 2 });
     assert.equal(wide.status, 200);
-    await settle();
-    assert.ok(msgs.some((m) => m.type === 'settings'), 'the settings broadcast still goes out');
-    assert.equal(msgs.filter((m) => m.type === 'task').length, 0, 'no task broadcast for a key the cards do not depend on');
+    await call('POST', '/api/projects/docs/settings', { browserQa: null });
+    await until('the tasks of docs after the last change', () => announced().length === 3 && docsAfter(announced()[2]).length >= 3);
+    const [, from, to] = announced();
+    assert.equal(msgs[from].settings.maxActiveTasks, 2, 'the settings broadcast still goes out');
+    assert.deepEqual(msgs.slice(from, to).filter((m) => m.type === 'task'), [], 'no task broadcast for a key the cards do not depend on');
   } finally {
     ws.close();
     await call('POST', '/api/projects/docs/settings', { browserQa: null });

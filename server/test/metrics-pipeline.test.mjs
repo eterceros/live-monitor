@@ -30,6 +30,10 @@ after(() => {
 
 const HEAD = '5835cde9aa11bb22cc33';
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+/** Until something is so, however slow the machine: only a product that never does it uses up the 20 s. */
+const until = async (what, ok) => {
+  for (const end = Date.now() + 20_000; !ok(); await new Promise((r) => { setImmediate(r); })) assert.ok(Date.now() < end, `never happened: ${what}`);
+};
 const issueOf = () => ({ number: 1, title: 'Something is broken', labels: [], body: '' });
 
 let n = 12000;
@@ -67,13 +71,9 @@ function stubs(over = {}) {
   };
 }
 
-/** A step stub that takes `ms`, for tests that need a deterministic race against the others. */
-const slowStep = (ms, fn) => async (...args) => { await sleep(ms); return fn?.(...args); };
-/** The demo (one fast step, 5 ms) must end well before the PR steps (40 + 40 ms): margin about 75 ms. */
+/** The PR body is written only once the demo is done, so the demo ends first. */
 const demoFirst = () => ({
-  generateDemoSteps: slowStep(5),
-  composePrBody: slowStep(40),
-  draftPrPhase: slowStep(40, (task) => { task.prNumber = 99; task.prUrl = 'https://github.com/x/pull/99'; }),
+  composePrBody: (task) => until('the end of the demo', () => task.timings.some((s) => s.name === 'demo_steps' && s.endedAt)),
 });
 
 const spansOf = (task, kind) => task.timings.filter((s) => s.kind === kind);
@@ -82,24 +82,30 @@ const names = (list) => list.map((s) => s.name);
 // ---------------------------------------------------------------------------
 // Phase spans
 
-test('a full run leaves one phase span per phase it ran, contiguous and summing to the run', async () => {
+test('a full run leaves one phase span per phase it ran, contiguous and summing to the run', async (t) => {
   const task = taskOf();
+  const steps = stubs(demoFirst());
+  // The clock only moves inside the steps, so what adds up does it to the millisecond.
+  const { now } = metrics.metricsHooks;
+  t.after(() => { metrics.metricsHooks.now = now; });
   const t0 = Date.now();
-  await pipeline.runPipeline(task, 'assigned', stubs(demoFirst()));
-  const t1 = Date.now();
+  let clock = t0;
+  metrics.metricsHooks.now = () => clock;
+  for (const name of ['ensureWorktree', 'triagePhase', 'fixPhase', 'testPhase', 'composePrBody', 'draftPrPhase']) {
+    const step = steps[name];
+    steps[name] = async (...args) => { clock += 100; return step(...args); };
+  }
+  await pipeline.runPipeline(task, 'assigned', steps);
 
   const phases = spansOf(task, 'phase');
   // The demo runs beside the PR step and, here, ends first: it leaves no phase of its own.
   assert.deepEqual(names(phases), ['assigned', 'worktree', 'triage', 'fixing', 'testing', 'pr']);
   assert.ok(phases.every((s) => s.endedAt && s.outcome === 'ok' && s.ms >= 0), JSON.stringify(phases));
 
-  // Contiguous: each phase starts where the previous ended, give or take a clock tick.
-  for (let i = 1; i < phases.length; i += 1) {
-    const gap = Date.parse(phases[i].startedAt) - Date.parse(phases[i - 1].endedAt);
-    assert.ok(gap >= 0 && gap < 50, `gap of ${gap} ms before ${phases[i].name}`);
-  }
+  // Contiguous: each phase starts where the previous ended.
+  for (let i = 1; i < phases.length; i += 1) assert.equal(phases[i].startedAt, phases[i - 1].endedAt, phases[i].name);
   const sum = phases.reduce((acc, s) => acc + s.ms, 0);
-  assert.ok(Math.abs(sum - (t1 - t0)) < 1000, `phases add up to ${sum} ms, the run took ${t1 - t0}`);
+  assert.equal(sum, clock - t0, 'the phases add up to the run');
   assert.equal(metrics.summarize(task).runMs, sum);
   assert.equal(task.timings.every((s) => s.meta.cycle === 1), true, 'every span of a first-cycle task carries cycle 1');
 });
@@ -142,8 +148,8 @@ test('the demo, the PR body and the draft PR are steps of their own', async () =
 
 test('a run resumed at «pr» has one phase span for the whole PR step, not two', async () => {
   const task = taskOf({ phase: 'pr', fixedAt: HEAD, e2ePassedAt: HEAD, qa: { ui: false }, prBody: 'Closes #1' });
-  // A deliberately slow demo (200 ms) outlives the PR steps (15 ms: the body is already written, so only the draft step runs), so it leaves its `demo` tail phase.
-  await pipeline.runPipeline(task, 'pr', stubs({ generateDemoSteps: slowStep(200) }));
+  // The demo outlives the PR step, so it leaves its `demo` tail phase.
+  await pipeline.runPipeline(task, 'pr', stubs({ generateDemoSteps: () => until('only the demo left', () => task.phase === 'demo') }));
   const phases = names(spansOf(task, 'phase'));
   assert.deepEqual(phases, ['pr', 'demo'], phases.join());
 });
@@ -236,14 +242,14 @@ test('an infra retry leaves an «infra_backoff» wait with its attempt and the p
   assert.equal(wait.outcome, 'ok');
 });
 
-/** A machine whose suite takes `ms`, on a gate shared by name. */
-function suiteMachine(ms) {
+/** A machine whose suite takes what `suite` takes, on a gate shared by name. */
+function suiteMachine(suite) {
   return {
     name: 'gate-box',
     path: path.posix,
     fs: { exists: async () => true },
     portFree: async () => true,
-    shell: async () => { await sleep(ms); return { ok: true, code: 0, stdout: '', stderr: '' }; },
+    shell: async () => { await suite(); return { ok: true, code: 0, stdout: '', stderr: '' }; },
   };
 }
 
@@ -252,18 +258,30 @@ test('the e2e gate wait is a span: the second suite on a machine queues behind t
   const first = taskOf();
   const second = taskOf();
   for (const t of [first, second]) metrics.begin(t, { kind: 'phase', name: 'testing' });
-  const machine = suiteMachine(120);
+  const waitOf = (task) => spansOf(task, 'wait')[0];
+  const seen = [];
+  let running = 0;
+  const machine = suiteMachine(async () => {
+    running += 1;
+    // The first suite goes on until the second one is in the queue, and 30 ms more for its wait to be long.
+    if (!seen.length) await until('the second task in the queue', () => waitOf(second));
+    seen.push({ running, first: Boolean(waitOf(first).endedAt), second: Boolean(waitOf(second).endedAt) });
+    await sleep(30);
+    running -= 1;
+  });
   await Promise.all([
     pipeline.PIPELINE_STEPS.testPhase(first, { machine }),
     pipeline.PIPELINE_STEPS.testPhase(second, { machine }),
   ]);
-  const [a] = spansOf(first, 'wait');
-  const [b] = spansOf(second, 'wait');
+  const [a, b] = [waitOf(first), waitOf(second)];
   assert.equal(a.name, 'e2e_gate');
   assert.equal(b.name, 'e2e_gate');
   assert.equal(a.meta.within, 'testing');
-  assert.ok(a.ms < 60, `the first one did not wait: ${a.ms} ms`);
-  assert.ok(b.ms >= 90, `the second one waited for the suite ahead: ${b.ms} ms`);
+  // Which waits were over while each suite ran: the first did not wait, the second waited for the suite ahead.
+  const half = seen.length / 2;   // each suite is as many commands as the other
+  assert.ok(half >= 1);
+  assert.deepEqual(seen, seen.map((_, i) => ({ running: 1, first: true, second: i >= half })));
+  assert.ok(b.ms >= 20, `the span measured the real wait: ${b.ms} ms`);
   assert.ok(a.endedAt && b.endedAt);
 });
 
@@ -284,21 +302,22 @@ test('a task waiting in «assigned» for a slot gets a «slot» wait when it fin
     pipeline.tick();
     assert.deepEqual(started, [], 'no free slot: nothing starts');
     assert.ok(queued.slotWaitSince, 'the queue noted since when it waits');
-    const since = queued.slotWaitSince;
-    // Longer than the 30 ms asserted below: a timer may fire a millisecond short of the clock.
-    await sleep(40);
+    // As if noted a minute ago: the length of the wait is known without waiting.
+    const since = new Date(Date.now() - 60_000).toISOString();
+    queued.slotWaitSince = since;
     pipeline.tick();
     assert.equal(queued.slotWaitSince, since, 'noted once, not on every tick');
 
     busy.state = 'done';
     pipeline.tick();
-    await sleep(10);
+    await until('the queued task to start', () => started.length);
     assert.deepEqual(started, [queued.issue]);
     const [wait] = spansOf(queued, 'wait');
     assert.equal(wait.name, 'slot');
     assert.equal(wait.meta.within, null);
     assert.equal(wait.startedAt, since);
-    assert.ok(wait.ms >= 30, `${wait.ms} ms`);
+    assert.equal(wait.ms, Date.parse(wait.endedAt) - Date.parse(since));
+    assert.ok(wait.ms >= 60_000, `the minute it waited is in: ${wait.ms} ms`);
     assert.equal(queued.slotWaitSince, null);
   } finally {
     pipeline.pipelineHooks.run = savedRun;

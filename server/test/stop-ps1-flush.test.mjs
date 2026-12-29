@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  REPO, alive, freePort, waitFor, SKIP, makeSandbox, startBoard, requests, runStop, cleanup,
-  NO_SWEEP,
+  REPO, freePort, gone, waitFor, SKIP, makeSandbox, startBoard, requests, runStop, cleanup, NO_SWEEP, running,
 } from './stop-ps1-sandbox.mjs';
 
 describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () => {
@@ -20,7 +19,7 @@ describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () 
       assert.equal(r.code, 0, r.output);
       assert.deepEqual(requests(ctx), ['POST /api/flush'], `the request reached the port that was passed:\n${r.output}`);
       assert.match(r.output, /guardo sus datos/);
-      assert.ok(await waitFor(() => !alive(board.pid), 5000), 'and then the board was closed');
+      assert.ok(await waitFor(() => gone(board), 5000), 'and then the board was closed');
     } finally { await cleanup(ctx); }
   });
 
@@ -33,7 +32,7 @@ describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () 
       const r = await runStop(ctx, NO_SWEEP);
       assert.equal(r.code, 0, r.output);
       assert.deepEqual(requests(ctx), ['POST /api/flush']);
-      assert.ok(await waitFor(() => !alive(board.pid), 5000));
+      assert.ok(await waitFor(() => gone(board), 5000));
     } finally { await cleanup(ctx); }
   });
 
@@ -48,11 +47,11 @@ describe('stop.ps1 (sandbox, stub processes on free ports)', { skip: SKIP }, () 
       assert.match(r.output, /NO PUDO GUARDAR/);
       assert.match(r.output, /disk full/);
       assert.deepEqual(requests(ctx), ['POST /api/flush', 'POST /api/flush'], 'it tried twice');
-      assert.ok(alive(board.pid), 'the board is still running');
+      assert.ok(running(board), 'the board is still running');
       assert.ok(fs.existsSync(path.join(ctx.repo, '.hfs-monitor.pid')), 'and its pid file is kept');
       const forced = await runStop(ctx, ['-BoardPort', String(port), '-IgnoreSaveFailure', ...NO_SWEEP]);
       assert.equal(forced.code, 0, forced.output);
-      assert.ok(await waitFor(() => !alive(board.pid), 5000), 'closed when told to ignore the failure');
+      assert.ok(await waitFor(() => gone(board), 5000), 'closed when told to ignore the failure');
     } finally { await cleanup(ctx); }
   });
 });

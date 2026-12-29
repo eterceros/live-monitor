@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { promises as fsp, existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { run, runShell, runPosixShell, stripAnsi } from './exec.js';
+import { run, runShell, runPosixShell, stripAnsi, onceEnded } from './exec.js';
 import { appEnv, withheldEnv } from './appenv.js';
 import { config } from './config.js';
 import { DEFAULT_PROJECT_ID } from './keys.js';
@@ -233,12 +233,14 @@ class LocalDaemons {
     };
     child.stdout.on('data', feed);
     child.stderr.on('data', feed);
-    child.on('exit', (code) => handle.emit('exit', code));
+    onceEnded(child, (code) => handle.emit('exit', code));
     child.on('error', (e) => handle.emit('exit', null, e));
     /**
      * Ends the tree and resolves once it is gone (taskkill finished / the child
-     * exited, with a ceiling). An already-exited child is left alone: its pid may
-     * have been reused, and the house rule is to kill only a verified own pid.
+     * exited, with a ceiling). On Windows its ports and files may take a moment
+     * longer: whoever needs a port asks for it (`stack.js`). An already-exited
+     * child is left alone: its pid may have been reused, and the house rule is to
+     * kill only a verified own pid.
      */
     handle.kill = () => new Promise((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();

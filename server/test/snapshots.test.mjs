@@ -11,6 +11,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR } from './isolate.mjs';
+import { freePort } from './free-port.mjs';
 import { tempDir } from './teardown.mjs';
 import { liveFiles, retentionPlan, listSnapshots, stampOf } from '../src/snapshotlib.js';
 
@@ -227,16 +228,16 @@ test('restore tool --into-data: refused while the port answers; otherwise every 
   writeFileSync(path.join(data, 'tasks.json'), '{"current":true}');
   writeFileSync(path.join(data, 'other.json'), '{"untouched":true}');
 
-  const srv = net.createServer().listen(0, '127.0.0.1');
+  const port = await freePort(); // claimed: nobody else takes it once it is closed below
+  const srv = net.createServer().listen(port, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
-  const busy = await tool(['restore', latest.name, '--into-data', '--data', data, '--port', String(srv.address().port)]);
+  const busy = await tool(['restore', latest.name, '--into-data', '--data', data, '--port', String(port)]);
   assert.equal(busy.code, 1);
   assert.match(busy.text, /stop the board/);
   assert.equal(readFileSync(path.join(data, 'tasks.json'), 'utf8'), '{"current":true}', 'nothing touched');
-  const freePort = srv.address().port;
   await new Promise((r) => srv.close(r));
 
-  const ok = await tool(['restore', latest.name, '--into-data', '--data', data, '--port', String(freePort)]);
+  const ok = await tool(['restore', latest.name, '--into-data', '--data', data, '--port', String(port)]);
   assert.equal(ok.code, 0, ok.text);
   const aside = readdirSync(data).find((n) => n.startsWith('.pre-restore-'));
   assert.ok(aside, readdirSync(data).join(', '));

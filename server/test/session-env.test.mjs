@@ -39,7 +39,9 @@ test('el overlay hacia el proxy local sí lleva credencial, y no borra el resto 
     });
     assert.equal(options.env.ANTHROPIC_BASE_URL, LOOPBACK);
     assert.equal(options.env.ANTHROPIC_API_KEY, 'zen-proxy', 'el overlay se aplica DESPUÉS del borrado');
-    assert.equal(options.env.PATH, process.env.PATH, 'lo demás del proceso sigue ahí');
+    // Windows lo llama `Path` o `PATH` según quién arrancó el proceso, y la copia guarda el nombre tal cual.
+    const name = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH');
+    assert.ok(name && options.env[name] === process.env[name], 'lo demás del proceso sigue ahí');
   });
 });
 

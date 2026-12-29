@@ -41,7 +41,7 @@ const waitFor = async (fn, ms = 6000) => {
     await new Promise((r) => setTimeout(r, 20));
   }
 };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const ended = (child) => child.exitCode !== null || child.signalCode !== null;
 const stateOf = (name, ticket) => loginJobView(name, ticket).state;
 
 beforeEach(() => {
@@ -126,21 +126,21 @@ test('the timeout kills the command', async () => {
   loginJobHooks.timing.timeoutMs = 400;
   const { ticket } = startLoginJob('local');
   await waitFor(() => spawned.length === 1 && spawned[0].pid);
-  const pid = spawned[0].pid;
+  const [child] = spawned;
   await waitFor(() => stateOf('local', ticket) === 'failed');
   assert.match(loginJobView('local', ticket).error, /tiempo/);
-  await waitFor(() => !alive(pid));
+  await waitFor(() => ended(child));
 });
 
 test('cancel kills the command', async () => {
   process.env.FAKE_MODE = 'hang';
   const { ticket } = startLoginJob('local');
   await waitFor(() => loginJobView('local', ticket).url);
-  const pid = spawned[0].pid;
+  const [child] = spawned;
   assert.ok(loginJobRunning());
   const view = await cancelLoginJob('local', ticket);
   assert.equal(view.state, 'cancelled');
-  await waitFor(() => !alive(pid));
+  await waitFor(() => ended(child));
   assert.equal(loginJobRunning(), false);
 });
 
@@ -161,11 +161,13 @@ test('only one login per machine at a time', async () => {
 
 test('busy work on THAT machine: it waits, lists it, and starts when it frees up; force starts now', async () => {
   let busy = [{ id: 'hfs#12', title: '#12 está ejecutando un plan', kind: 'task' }];
-  loginJobHooks.busy = (name) => (name === 'local' ? busy : []);
+  let looks = 0;
+  loginJobHooks.busy = (name) => { looks += 1; return name === 'local' ? busy : []; };
   const { ticket, job } = startLoginJob('local');
   assert.equal(job.state, 'waiting');
   assert.deepEqual(loginJobView('local', ticket).busy, busy);
-  await new Promise((r) => setTimeout(r, 120));
+  looks = 0;
+  await waitFor(() => looks >= 3);
   assert.equal(stateOf('local', ticket), 'waiting');
   assert.equal(spawned.length, 0);
   busy = [];

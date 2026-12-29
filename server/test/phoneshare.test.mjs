@@ -8,6 +8,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { once } from 'node:events';
 import { WebSocketServer, WebSocket } from 'ws';
+import { freePort, freePortRange } from './free-port.mjs';
 import { store } from '../src/store.js';
 import { config } from '../src/config.js';
 import { socketRefusal, accessGuard } from '../src/access.js';
@@ -17,6 +18,8 @@ import {
 } from '../src/phoneshare.js';
 
 const HERE = { address: '127.0.0.1', name: 'test', kind: 'lan' };
+// Ports of its own: another test file at the same time would be offered the same ones.
+config.stack = { ...config.stack, portRange: await freePortRange(4) };
 const { now: realNow, keylessMs } = phoneHooks;
 beforeEach(() => {
   for (const t of tasks) closePhoneShare(t);
@@ -273,11 +276,7 @@ test('what is refused, each with its code and nothing left open', async () => {
   assert.equal(await code(task, { service: 'nope' }), 'no_service');
   assert.equal(await code(task, { service: '__proto__' }), 'no_service');
   assert.equal(await code(running({ web: service(config.port) })), 'board_port');
-  const dead = net.createServer().listen(0, '127.0.0.1');
-  await once(dead, 'listening');
-  const { port } = dead.address();
-  await new Promise((r) => { dead.close(r); });
-  assert.equal(await code(running({ web: service(port) })), 'not_answering');
+  assert.equal(await code(running({ web: service(await freePort()) })), 'not_answering');
   task.stack.status = 'starting';
   assert.equal(await code(task), 'not_running');
   assert.equal(publicPhoneShare(task), null);
@@ -355,9 +354,12 @@ test('a refused WebSocket is closed whole, and a reset does not end the board', 
   assert.equal((await at(share)).status, 403, 'still serving');
 });
 
-test('without the key a connection lasts little and a device holds few; with it, neither applies', async () => {
+test('without the key a connection lasts little and a device holds few; with it, neither applies', async (t) => {
   phoneHooks.keylessMs = 400;
   const share = await open(running());
+  // The 400 ms pass when the test says so: what ends before that did not end for its time.
+  const { setTimeout: later } = globalThis;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const cookie = await scan(share);
   const ws = new WebSocket(`ws://127.0.0.1:${share.port}/hmr`, { headers: { cookie } });
   await once(ws, 'open');
@@ -367,16 +369,20 @@ test('without the key a connection lasts little and a device holds few; with it,
 
   const idle = await Promise.all(Array.from({ length: MAX_KEYLESS + 5 }, () => stubborn(share)));
   const closed = idle.map((s) => { s.resume(); return once(s, 'end'); });
-  await Promise.race(closed);
-  await new Promise((r) => { setTimeout(r, 50); });
-  assert.ok(idle.filter((s) => s.readableEnded).length >= 5, 'the ones over the limit go at once');
-  await Promise.all(closed);
+  const over = () => idle.filter((s) => s.readableEnded).length;
+  for (const end = Date.now() + 20_000; over() < 5 && Date.now() < end;) await new Promise((r) => { later(r, 5); });
+  t.mock.timers.tick(399);
+  assert.equal(await Promise.race([Promise.all(closed), new Promise((r) => { later(r, 50, 'open'); })]), 'open', 'the ones within the limit have their time');
+  assert.equal(over(), 5, 'the ones over the limit go at once');
+  t.mock.timers.tick(1);
+  // Node ends a connection that sends no request too, but after a minute.
+  assert.equal(await Promise.race([Promise.all(closed).then(() => 'closed'), new Promise((r) => { later(r, 20_000, 'open'); })]), 'closed', 'and no more');
   assert.equal((await at(share, '/', { headers: { cookie } })).status, 200, 'there is room again');
 
-  await new Promise((r) => { setTimeout(r, 500); });
+  // Both are older than the ones that have just run out of time.
   ws.send('hi');
   assert.equal(String((await once(ws, 'message'))[0]), 'echo hi');
-  assert.equal(await Promise.race([reader.read().then(() => 'ended', () => 'cut'), new Promise((r) => { setTimeout(r, 50, 'going'); })]), 'going');
+  assert.equal(await Promise.race([reader.read().then(() => 'ended', () => 'cut'), new Promise((r) => { later(r, 50, 'going'); })]), 'going');
 });
 
 test('a network not known to be private needs a confirmation', async () => {

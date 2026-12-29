@@ -168,13 +168,20 @@ test('stop with nothing running is a 409 qa_not_running', () => {
 
 test('stop during the stack-start wait ends the pass at once', T, async () => {
   setup();
-  qaHooks.ensureStackRunning = savedHooks.ensureStackRunning;
+  let waiting = false;
+  qaHooks.ensureStackRunning = (issue, opts) => {
+    // The wait is on once it listens to «Stop».
+    const { signal } = opts;
+    const listen = signal.addEventListener;
+    signal.addEventListener = (...args) => { waiting = true; return listen.apply(signal, args); };
+    return savedHooks.ensureStackRunning(issue, opts);
+  };
   stackHooks.pollMs = 60_000;                       // only the abort can end the wait
   const sessions = heldSdk();
   const task = taskOf({ state: 'error', stack: { status: 'starting', services: {} } });
   const run = click(task);
-  await waitFor(() => qaInfo(task).progress?.stage === 'stack', 'the stack stage');
-  await new Promise((r) => { setTimeout(r, 100); });
+  await waitFor(() => waiting, 'the wait for the stack');
+  assert.equal(qaInfo(task).progress.stage, 'stack');
   assert.equal(qaInfo(task).stoppable, true);
   const info = stopQa(keyOf(task));
   assert.equal(info.stopping, true);

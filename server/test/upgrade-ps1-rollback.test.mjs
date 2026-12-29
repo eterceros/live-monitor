@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  answers, SDK, FILES, SKIP, BOOTSTRAP, writeJson, git, makeSandbox, cleanup, readJob,
+  answers, SDK, FILES, SKIP, BOOTSTRAP, writeJson, git, makeSandbox, spawnNode, cleanup, readJob, running, waitFor,
   sdkBinVersion, readRepo, runUpgrade, pushToOrigin, originHead, headOf, marker, prepareSandboxes,
 } from './upgrade-ps1-sandbox.mjs';
+import { STOP_FILE, STOPPED_FILE } from './ps1-common.mjs';
 
 describe('upgrade.ps1 en un repo de prueba: vuelta atrás', { skip: SKIP, timeout: 1_200_000 }, () => {
   before(prepareSandboxes);
@@ -81,6 +82,43 @@ describe('upgrade.ps1 en un repo de prueba: vuelta atrás', { skip: SKIP, timeou
       assert.equal(sdkBinVersion(ctx), '2.1.272');
       assert.equal(fs.existsSync(path.join(ctx.repo, '.hfs-monitor.upgrading')), false);
     } finally {
+      await cleanup(ctx);
+    }
+  });
+
+  test('a board that does not answer is stopped only if the pid file still names it', async () => {
+    const ctx = await makeSandbox('swappid', { boardSilent: true });
+    const data = (name) => path.join(ctx.repo, 'server', 'data', name);
+    // The sandbox's start.ps1 ends only once the pid file has been changed, so upgrade.ps1,
+    // which waits for it, cannot give up on the board before that.
+    fs.appendFileSync(path.join(ctx.repo, 'start.ps1'), [
+      '', "[IO.File]::WriteAllText((Join-Path $root 'server\\data\\swap.ready'), '')",
+      "while (-not (Test-Path -LiteralPath (Join-Path $root 'server\\data\\swap.done'))) { Start-Sleep -Milliseconds 100 }", '',
+    ].join('\r\n'));
+    const run = runUpgrade(ctx, { startWaitSec: 4, job: { codeOnly: true, target: { sdk: '0.3.272', cli: '2.1.272' } } });
+    run.catch(() => {}); // awaited below; a failure before that must not be masked
+    try {
+      assert.ok(await waitFor(() => fs.existsSync(data('swap.ready')), 240_000), 'start.ps1 launched the board');
+      // As if the board had died and Windows had handed its pid out again: a node that
+      // started after the pid file was written.
+      const stranger = spawnNode(ctx, ['-e', 'setInterval(() => {}, 1000)']);
+      const pidFile = path.join(ctx.repo, '.hfs-monitor.pid');
+      fs.writeFileSync(pidFile, `${stranger.pid}\r\n`);
+      const past = new Date(Date.now() - 60_000);
+      fs.utimesSync(pidFile, past, past);
+      fs.writeFileSync(data('swap.done'), '');
+      const { res } = await run;
+      assert.equal(res.code, 1, res.output);
+      assert.equal(readJob(ctx).failedStep, 'laptop_start', res.output);
+      assert.ok(running(stranger), `the stranger was not killed\n${res.output}`);
+      assert.match(res.output, new RegExp(`pid ${stranger.pid} is not the board started here .*left alone`));
+    } finally {
+      fs.writeFileSync(data('swap.done'), '');
+      await run.catch(() => {});
+      // Two boards are up, the one left alone and the second start's: cleanup waits for one.
+      fs.writeFileSync(path.join(ctx.repo, STOP_FILE), '');
+      const stopped = path.join(ctx.repo, STOPPED_FILE);
+      await waitFor(() => fs.existsSync(stopped) && fs.readFileSync(stopped, 'utf8').trim().split('\n').length >= 2, 5000);
       await cleanup(ctx);
     }
   });

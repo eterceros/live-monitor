@@ -7,6 +7,9 @@ import path from 'node:path';
 
 import { createRunner } from '../src/runner/app.js';
 import { RunnerMachine } from '../src/runner-client.js';
+import { freePort } from './free-port.mjs';
+import { fakeChild } from './fake-child.mjs';
+import { lifeline } from './lifeline.mjs';
 
 /**
  * The runner in this very process, the client against it over real HTTP and
@@ -137,6 +140,21 @@ test('exec: resultado y líneas en streaming, igual que en local', async () => {
   assert.ok(bad.code !== 0);
 });
 
+for (const kind of ['exec', 'shell']) {
+  test(`${kind}: killTree reaches the runner's machine when asked, and only then`, async (t) => {
+    const asked = [];
+    // `opts` is the last argument of both.
+    t.mock.method(runner.machine, kind, async (...args) => {
+      asked.push(args.at(-1).killTree ?? false);
+      return { ok: true, code: 0, stdout: '', stderr: '' };
+    });
+    const call = (opts) => (kind === 'exec' ? m.exec('x', [], opts) : m.shell('x', opts));
+    assert.equal((await call({ killTree: true })).ok, true);
+    assert.equal((await call({})).ok, true);
+    assert.deepEqual(asked, [true, false]);
+  });
+}
+
 test('shell: con cwd y env sumado al de la máquina', async () => {
   const dir = path.join(ROOT, 'cwd-probe');
   await m.fs.mkdir(dir);
@@ -226,6 +244,21 @@ test('un demonio remoto: pid, líneas y salida por el socket', async () => {
   assert.ok(handle.pid > 0);
 });
 
+/** What `proc` prints: `text()` so far, and `has(re)`, which resolves once it matches. */
+function printed(proc) {
+  let text = '';
+  proc.stdout.on('data', (b) => { text += b.toString('utf8'); });
+  return {
+    text: () => text,
+    has: (re) => new Promise((resolve, reject) => {
+      const look = () => { if (re.test(text)) resolve(); };
+      proc.stdout.on('data', look);
+      proc.once('exit', () => reject(new Error(`it ended without printing ${re}: ${text}`)));
+      look();
+    }),
+  };
+}
+
 test('claude remoto: el SpawnedProcess que ve el SDK habla con el proceso de allí', async () => {
   const spawn = m.spawnClaude;
   const proc = spawn({
@@ -236,16 +269,15 @@ test('claude remoto: el SpawnedProcess que ve el SDK habla con el proceso de all
     signal: new AbortController().signal,
   });
 
-  const out = [];
-  proc.stdout.on('data', (b) => out.push(b.toString('utf8')));
+  const out = printed(proc);
   const exited = new Promise((resolve) => proc.once('exit', (code) => resolve(code)));
 
   proc.stdin.write('{"type":"user"}\n');
-  await new Promise((r) => setTimeout(r, 400));
+  await out.has(/^echo:.*\n/m);
   proc.stdin.end();
   const code = await exited;
 
-  const text = out.join('');
+  const text = out.text();
   const hello = JSON.parse(text.split('\n')[0]);
   assert.deepEqual(hello.hello, ['--output-format', 'stream-json'], 'los args del SDK llegan tal cual');
   assert.equal(hello.cwd, ROOT, 'y el cwd');
@@ -256,16 +288,31 @@ test('claude remoto: el SpawnedProcess que ve el SDK habla con el proceso de all
   assert.equal(proc.exitCode, 7);
 });
 
+test('a claude that ends with its last output still in the pipe: that output is sent before the exit', async (t) => {
+  const child = fakeChild(t, 'last-output');
+  const frames = [];
+  const ws = m.ws('/claude', { start: { args: ['last-output'], cwd: ROOT } });
+  await new Promise((resolve, reject) => {
+    ws.on('error', reject);
+    ws.on('close', resolve);
+    ws.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString());
+      frames.push(frame);
+      if (frame.pid) child.endWithTextInThePipe(7, 'the result\n');
+    });
+  });
+  assert.deepEqual(frames, [{ pid: child.pid }, { stdout: 'the result\n' }, { exit: { code: 7, signal: null } }]);
+});
+
 /** Starts the fake claude over the wire with `env` and returns what it saw. */
 async function claudeEnv(env) {
   const proc = m.spawnClaude({ command: 'x', args: [FAKE_CLAUDE], cwd: ROOT, env, signal: new AbortController().signal });
-  const out = [];
-  proc.stdout.on('data', (b) => out.push(b.toString('utf8')));
+  const out = printed(proc);
   const exited = new Promise((resolve) => proc.once('exit', resolve));
-  await new Promise((r) => setTimeout(r, 300));
+  await out.has(/\n/);
   proc.stdin.end();
   await exited;
-  return JSON.parse(out.join('').split('\n')[0]);
+  return JSON.parse(out.text().split('\n')[0]);
 }
 
 test('la ANTHROPIC_API_KEY solo viaja cuando apunta al proxy local del runner', async () => {
@@ -290,7 +337,7 @@ test('una URL que solo parece loopback (userinfo 127.0.0.1@evil.com) no se lleva
 test('kill llega al proceso remoto', async () => {
   const proc = m.spawnClaude({ command: 'x', args: [FAKE_CLAUDE], cwd: ROOT, env: {}, signal: new AbortController().signal });
   const exited = new Promise((resolve) => proc.once('exit', (code, sig) => resolve([code, sig])));
-  await new Promise((r) => setTimeout(r, 300));
+  await printed(proc).has(/\n/);
   proc.kill('SIGTERM');
   const [code] = await exited;
   assert.ok(code !== 7, 'no terminó por EOF sino por la señal');
@@ -405,11 +452,19 @@ test('un comando callado recibe latidos {hb}: el cuerpo no se queda en silencio,
   const addr = await r.listen(0, '127.0.0.1');
   const url = `http://127.0.0.1:${addr.port}`;
   const args = ['-e', "setTimeout(() => console.log('done'), 300)"];
+  const enough = path.join(ROOT, 'three-heartbeats');
+  // Silent until the third heartbeat has arrived, however long that takes.
+  const silent = ['-e', `setInterval(() => { if (require('fs').existsSync(${JSON.stringify(enough)})) { console.log('done'); process.exit(0); } }, 10)`];
   try {
-    const res = await fetch(`${url}/exec`, execBody(process.execPath, args));
+    const res = await fetch(`${url}/exec`, execBody(process.execPath, silent));
     assert.equal(res.status, 200);
-    const frames = (await res.text()).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
-    assert.ok(frames.filter((f) => f.hb === true).length >= 3, 'al menos tres latidos en 300 ms a 20 ms cada uno');
+    let text = '';
+    for await (const part of res.body.pipeThrough(new TextDecoderStream())) {
+      text += part;
+      if (text.split('"hb":true').length > 3) writeFileSync(enough, '');
+    }
+    const frames = text.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
+    assert.ok(frames.filter((f) => f.hb === true).length >= 3);
     const results = frames.filter((f) => f.result);
     assert.equal(results.length, 1, 'un solo resultado');
     assert.equal(results[0].result.ok, true);
@@ -425,80 +480,56 @@ test('un comando callado recibe latidos {hb}: el cuerpo no se queda en silencio,
   }
 });
 
-test('si el tablero se va a mitad del comando, el runner mata el proceso', async () => {
-  const pidFile = path.join(ROOT, `pid-${Date.now()}.txt`);
-  const code = "require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000)";
+test('si el tablero se va a mitad del comando, el runner mata el proceso', async (t) => {
+  const life = await lifeline();
+  t.after(() => life.close());
   const controller = new AbortController();
-  const res = await fetch(`${m.url}/exec`, { ...execBody(process.execPath, ['-e', code, pidFile]), signal: controller.signal });
+  const res = await fetch(`${m.url}/exec`, { ...execBody(process.execPath, ['-e', life.code()]), signal: controller.signal });
   assert.equal(res.status, 200);
   const reading = (async () => { for await (const _ of res.body) { /* drain */ } })().catch(() => {});
 
-  let pid;
   try {
-    const deadline = Date.now() + 5_000;
-    while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8')) {
-      assert.ok(Date.now() < deadline, 'el hijo escribió su pid');
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    pid = Number(readFileSync(pidFile, 'utf8'));
-    assert.ok(pid > 0);
+    await life.up();
   } finally {
     // Also on failure: a request left open would hold `after`'s close for the child's 60 s.
     controller.abort();
     await reading;
   }
 
-  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  const ceiling = Date.now() + 5_000;
-  while (alive() && Date.now() < ceiling) await new Promise((r) => setTimeout(r, 20));
-  const still = alive();
-  if (still) { try { process.kill(pid); } catch { /* gone */ } }
-  assert.equal(still, false, 'el proceso murió al irse el cliente');
+  await life.gone();
 });
 
-test('exec con signal: abortar resuelve code -3 y el runner mata el proceso', async () => {
-  const pidFile = path.join(ROOT, `pid-signal-${Date.now()}.txt`);
-  const code = "require('fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000)";
+test('exec con signal: abortar resuelve code -3 y el runner mata el proceso', async (t) => {
+  const life = await lifeline();
+  t.after(() => life.close());
   const controller = new AbortController();
-  const pending = m.exec(process.execPath, ['-e', code, pidFile], { signal: controller.signal });
+  const pending = m.exec(process.execPath, ['-e', life.code()], { signal: controller.signal });
   const settled = pending.then((r) => ({ r }), (e) => ({ e }));
 
-  let pid;
   let out;
   try {
-    const deadline = Date.now() + 5_000;
-    while (!existsSync(pidFile) || !readFileSync(pidFile, 'utf8')) {
-      assert.ok(Date.now() < deadline, 'el hijo escribió su pid');
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    pid = Number(readFileSync(pidFile, 'utf8'));
-    assert.ok(pid > 0);
+    await life.up();
   } finally {
     // Also on failure: a request left open would hold `after`'s close for the child's 60 s.
     controller.abort();
     out = await settled;
   }
 
-  const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  const ceiling = Date.now() + 5_000;
-  while (alive() && Date.now() < ceiling) await new Promise((r) => setTimeout(r, 20));
-  const still = alive();
-  if (still) { try { process.kill(pid); } catch { /* gone */ } }
-
   assert.equal(out.e, undefined, 'no rechaza');
   assert.equal(out.r.ok, false);
   assert.equal(out.r.code, -3);
   assert.match(out.r.stderr, /aborted by the caller/);
-  assert.equal(still, false, 'el proceso murió al abortar');
+  await life.gone();
 });
 
-test('exec con una signal ya abortada: resuelve code -3 enseguida, sin rechazar', async () => {
-  const started = Date.now();
-  const r = await m.exec(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { signal: AbortSignal.abort() });
+test('exec con una signal ya abortada: resuelve code -3 sin esperar al comando ni rechazar', { timeout: 60_000 }, async (t) => {
+  const life = await lifeline();
+  t.after(() => life.close());
+  // It never ends by itself, so waiting for it would not get past here.
+  const r = await m.exec(process.execPath, ['-e', life.code()], { signal: AbortSignal.abort() });
   assert.equal(r.ok, false);
   assert.equal(r.code, -3);
   assert.match(r.stderr, /devbox: \[aborted by the caller\]/);
-  assert.ok(Date.now() - started < 2_000, 'sin esperar al comando');
 });
 
 test('cuerpo cortado a mitad: resuelve ok:false code -3; los fallos de la petición siguen rechazando', async () => {
@@ -519,9 +550,7 @@ test('cuerpo cortado a mitad: resuelve ok:false code -3; los fallos de la petici
     reply.writeHead(500, { 'Content-Type': 'application/json' });
     reply.end('{"error":"x"}');
   });
-  const gone = await listen(() => {});
-  const gonePort = gone.address().port;
-  await closeServer(gone);
+  const gonePort = await freePort();
   try {
     const lines = [];
     const cm = new RunnerMachine('cortado', { url: `http://127.0.0.1:${cut.address().port}`, token: 'x' });

@@ -8,6 +8,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeTreeReported, tempDir } from './teardown.mjs';
+import { lifeline } from './lifeline.mjs';
+import { freePortRange } from './free-port.mjs';
 
 /**
  * Trying a start recipe once, for real: a small git repository, node servers and
@@ -29,19 +31,21 @@ if (process.argv[2] === '--child') {
   setInterval(() => {}, 1000);
 } else {
   const DIR = realpathSync.native(tempDir('trial-'));
-  const PORTS = { from: 18400, to: 18490 };
+  // Of this file alone: another program on one of them would look like a server left behind.
+  const PORTS = await freePortRange(12);
+  // Every process of a trial tells it is there, and is known to be gone when it is.
+  const life = await lifeline();
+  const HERE = life.code("require('fs').appendFileSync(process.env.STARTED, 'one\\n');");
   const SERVER = `
 const mode = process.argv[3];
-require('fs').appendFileSync(process.env.PIDS, process.pid + '\\n');
 console.log('hello from ' + mode);
 if (mode === 'die') { console.error('boom'); process.exit(3); }
-if (mode === 'mute') setInterval(() => {}, 1000);
-else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen(Number(process.argv[2]), '127.0.0.1'), mode === 'late' ? 600 : 0);
+${HERE}
+if (mode !== 'mute') setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen(Number(process.argv[2]), '127.0.0.1'), mode === 'late' ? 600 : 0);
 `;
   // An install that hangs in a grandchild, as npm does below its shell.
-  const HANG = "require('fs').appendFileSync(process.env.PIDS, process.pid + '\\n'); setInterval(() => {}, 1000);";
+  const HANG = HERE;
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.safecrlf=false', ...args], { cwd, encoding: 'utf8' });
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const until = async (fn, what, ms = 30_000) => {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 30))) if (await fn()) return;
     assert.fail(`waited too long for ${typeof what === 'function' ? what() : what}`);
@@ -51,17 +55,18 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
   function project(id, { commit = true } = {}) {
     const repo = path.join(DIR, id);
     const root = path.join(DIR, `${id}-wt`);
-    const pidFile = path.join(DIR, `${id}.pids`);
+    const startedFile = path.join(DIR, `${id}.started`);
     mkdirSync(repo);
     git(repo, 'init', '-q');
     writeFileSync(path.join(repo, 'srv.cjs'), SERVER);
     writeFileSync(path.join(repo, 'hang.cjs'), HANG);
     if (commit) { git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'one'); }
     saveProjects([...listProjects().filter((p) => p.id !== id), { id, name: id, repoPath: repo, worktreeRoot: root, github: { owner: 'o', repo: id }, assignee: 'someone' }]);
-    const pids = () => (existsSync(pidFile) ? readFileSync(pidFile, 'utf8').trim().split('\n').map(Number) : []);
-    const svc = (mode, more = {}) => ({ command: `node srv.cjs {port} ${mode}`, env: { PIDS: pidFile, SECRET: 's3cret' }, ...more });
+    /** How many of its processes have started so far. */
+    const started = () => (existsSync(startedFile) ? readFileSync(startedFile, 'utf8').trim().split('\n').length : 0);
+    const svc = (mode, more = {}) => ({ command: `node srv.cjs {port} ${mode}`, env: { STARTED: startedFile, SECRET: 's3cret' }, ...more });
     return {
-      id, repo, root, wt: path.join(root, '_prueba'), pids, svc, pidFile,
+      id, repo, root, wt: path.join(root, '_prueba'), started, svc, startedFile,
       recipe: (services, more = {}) => ({ portRange: PORTS, healthTimeoutMinutes: 1, services, ...more }),
       async finished() { await until(() => trialOf(id)?.state === 'done', () => `the trial to end: ${JSON.stringify(trialOf(id), null, 1)}`, 90_000); return trialOf(id); },
       async nothingLeft() {
@@ -72,7 +77,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
         await until(() => !existsSync(trash) || !readdirSync(trash).length, 'the folder moved aside to be deleted');
         const machine = Object.assign(Object.create(localMachine()), { worktreeRoot: root });
         assert.equal(existsSync(taskTmpDir(machine, path.join(root, '_prueba'))), false, 'its temp folder is gone');
-        await until(() => !pids().some(alive), 'its processes to be gone', 3000);
+        await life.gone();   // one left behind would never end by itself
         const file = path.join(DATA_DIR, 'start-trials.json');
         const text = existsSync(file) ? readFileSync(file, 'utf8') : '{"pending":{}}';
         assert.equal(JSON.parse(text).pending[id], undefined, 'nothing is noted as left to undo');
@@ -96,9 +101,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
   trashHooks.deleteTree = (dir) => fsp.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
   after(async () => {
-    for (const f of readdirSync(DIR).filter((n) => n.endsWith('.pids'))) {
-      for (const pid of readFileSync(path.join(DIR, f), 'utf8').trim().split('\n').map(Number)) if (alive(pid)) process.kill(pid);
-    }
+    await life.close();   // ends whatever a failed test left running
     await removeTreeReported('startrial', DIR, { tolerate: true, timeoutMs: 3000 });
   });
 
@@ -156,7 +159,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
     assert.equal(t.services[2].seconds, null);
     await p.nothingLeft();
 
-    await startTrial('mixed', p.recipe({ web: p.svc('web'), worker: p.svc('mute') }, { healthTimeoutMinutes: 0.1 }));
+    await startTrial('mixed', p.recipe({ web: p.svc('web'), worker: p.svc('mute') }, { healthTimeoutMinutes: 0.3 }));
     const silent = await p.finished();
     assert.match(silent.error, /no good answer from worker/);
     assert.deepEqual(silent.services.map((s) => s.ok), [true, false]);
@@ -170,20 +173,20 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
     const t = await p.finished();
     assert.match(t.error, /dependency install failed: [\s\S]*no-such-package/);
     assert.deepEqual(t.services.map((s) => s.ok), [null]);
-    assert.deepEqual(p.pids(), []);
+    assert.equal(p.started(), 0);
     await p.nothingLeft();
   });
 
   test('cancel while installing and while starting ends the whole tree', async () => {
     thorough();
     const p = project('cancel');
-    process.env.PIDS = p.pidFile;   // the install gets no environment of its own
+    process.env.STARTED = p.startedFile;   // the install gets no environment of its own
     try {
       const recipe = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 5 });
-      for (const [state, more] of [['installing', { installCommand: 'node hang.cjs', passEnv: ['PIDS'] }], ['starting', {}]]) {
-        const had = p.pids().length;
+      for (const [state, more] of [['installing', { installCommand: 'node hang.cjs', passEnv: ['STARTED'] }], ['starting', {}]]) {
+        const had = p.started();
         await startTrial('cancel', { ...recipe, ...more });
-        await until(() => p.pids().length > had, state);
+        await until(() => p.started() > had, state);
         assert.equal(trialOf('cancel').state, state);
         const t = await cancelTrial('cancel');
         assert.deepEqual([t.state, t.cancelled, t.ok, t.error, t.cleanupError], ['done', true, null, null, null]);
@@ -194,17 +197,21 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
       assert.equal((await cancelTrial('cancel')).state, 'done');
       await starting;
       await p.nothingLeft();
-    } finally { delete process.env.PIDS; }
+    } finally { delete process.env.STARTED; }
     assert.equal(await cancelTrial('unknown'), null);
   });
 
   test('a project taken off the board halfway still ends clean', async () => {
     thorough();
     const p = project('removed');
-    await startTrial('removed', p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 0.1 }));
-    await until(() => p.pids().length, 'the service');
+    await startTrial('removed', p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 5 }));
+    await until(() => p.started(), 'the service');
     removeProject('removed');
-    const t = await p.finished();
+    // Its five minutes pass now, not while a slow machine still starts the service.
+    const { now } = Date;
+    Date.now = () => now() + 5 * 60_000;
+    let t;
+    try { t = await p.finished(); } finally { Date.now = now; }
     assert.equal(t.cleanupError, null);
     await p.nothingLeft();
   });
@@ -244,19 +251,29 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
     const { exec } = dockerHooks;
     const asked = [];
     dockerHooks.exec = async (_m, args) => { asked.push(args[0]); return { ok: true, stdout: '', stderr: '' }; };
-    trialHooks.slackMs = 0;
+    trialHooks.slackMs = 1;
+    // The timer that cuts the trial fires when the test says: after the service is up.
+    const { setTimeout: realTimeout } = globalThis;
+    let cut = null;
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      if (ms !== 5 * 60_000 + 1) return realTimeout(fn, ms, ...rest);
+      cut = fn;
+      return realTimeout(() => {}, 0);
+    };
     try {
-      const stack = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 0.05 });
+      const stack = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 5 });
       await startTrial('slow', stack);
       // A repository of its own in there is not ours to delete: `removeWorktree` refuses.
-      await until(() => p.pids().length, 'the service');
+      await until(() => p.started(), 'the service');
       rmSync(path.join(p.wt, '.git'));
       git(p.wt, 'init', '-q');
+      cut();
       const t = await p.finished();
-      assert.deepEqual([t.ok, t.errorCode, t.errorInfo], [false, 'trial_too_long', { n: 0.05 }]);
+      assert.deepEqual([t.ok, t.errorCode, t.errorInfo], [false, 'trial_too_long', { n: 5 }]);
       assert.match(t.cleanupError, /belongs to another repository/);
       assert.ok(asked.includes('ps'), 'docker was asked all the same');
     } finally {
+      globalThis.setTimeout = realTimeout;
       trialHooks.slackMs = slack;
       dockerHooks.exec = exec;
     }
@@ -264,14 +281,14 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
 
   test('a board that dies during a trial: the next one stops and deletes what is left', async () => {
     thorough();
-    for (const [id, more] of [['crash-start', {}], ['crash-install', { installCommand: 'node hang.cjs', passEnv: ['PIDS'] }]]) {
+    for (const [id, more] of [['crash-start', {}], ['crash-install', { installCommand: 'node hang.cjs', passEnv: ['STARTED'] }]]) {
       const p = project(id);
       const recipe = p.recipe({ web: p.svc('web'), worker: p.svc('mute') }, { healthTimeoutMinutes: 5, ...more });
-      const board = spawn(process.execPath, [fileURLToPath(import.meta.url), '--child', id, JSON.stringify(recipe)], { stdio: 'inherit', env: { ...process.env, PIDS: p.pidFile, NODE_TEST_CONTEXT: '' } });
-      await until(() => p.pids().length === (more.installCommand ? 1 : 2), 'the trial of the other board');
+      const board = spawn(process.execPath, [fileURLToPath(import.meta.url), '--child', id, JSON.stringify(recipe)], { stdio: 'inherit', env: { ...process.env, STARTED: p.startedFile, NODE_TEST_CONTEXT: '' } });
+      await until(() => p.started() === (more.installCommand ? 1 : 2), 'the trial of the other board');
       board.kill('SIGKILL');
       await new Promise((r) => { board.once('exit', r); });
-      assert.ok(p.pids().some(alive), 'it left something running');
+      assert.ok(life.running, 'it left something running');
       assert.ok(existsSync(p.wt));
       await recoverTrials();
       const t = trialOf(id);
@@ -279,7 +296,7 @@ else setTimeout(() => require('http').createServer((q, r) => r.end('ok')).listen
       assert.match(t.error, /board stopped/);
       assert.equal(t.errorCode, 'trial_board_stopped');
       await p.nothingLeft();
-      rmSync(p.pidFile);
+      rmSync(p.startedFile);
     }
   });
 }

@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
-import { WIN, REPO, delay, freePort, alive, waitFor, answers, cleanEnv } from './ps1-common.mjs';
+import { WIN, REPO, freePort, gone, killTree, waitFor, answers, cleanEnv } from './ps1-common.mjs';
 
 /**
  * stop.ps1 in a throwaway copy of the repo, against stub processes this test starts
@@ -15,7 +15,7 @@ import { WIN, REPO, delay, freePort, alive, waitFor, answers, cleanEnv } from '.
  * test's own process holds, and the environment has no HFSMON_* variable.
  */
 
-export { REPO, alive, freePort, waitFor } from './ps1-common.mjs';
+export { REPO, freePort, gone, running, waitFor } from './ps1-common.mjs';
 
 export const SKIP = WIN ? false : 'solo Windows';
 
@@ -42,7 +42,7 @@ setTimeout(() => process.exit(0), 3 * 60 * 1000);
 `;
 
 export function makeSandbox(name, { config = {}, local = null, flushStatus = 200, repoName = 'repo' } = {}) {
-  const dir = path.join(os.tmpdir(), `hfsmon-stopsafe-${Date.now().toString(36)}-${name}`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `hfsmon-stopsafe-${name}-`));
   const repo = path.join(dir, repoName);
   fs.mkdirSync(path.join(repo, 'server', 'src'), { recursive: true });
   fs.mkdirSync(path.join(repo, 'helper'), { recursive: true });
@@ -87,14 +87,15 @@ export function runStop(ctx, args, timeoutMs = 150_000) {
     let output = '';
     child.stdout.on('data', (d) => { output += d; });
     child.stderr.on('data', (d) => { output += d; });
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`stop.ps1 did not finish:\n${output}`)); }, timeoutMs);
+    const timer = setTimeout(() => { killTree(child); reject(new Error(`stop.ps1 did not finish:\n${output}`)); }, timeoutMs);
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, output }); });
   });
 }
 
 export async function cleanup(ctx, ...extra) {
-  for (const c of [...ctx.children, ...extra]) { try { c.kill(); } catch { /* gone */ } }
-  await delay(300);
+  const children = [...ctx.children, ...extra];
+  for (const c of children) { try { c.kill(); } catch { /* gone */ } }
+  await waitFor(() => children.every(gone), 3000);
   await removeTreeReported('stop-ps1-safety', ctx.dir, { tolerate: true, timeoutMs: 3000 });
 }
 
@@ -110,7 +111,7 @@ export async function sweepOne(ctx, script, cwd, { nodeArgs = [] } = {}) {
   assert.ok(await waitFor(() => reachable(port), 60_000), `the stub listener is up (${script})`);
   const r = await runStop(ctx, ['-PortFrom', String(port), '-PortTo', String(port)]);
   assert.equal(r.code, 0, r.output);
-  const closed = await waitFor(() => !alive(child.pid), 4000);
+  const closed = await waitFor(() => gone(child), 4000);
   if (!closed) assert.match(r.output, /NO se toca/, 'a process left alone is listed');
   return closed;
 }

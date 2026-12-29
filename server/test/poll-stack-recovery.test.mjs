@@ -2,6 +2,7 @@ import './isolate.mjs';
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { freePort } from './free-port.mjs';
 
 /**
  * The whole path of issue #133 through the real poll cycle: a stack whose
@@ -34,9 +35,7 @@ let deadPort;
 before(async () => {
   probed.srv = await probed.srv;
   untouched.srv = await untouched.srv;
-  const gone = await listen(() => {});
-  deadPort = gone.address().port;
-  await new Promise((r) => gone.close(r));
+  deadPort = await freePort();
 });
 after(async () => {
   for (const c of [probed, untouched]) { c.srv.closeAllConnections?.(); await new Promise((r) => c.srv.close(r)); }

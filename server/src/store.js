@@ -19,7 +19,7 @@ import {
   SPLIT_MARK, coreText, heavyChunks, heavyItems, heavyPath, mergeHeavy, readHeavy, quarantine, ensureHeavyDir, backupOnce, scopeOf,
   asideUnadopted, newerDataFiles,
 } from './splitfmt.js';
-import { readJsonDurable, quarantine as moveAside } from './durable.js';
+import { readJsonDurable, isKnownGood, quarantine as moveAside } from './durable.js';
 import { reportDataProblem, reportRead } from './datahealth.js';
 import { currentRunId, interruptOpenRuns } from './runs.js';
 
@@ -841,21 +841,30 @@ class Store extends EventEmitter {
         const keys = heavy.filter((k) => this.tasks[k]?.project === projectId);
         keys.forEach((k) => done.add(k));
         try {
-          for (const key of keys) {            // the data files first, the main file last
-            const task = this.tasks[key];
-            if (!task) continue;
-            const warming = this.#itemSer.warm([...heavyItems(task)]);
-            if (warming) await warming;
-            if (this.tasks[key] !== task) continue;   // removed (or replaced, and dirty again) meanwhile
-            const file = this.#heavyFile(task);
-            const chunks = this.#heavyOf(task);   // a snapshot: immutable strings from here on
-            ensureHeavyDir(file);
-            asideUnadopted(file, `Task ${task.issue} (${task.project})`);
-            const seq = this.#nextSeq(file);
-            if (await writeChunksAtomic(file, chunks, () => this.#current(file, seq), { generations: GENERATIONS })) this.#seqLanded.set(file, seq);
+          // The data files first, the main file last. A task created while these are being
+          // written is in that main file too, so its data file joins them.
+          let i = 0;
+          for (;;) {
+            for (; i < keys.length || this.#joinUnwritten(projectId, keys, done); i++) {
+              const key = keys[i];
+              const task = this.tasks[key];
+              if (!task) continue;
+              const warming = this.#itemSer.warm([...heavyItems(task)]);
+              if (warming) await warming;
+              if (this.tasks[key] !== task) continue;   // removed (or replaced, and dirty again) meanwhile
+              const file = this.#heavyFile(task);
+              const chunks = this.#heavyOf(task);   // a snapshot: immutable strings from here on
+              ensureHeavyDir(file);
+              asideUnadopted(file, `Task ${task.issue} (${task.project})`);
+              const seq = this.#nextSeq(file);
+              if (await writeChunksAtomic(file, chunks, () => this.#current(file, seq), { generations: GENERATIONS })) this.#seqLanded.set(file, seq);
+            }
+            const warming = this.#coreSer.warm(Object.values(this.tasks).filter((t) => t.project === projectId));
+            if (!warming) break;
+            await warming;
+            // One may have been created during that wait too. No yield from here to the main file's text.
+            if (!this.#joinUnwritten(projectId, keys, done)) break;
           }
-          const warming = this.#coreSer.warm(Object.values(this.tasks).filter((t) => t.project === projectId));
-          if (warming) await warming;
           const file = tasksFile(projectId);
           const parts = this.#coreChunks(projectId);
           const seq = this.#nextSeq(file);
@@ -876,6 +885,23 @@ class Store extends EventEmitter {
       if (this.#dirty.size && !this.#timer) this.#arm(PERSIST_DELAY_MS);
     }
     return failures;
+  }
+
+  /**
+   * Adds to a running write's `keys` the dirty tasks of its project that have no
+   * data file yet: the main file must never list a task whose data is not on disk
+   * (a cut there would start it without its history). Returns whether any joined.
+   */
+  #joinUnwritten(projectId, keys, done) {
+    const fresh = [...this.#heavyDirty].filter((k) => this.tasks[k]?.project === projectId
+      && !isKnownGood(this.#heavyFile(this.tasks[k])));
+    for (const k of fresh) {
+      this.#heavyDirty.delete(k);
+      this.#inflightKeys.add(k);
+      done.add(k);
+      keys.push(k);
+    }
+    return fresh.length > 0;
   }
 
   /**

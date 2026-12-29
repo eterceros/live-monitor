@@ -299,7 +299,7 @@ test('the panel knows before any run: the tested commit, whether the code moved 
   assert.deepEqual([phone.codeChanged, phone.appRunning], [false, true]);
 });
 
-test('polling does not ask the machine each time, and does not wait for a silent one', async () => {
+test('polling does not ask the machine each time, and does not wait for a silent one', async (t) => {
   const w = passed();
   await qaPanelInfo(w.task);
   const { asked } = w;
@@ -310,11 +310,17 @@ test('polling does not ask the machine each time, and does not wait for a silent
   const silent = passed();
   let answer;
   localMachine().exec = () => new Promise((resolve) => { answer = () => resolve({ ok: true, code: 0, stdout: `${TESTED}\n`, stderr: '' }); });
-  const { phone } = await qaPanelInfo(silent.task);
+  // The wait passes when the test says so.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const pass = async (ms, poll) => {
+    t.mock.timers.tick(ms);
+    return Promise.race([poll, new Promise((r) => { setImmediate(r, 'waiting'); })]);
+  };
+  const first = qaPanelInfo(silent.task);
+  assert.equal(await pass(1499, first), 'waiting', 'it gives the machine a moment');
+  const { phone } = await pass(1, first);
   assert.deepEqual([phone.head, phone.hasSpec, phone.codeChanged, phone.blocked], [null, null, null, null]);
-  const t0 = Date.now();
-  await qaPanelInfo(silent.task);
-  assert.ok(Date.now() - t0 < 500, 'the next poll does not wait again');
+  assert.notEqual(await pass(1, qaPanelInfo(silent.task)), 'waiting', 'the next poll does not wait again');
   answer();
   await new Promise((r) => { setImmediate(r); });
   assert.deepEqual([(await qaPanelInfo(silent.task)).phone.head], [TESTED]);

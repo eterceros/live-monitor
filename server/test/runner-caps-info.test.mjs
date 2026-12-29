@@ -10,6 +10,13 @@ import { createRunner } from '../src/runner/app.js';
 import { tempDir } from './teardown.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const { setTimeout: later } = globalThis;   // the real one, also while a test mocks the timers
+/** What `promise` gives; one that never settles is a failure, not a file that hangs. */
+const settled = (what, promise) => {
+  let timer;
+  const never = new Promise((_, reject) => { timer = later(() => reject(new Error(`never happened: ${what}`)), 20_000); });
+  return Promise.race([promise, never]).finally(() => clearTimeout(timer));
+};
 const TOKEN = 'tok-caps';
 
 function counter(ms = 30) {
@@ -62,7 +69,7 @@ const getInfo = async (port) => {
   return r.json();
 };
 
-test('/info answers within its bound while git is saturated, and keeps its shape', async () => {
+test('/info answers within its bound while git is saturated, and keeps its shape', async (t) => {
   const { runner, port } = await startRunner({ infoBoundMs: 300 });
   try {
     const ok = await getInfo(port);
@@ -72,10 +79,20 @@ test('/info answers within its bound while git is saturated, and keeps its shape
     assert.equal(ok.pid, process.pid);
     // git that never comes back
     const real = runner.machine.exec.bind(runner.machine);
-    runner.machine.exec = (file, ...rest) => (file === 'git' ? new Promise(() => {}) : real(file, ...rest));
-    const t0 = Date.now();
-    const slow = await getInfo(port);
-    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+    const asked = new Promise((resolve) => {
+      runner.machine.exec = (file, ...rest) => (file === 'git' ? new Promise(resolve) : real(file, ...rest));
+    });
+    // The bound passes when the test says so: 300 ms are enough for the answer, and it needs them all.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let answered = false;
+    const answer = getInfo(port).finally(() => { answered = true; });
+    answer.catch(() => {});   // the test may fail before it looks
+    await settled('/info asking git', asked);
+    t.mock.timers.tick(299);
+    await new Promise((r) => { later(r, 50); });
+    assert.equal(answered, false, 'it still waits for git');
+    t.mock.timers.tick(1);
+    const slow = await settled('an answer without git', answer);
     assert.equal(slow.degraded, true);
     assert.equal(slow.diskCommit, null);
     assert.equal(slow.pid, process.pid);
@@ -83,7 +100,7 @@ test('/info answers within its bound while git is saturated, and keeps its shape
   } finally { await runner.close(); }
 });
 
-test('close() finishes promptly with an open ws client and an idle keep-alive connection', async () => {
+test('close() finishes with an open ws client and an idle keep-alive connection, without waiting for either', async () => {
   const { runner, port } = await startRunner();
   const agent = new http.Agent({ keepAlive: true });
   await new Promise((resolve, reject) => {
@@ -92,9 +109,12 @@ test('close() finishes promptly with an open ws client and an idle keep-alive co
   const ws = new WebSocket(`ws://127.0.0.1:${port}/daemon?token=${TOKEN}`);
   await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
   const closed = new Promise((r) => ws.on('close', r));
-  const t0 = Date.now();
-  await runner.close();
-  await closed;
-  agent.destroy();
-  assert.ok(Date.now() - t0 < 3000, `close took ${Date.now() - t0} ms`);
+  // Neither peer ever hangs up by itself: a close that waited for one would not end.
+  try {
+    await settled('the end of close()', runner.close());
+    await settled('the close of the client', closed);
+  } finally {
+    ws.terminate();
+    agent.destroy();
+  }
 });

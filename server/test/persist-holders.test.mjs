@@ -10,6 +10,8 @@ process.env.HFSMON_PERSIST_DELAY_MS = '60000';
 process.env.HFSMON_SWEEP_INTERVAL_MS = '0';
 const { store } = await import('../src/store.js');
 const pc = await import('../src/projectchats.js');
+const { listProjects, saveProjects } = await import('../src/projects.js');
+const { durableHooks } = await import('../src/durable.js');
 
 const FILE = path.join(DATA_DIR, 'projectchats.json');
 const onDisk = () => readTasksFileMerged(FILE, { key: (raw) => raw.holders });
@@ -53,4 +55,58 @@ test('project chats: a change that skips persistHolder is found by the sweep and
   pc.flushProjectChats();
   assert.equal(onDisk().holders['hfs@local'].head, 'def456');
   assert.deepEqual(onDisk(), inMemory());
+});
+
+/** Registers project `id`, and gives what a start would fail to read each time the main file lands. */
+function watchMainFile(t, ...ids) {
+  saveProjects([...listProjects(), ...ids.map((id) => ({ ...listProjects()[0], id, name: id }))]);
+  const { open, renameSync } = durableHooks.ops;
+  t.after(() => Object.assign(durableHooks.ops, { open, renameSync }));
+  const broken = [];
+  durableHooks.ops.renameSync = (from, to) => {
+    renameSync(from, to);
+    if (to === FILE) try { onDisk(); } catch (e) { broken.push(e.message); }
+  };
+  return broken;
+}
+
+test('project chats: one created during a write is not in the main file before its data file', async (t) => {
+  await pc._flushProjectChatsAsyncForTests();
+  const broken = watchMainFile(t, 'second');
+  const { open } = durableHooks.ops;
+  let created = false;
+  durableHooks.ops.open = async (...args) => {
+    if (!created) { created = true; pc.getHolder('second', 'local'); }
+    return open(...args);
+  };
+  store.touch(pc.getHolder('hfs', 'local'));
+  await pc._flushProjectChatsAsyncForTests();
+  await pc._flushProjectChatsAsyncForTests();
+  assert.ok(created);
+  assert.deepEqual(broken, []);
+  assert.ok(onDisk().holders['second@local']);
+});
+
+test('project chats: nor one created in the pause before the text of the main file', async (t) => {
+  await pc._flushProjectChatsAsyncForTests();
+  const broken = watchMainFile(t, 'third');
+  const holder = pc.getHolder('hfs', 'local');
+  let created = false;
+  // Serializing it uses up the turn: the write yields, and the new one comes in before it goes on.
+  holder.slow = {
+    toJSON() {
+      for (const until = performance.now() + 20; performance.now() < until;);
+      if (!created) { created = true; setImmediate(() => pc.getHolder('third', 'local')); }
+      return 1;
+    },
+  };
+  store.touch(holder);
+  await pc._flushProjectChatsAsyncForTests();
+  await pc._flushProjectChatsAsyncForTests();
+  delete holder.slow;
+  store.touch(holder);
+  await pc._flushProjectChatsAsyncForTests();
+  assert.ok(created);
+  assert.deepEqual(broken, []);
+  assert.ok(onDisk().holders['third@local']);
 });

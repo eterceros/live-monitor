@@ -3,10 +3,10 @@ import './isolate.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { freePort } from './free-port.mjs';
 import { removeTreeReported } from './teardown.mjs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { spawn } from 'node:child_process';
 
 // The metrics routes and the `timing` summary, against the real board: its own
@@ -27,15 +27,6 @@ async function get(p) {
   try { body = JSON.parse(text); } catch { body = text; }
   return { status: res.status, body };
 }
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => {
-    const { port: p } = srv.address();
-    srv.close(() => resolve(p));
-  });
-});
 
 const T0 = Date.parse('2026-10-01T10:00:00.000Z');
 const at = (ms) => new Date(T0 + ms).toISOString();

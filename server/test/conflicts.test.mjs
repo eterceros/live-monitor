@@ -236,9 +236,20 @@ function fakes({ verifyOk = true, testFails = false, pushFails = false, quota = 
   return calls;
 }
 
+const until = async (what, ok) => {
+  for (const end = Date.now() + 60_000; !ok(); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, `never happened: ${what}`);
+};
+/** The board ticks in the same step in which a resolution ends: a second one started there keeps the state, and is waited for too. */
 const settled = async (task) => {
-  for (let i = 0; i < 200 && task.state === 'resolving_conflicts'; i += 1) await new Promise((r) => setTimeout(r, 10));
+  await until('the resolution ends', () => task.state !== 'resolving_conflicts');
   await new Promise((r) => setTimeout(r, 30));
+};
+/** `settled`, and then the tick that follows the new measurement, which finds no worktree. */
+const settledAndMeasured = async (task) => {
+  await settled(task);
+  await until('the branch is measured again', () => task.branchStatus === null);
+  conflictTick();
+  assert.notEqual(task.state, 'resolving_conflicts', 'the tick after the measurement starts nothing');
 };
 const chatOf = (task) => task.chats[0].messages.filter((m) => m.role === 'assistant').map((m) => m.text ?? m.content ?? '');
 const withAutostart = async (fn) => {
@@ -345,8 +356,8 @@ test('la suite de la resolución deja la tarjeta en «fixing» y falla: vuelve a
   };
   await withAutostart(async () => {
     conflictTick();
-    for (let i = 0; i < 200 && (task.state === 'resolving_conflicts' || task.state === 'fixing'); i += 1) await new Promise((r) => setTimeout(r, 10));
-    await new Promise((r) => setTimeout(r, 30));
+    // Only when it ends does it put back the state and the `phase`, in one step.
+    await until('the resolution ends', () => !['resolving_conflicts', 'fixing'].includes(task.state));
   });
   assert.equal(task.state, 'pr_draft', 'no se queda en un estado activo sin nadie que corra');
   assert.equal(task.phase, null, 'la fase que dejó la ronda de reparación se va con ella');
@@ -415,11 +426,15 @@ test('nunca más de 5 resoluciones a la vez en un proyecto; las demás esperan e
     const resolving = () => tasks.filter((t) => t.state === 'resolving_conflicts').length;
     assert.equal(resolving(), 5, 'cinco en vuelo, tres en cola');
     // The test hooks answer instantly once released; finish three and the queue refills to five.
-    await new Promise((r) => setTimeout(r, 30));
+    await until('five sessions', () => release.length === 5);
     for (const t of release.splice(0, 3)) t();
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(tasks.filter((t) => t.state === 'resolving_conflicts').length, 5, 'rellena hasta cinco');
-    for (let i = 0; i < 20; i += 1) { for (const t of release.splice(0)) t(); await new Promise((r) => setTimeout(r, 30)); }
+    await until('three more sessions', () => release.length === 5);
+    assert.equal(resolving(), 5, 'rellena hasta cinco');
+    await until('all resolved', () => {
+      assert.ok(resolving() <= 5, 'nunca más de cinco');
+      for (const t of release.splice(0)) t();
+      return resolving() === 0;
+    });
   });
   assert.ok(tasks.every((t) => t.state === 'pr_draft'));
   assert.ok(tasks.every((t) => t.conflictRun.status === 'resolved'));
@@ -480,7 +495,7 @@ const runsOf = (calls) => calls.filter((c) => c[0] === 'session').length;
 test('después de resolver, el tick que sigue no arranca otra resolución sobre la medición vieja', async () => {
   const task = taskOf();
   const calls = fakes();
-  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settledAndMeasured(task); }));
   assert.equal(runsOf(calls), 1, calls.map((c) => c[0]).join(','));
   assert.equal(task.conflictRun.status, 'resolved');
   assert.equal(task.conflictRun.attempts, 1, 'una resolución que salió bien no gasta el segundo intento');
@@ -497,7 +512,7 @@ test('si el conflicto ya no está, la tarjeta no salta otra vez a resolver', asy
   const setState = store.setState.bind(store);
   store.setState = (t, s, ...rest) => { if (t === task) states.push(s); return setState(t, s, ...rest); };
   try {
-    await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+    await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settledAndMeasured(task); }));
   } finally { store.setState = setState; }
   assert.equal(analyses, 1, 'se miró una sola vez');
   assert.deepEqual(states, ['resolving_conflicts', 'pr_draft'], 'una ida y una vuelta, no un vaivén');
@@ -508,13 +523,13 @@ test('si el conflicto ya no está, la tarjeta no salta otra vez a resolver', asy
 test('un intento que falla se reintenta después de medir de nuevo, no sobre la medición vieja', async () => {
   const task = taskOf();
   const calls = fakes({ verifyOk: false });
-  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settledAndMeasured(task); }));
   assert.equal(runsOf(calls), 1, 'no arranca el segundo intento en el mismo instante');
   assert.equal(task.conflictRun.status, 'needs_attention');
   assert.equal(task.conflictRun.attempts, 1);
   // A new measurement that still finds the conflict (what the forced refresh does) gets the second attempt.
   task.branchStatus = { behind: 1, unpushed: 0, dirty: 0, conflicts: 2, mainSha: 'm1', conflictFiles: ['src/a.rs', 'src/b.rs'] };
-  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settled(task); await new Promise((r) => setTimeout(r, 150)); }));
+  await withTwoAttempts(() => withAutostart(async () => { conflictTick(); await settledAndMeasured(task); }));
   assert.equal(runsOf(calls), 2, 'el segundo intento, tras medir de nuevo');
   assert.equal(task.conflictRun.attempts, 2);
 });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { LocalMachine } from '../machine.js';
+import { onceEnded } from '../exec.js';
 import { captureTree, endCaptured } from '../holders.js';
 import { PROJECT_WORKTREE_DIR } from '../keys.js';
 import { readOwnUnit, unitFromCgroup } from '../systemd.js';
@@ -145,10 +146,10 @@ export function createRunner({
     }
     res.end();
   };
-  app.post('/exec', streamed(({ file, args = [], cwd, env, timeoutMs }, onLine, signal) =>
-    machine.exec(file, args, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal })));
-  app.post('/shell', streamed(({ command, cwd, env, timeoutMs, passEnv }, onLine, signal) =>
-    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, passEnv })));
+  app.post('/exec', streamed(({ file, args = [], cwd, env, timeoutMs, killTree }, onLine, signal) =>
+    machine.exec(file, args, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, killTree })));
+  app.post('/shell', streamed(({ command, cwd, env, timeoutMs, killTree, passEnv }, onLine, signal) =>
+    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, killTree, passEnv })));
   // Names only: a value of this machine's environment is never answered.
   app.post('/env/withheld', async (req, res) => res.json({ value: await machine.withheldEnv(req.body?.passEnv) }));
 
@@ -378,7 +379,7 @@ function serveClaude(ws, claudeCommand, hosting) {
       child.stderr.on('data', (b) => send({ stderr: b.toString('utf8') }));
       child.on('error', (e) => send({ error: e.message }));
       child.on('exit', endTree);
-      child.on('exit', (code, signal) => { send({ exit: { code, signal } }); ws.close(); });
+      onceEnded(child, (code, signal) => { send({ exit: { code, signal } }); ws.close(); });
     } else if (child && typeof msg.stdin === 'string') {
       child.stdin.write(msg.stdin);
     } else if (child && msg.end) {
