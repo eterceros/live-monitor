@@ -2,10 +2,10 @@
 // triage session works, and the demo steps are written while the PR body is
 // composed and the PR is opened.
 //
-// The real body runs with fake steps that sleep for real (60-150 ms) and log
-// `<name>:start` / `<name>:end`, so what is asserted is the order the events
-// happened in and, with a wide margin, that the total is close to the longest
-// step rather than the sum. Written to be red against the sequential body.
+// The real body runs with fake steps that log `<name>:start` / `<name>:end`, and
+// what is asserted is the order the events happened in. No step lasts a time: one
+// that has to outlive another is held until the other's event is in the log, so
+// two steps that wait for each other end only if they overlap.
 //
 // Contract this file pins (see the plan of #6):
 // - the install runs as `prepareDependencies(task, undefined, 'during_triage')`,
@@ -42,7 +42,7 @@ after(() => {
 });
 
 const HEAD = '5835cde9aa11bb22cc33';
-const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const turn = () => new Promise((r) => { setImmediate(r); });
 const issueOf = () => ({ number: 1, title: 'Something is broken', labels: [], body: '' });
 
 let n = 14000;
@@ -57,58 +57,92 @@ function taskOf(fields = {}) {
 /** A task parked at the PR: the fix, tests and QA are paid for on HEAD. */
 const atPr = (fields = {}) => taskOf({ phase: 'pr', fixedAt: HEAD, e2ePassedAt: HEAD, qa: { ui: false }, ...fields });
 
+/** Only a product that never does what a step waits for gets here; it is not part of any ordering. */
+const NEVER_MS = 20_000;
+/** For `hold`: until nothing else moves, i.e. a run that does not wait for this step has gone on. */
+const QUIET = Symbol('quiet');
+
 /**
- * Fake steps that log what happened. `plan` gives each step's duration;
- * `over` replaces whole steps. Every timed step logs `<name>:start`/`:end`,
- * the install as `deps.<when>:start`/`:end`.
+ * Fake steps that log what happened. Each takes one turn of the event loop, or
+ * until what `hold` lists for it: events of the log, in turn, and `QUIET`.
+ * `over` replaces whole steps. Every step logs `<name>:start`/`:end`, the
+ * install as `deps.<when>:start`/`:end`.
  */
-function rig(plan = {}, over = {}) {
+function rig(hold = {}, over = {}) {
   const ev = [];
-  const at = {};
-  const mark = (name) => { ev.push(name); at[name] = performance.now(); };
-  const ms = { bringMain: 5, triage: 20, install: 20, fix: 5, compose: 20, draft: 20, demo: 20, ...plan };
-  const timed = (name, dur, fn) => async (...args) => {
+  const missing = [];
+  const quiet = async () => {
+    for (let seen = ev.length, still = 0; still < 20; still += 1) {
+      await turn();
+      if (ev.length !== seen) { seen = ev.length; still = -1; }
+    }
+  };
+  const happened = async (e, who) => {
+    for (const end = Date.now() + NEVER_MS; !ev.includes(e); await turn()) {
+      // Lets go, so the run ends; `run` reports it.
+      if (missing.length || Date.now() > end) { missing.push(new Error(`«${who}» waited for «${e}», which never happened: ${ev.join(' ')}`)); return; }
+    }
+  };
+  const mark = (e) => { ev.push(e); steps.onMark?.(); };
+  /** One step: starts, waits for `until`, does `fn` and ends, also when `fn` throws. */
+  const act = async (name, until = [], fn = undefined) => {
     mark(`${name}:start`);
     try {
-      await sleep(dur);
-      return await fn?.(...args);
+      await turn();
+      for (const u of [until].flat()) await (u === QUIET ? quiet() : happened(u, name));
+      return await fn?.();
     } finally {
       mark(`${name}:end`);
     }
   };
+  const step = (name, fn) => (...args) => act(name, hold[name], () => fn?.(...args));
   const whens = [];
   const steps = {
     ev,
-    at,
+    act,
     whens,
+    missing,
+    onMark: null,
     getIssue: async () => issueOf(),
     classifyIssue: async () => ({ state: 'assigned', branches: [], prs: [], reasons: [] }),
     isProjectWorktree: async () => true,
     ensureWorktree: async () => {},
-    bringMain: timed('bringMain', ms.bringMain, async () => ({ merged: false, behind: 0, conflicts: [], blocked: null })),
+    bringMain: step('bringMain', () => ({ merged: false, behind: 0, conflicts: [], blocked: null })),
     headCommit: async () => HEAD,
     hasCommits: async () => false,
     continuationContext: async () => '',
-    triagePhase: timed('triage', ms.triage),
+    triagePhase: step('triage'),
     // Opens the same step span the real `prepareDependencies` does, so a test can
     // tell whether the run left it open when it gave up.
     prepareDependencies: async (task, machine, when) => {
       whens.push(when);
-      // The pre-fix install, early or not, is the slow one; the later ones are quick.
-      const early = when === 'during_triage' || when === 'pre_fix';
-      return metrics.span(task, { kind: 'step', name: 'prepare_dependencies', when }, () => timed(`deps.${when}`, early ? ms.install : 2, async () => ({ ok: true }))());
+      return metrics.span(task, { kind: 'step', name: 'prepare_dependencies', when }, step(`deps.${when}`, () => ({ ok: true })));
     },
-    fixPhase: timed('fix', ms.fix),
+    fixPhase: step('fix'),
     testPhase: async () => {},
     browserQaPhase: async () => {},
     gapsPhase: async () => {},
-    composePrBody: timed('compose', ms.compose),
-    draftPrPhase: timed('draft', ms.draft, (task) => { task.prNumber = 99; task.prUrl = 'https://github.com/x/pull/99'; }),
-    generateDemoSteps: timed('demo', ms.demo, (task) => { task.demoSteps = ['step 1']; }),
+    composePrBody: step('compose'),
+    draftPrPhase: step('draft', (task) => { task.prNumber = 99; task.prUrl = 'https://github.com/x/pull/99'; }),
+    generateDemoSteps: step('demo', (task) => { task.demoSteps = ['step 1']; }),
     ...over,
   };
   return steps;
 }
+
+/** The body, with `steps`; a step that waited in vain is the error, whatever the run made of it. */
+async function run(task, from, steps) {
+  try {
+    return await pipeline.runPipeline(task, from, steps);
+  } finally {
+    if (steps.missing.length) throw steps.missing[0];
+  }
+}
+
+/** The install outlives the triage, long enough for a run that does not wait for it to go on. */
+const SLOW_INSTALL = { 'deps.during_triage': ['triage:end', QUIET] };
+/** A triage that ends (or throws, in `fn`) with the install already going. */
+const shortTriage = (steps, fn) => steps.act('triage', 'deps.during_triage:start', fn);
 
 const idx = (steps, e) => {
   const i = steps.ev.indexOf(e);
@@ -138,7 +172,7 @@ async function noStrayRejections(fn) {
   process.on('unhandledRejection', watcher);
   try {
     const value = await fn();
-    await sleep(60);
+    for (let i = 0; i < 50; i += 1) await turn();   // more than any step still held needs to end
     assert.deepEqual(stray.map((e) => e?.message ?? String(e)), [], 'no unhandled rejection');
     return value;
   } finally {
@@ -151,8 +185,8 @@ async function noStrayRejections(fn) {
 
 test('the install starts after bringMain, runs during the triage and ends before the fix', async () => {
   const task = taskOf();
-  const steps = rig({ triage: 150, install: 140 });
-  await pipeline.runPipeline(task, 'assigned', steps);
+  const steps = rig({ triage: 'deps.during_triage:start', 'deps.during_triage': 'triage:start' });
+  await run(task, 'assigned', steps);
 
   before_(steps, 'bringMain:end', 'deps.during_triage:start');
   before_(steps, 'triage:start', 'deps.during_triage:end');
@@ -162,16 +196,12 @@ test('the install starts after bringMain, runs during the triage and ends before
   // The install already done and green is not repeated before the fix.
   assert.equal(steps.whens.includes('pre_fix'), false, steps.whens.join(','));
   assert.equal(steps.whens[0], 'during_triage');
-  // Close to the longest of the two (150 ms), well under the sum (290 ms): the bound
-  // sits 70 ms from each, so a loaded clock does not flip it (the ordering above is the proof).
-  const window = steps.at['fix:start'] - steps.at['triage:start'];
-  assert.ok(window < 220, `triage + install took ${Math.round(window)} ms`);
 });
 
 test('a slow install holds the fix back: it never starts before the install ends', async () => {
   const task = taskOf();
-  const steps = rig({ triage: 30, install: 120 });
-  await pipeline.runPipeline(task, 'assigned', steps);
+  const steps = rig(SLOW_INSTALL);
+  await run(task, 'assigned', steps);
   before_(steps, 'triage:end', 'deps.during_triage:end');
   before_(steps, 'deps.during_triage:end', 'fix:start');
 });
@@ -179,7 +209,7 @@ test('a slow install holds the fix back: it never starts before the install ends
 test('a run resumed at «fixing» skips the triage and keeps the sequential pre-fix install', async () => {
   const task = taskOf({ phase: 'fixing' });
   const steps = rig();
-  await pipeline.runPipeline(task, 'fixing', steps);
+  await run(task, 'fixing', steps);
   assert.equal(steps.ev.includes('triage:start'), false);
   assert.equal(steps.whens[0], 'pre_fix', steps.whens.join(','));
   before_(steps, 'deps.pre_fix:end', 'fix:start');
@@ -193,7 +223,7 @@ test('an early install that fails is retried once before the fix, as «pre_fix»
     steps.whens.push(when);
     return steps.whens.length === 1 ? { ok: false, stage: 'install', tail: 'ENETUNREACH' } : { ok: true };
   };
-  await pipeline.runPipeline(task, 'assigned', steps);
+  await run(task, 'assigned', steps);
   assert.deepEqual(steps.whens, ['during_triage', 'pre_fix', 'post_fix']);
   assert.ok(steps.ev.includes('fix:start'));
 });
@@ -202,7 +232,7 @@ test('an install that fails twice stops the run before the fix, as it does today
   const task = taskOf();
   const steps = rig();
   steps.prepareDependencies = async (t, m, when) => { steps.whens.push(when); return { ok: false, stage: 'install', tail: 'boom' }; };
-  await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), /dependencies/i);
+  await assert.rejects(run(task, 'assigned', steps), /dependencies/i);
   assert.equal(steps.ev.includes('fix:start'), false);
   assert.deepEqual(steps.whens, ['during_triage', 'pre_fix']);
 });
@@ -210,9 +240,9 @@ test('an install that fails twice stops the run before the fix, as it does today
 test('a triage that fails waits for the install in flight and rethrows its own error', async () => {
   const task = taskOf();
   const boom = new Error('triage exploded');
-  const steps = rig({ install: 80 }, { triagePhase: async () => { steps.ev.push('triage:start'); await sleep(20); throw boom; } });
+  const steps = rig(SLOW_INSTALL, { triagePhase: () => shortTriage(steps, () => { throw boom; }) });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), (e) => e === boom);
+    await assert.rejects(run(task, 'assigned', steps), (e) => e === boom);
     // Not orphaned: the install ended before the run gave up.
     assert.ok(steps.ev.includes('deps.during_triage:end'), steps.ev.join(' '));
   });
@@ -223,36 +253,34 @@ test('a triage that fails while the install also fails leaves no unhandled rejec
   const task = taskOf();
   const boom = new Error('triage exploded');
   const steps = rig({}, {
-    triagePhase: async () => { await sleep(10); throw boom; },
-    prepareDependencies: async (t, m, when) => {
+    triagePhase: () => shortTriage(steps, () => { throw boom; }),
+    prepareDependencies: (t, m, when) => {
       steps.whens.push(when);
-      steps.ev.push(`deps.${when}:start`);
-      await sleep(30);
-      throw new Error('install exploded');
+      return steps.act(`deps.${when}`, ['triage:end', QUIET], () => { throw new Error('install exploded'); });
     },
   });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), (e) => e === boom);
+    await assert.rejects(run(task, 'assigned', steps), (e) => e === boom);
   });
   assert.ok(steps.ev.includes('deps.during_triage:start'), steps.ev.join(' '));
 });
 
 test('the quota in the triage parks on «triage» after the install in flight ends', async () => {
   const task = taskOf();
-  const steps = rig({ install: 80 }, { triagePhase: async () => { steps.ev.push('triage:start'); await sleep(20); throw new pipeline.QuotaExhausted('triage'); } });
+  const steps = rig(SLOW_INSTALL, { triagePhase: () => shortTriage(steps, () => { throw new pipeline.QuotaExhausted('triage'); }) });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'triage');
+    await assert.rejects(run(task, 'assigned', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'triage');
     assert.ok(steps.ev.includes('deps.during_triage:end'), steps.ev.join(' '));
   });
 });
 
 test('a task turned manual during the triage pauses only after the install in flight ends', async () => {
   const task = taskOf();
-  const steps = rig({ install: 80 }, {
-    triagePhase: async (t) => { steps.ev.push('triage:start'); await sleep(20); t.mode = 'manual'; steps.ev.push('triage:end'); },
+  const steps = rig(SLOW_INSTALL, {
+    triagePhase: (t) => shortTriage(steps, () => { t.mode = 'manual'; }),
   });
   await noStrayRejections(async () => {
-    await pipeline.runPipeline(task, 'assigned', steps);
+    await run(task, 'assigned', steps);
     assert.ok(steps.ev.includes('deps.during_triage:end'), steps.ev.join(' '));
   });
   assert.equal(steps.ev.includes('fix:start'), false);
@@ -262,14 +290,14 @@ test('a task turned manual during the triage pauses only after the install in fl
 test('a manual task pauses before the triage without starting any install', async () => {
   const task = taskOf({ mode: 'manual' });
   const steps = rig();
-  await pipeline.runPipeline(task, 'assigned', steps);
+  await run(task, 'assigned', steps);
   assert.deepEqual(steps.whens, []);
 });
 
 test('with overlapInstall off the install runs after the triage, as before', async () => {
   const task = taskOf();
-  const steps = rig({ triage: 40, install: 40 });
-  await withFlags({ overlapInstall: false }, () => pipeline.runPipeline(task, 'assigned', steps));
+  const steps = rig();
+  await withFlags({ overlapInstall: false }, () => run(task, 'assigned', steps));
   assert.equal(steps.whens[0], 'pre_fix', steps.whens.join(','));
   before_(steps, 'triage:end', 'deps.pre_fix:start');
   before_(steps, 'deps.pre_fix:end', 'fix:start');
@@ -282,7 +310,7 @@ test('a run whose fix is already done does not start an install next to the tria
   // fix is not ahead, so there is nothing for an early install to prepare.
   const task = taskOf({ phase: 'testing', complexity: null, fixedAt: HEAD, e2ePassedAt: HEAD, qa: { ui: false } });
   const steps = rig();
-  await pipeline.runPipeline(task, 'testing', steps);
+  await run(task, 'testing', steps);
   assert.ok(steps.ev.includes('triage:start'), steps.ev.join(' '));
   assert.deepEqual(steps.whens, [], steps.whens.join(','));
 });
@@ -293,12 +321,12 @@ test('an early install that throws, with the triage fine, is retried as «pre_fi
   steps.prepareDependencies = async (t, m, when) => {
     steps.whens.push(when);
     if (when === 'during_triage') {
-      await sleep(15);
+      await turn();
       throw new Error('install exploded');
     }
     return { ok: true };
   };
-  await noStrayRejections(() => pipeline.runPipeline(task, 'assigned', steps));
+  await noStrayRejections(() => run(task, 'assigned', steps));
   assert.deepEqual(steps.whens, ['during_triage', 'pre_fix', 'post_fix']);
   assert.ok(steps.ev.includes('fix:start'), steps.ev.join(' '));
   // And the run says it retried, which is what the line is for.
@@ -307,7 +335,7 @@ test('an early install that throws, with the triage fine, is retried as «pre_fi
 
 test('a green early install is not announced as retried', async () => {
   const task = taskOf();
-  await pipeline.runPipeline(task, 'assigned', rig());
+  await run(task, 'assigned', rig());
   assert.equal(logLines(task, 'deps').some((l) => /retried before the fix/.test(l)), false);
 });
 
@@ -315,7 +343,7 @@ test('a triage that ends first says it is waiting for the install, and the card 
   const task = taskOf();
   const boom = new Error('triage exploded');
   let during;
-  const steps = rig({ install: 80 }, { triagePhase: async () => { await sleep(10); throw boom; } });
+  const steps = rig(SLOW_INSTALL, { triagePhase: () => shortTriage(steps, () => { throw boom; }) });
   const plain = steps.prepareDependencies;
   steps.prepareDependencies = async (t, m, when) => {
     const done = await plain(t, m, when);
@@ -323,7 +351,7 @@ test('a triage that ends first says it is waiting for the install, and the card 
     return done;
   };
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), (e) => e === boom);
+    await assert.rejects(run(task, 'assigned', steps), (e) => e === boom);
   });
   assert.equal(during, 'install', 'while the run waits, the task says what for');
   assert.equal(task.waitingOn, null, 'and the note is gone when the wait ends');
@@ -333,9 +361,8 @@ test('a triage that ends first says it is waiting for the install, and the card 
 test('a triage that ends after the install leaves no waiting note at all', async () => {
   const task = taskOf();
   let during = 'unset';
-  const steps = rig({ triage: 60, install: 10 });
-  steps.triagePhase = async (t) => { await sleep(60); during = t.waitingOn; };
-  await pipeline.runPipeline(task, 'assigned', steps);
+  const steps = rig({}, { triagePhase: (t) => steps.act('triage', ['deps.during_triage:end', QUIET], () => { during = t.waitingOn; }) });
+  await run(task, 'assigned', steps);
   assert.equal(during ?? null, null);
   assert.equal(task.waitingOn ?? null, null);
   assert.equal(logLines(task, 'deps').some((l) => /triage finished with the install still running/.test(l)), false);
@@ -354,9 +381,9 @@ test('the waiting note is persisted when it is set and again when it is cleared'
     return touch.call(this, t, ...rest);
   };
   try {
-    const steps = rig({ install: 80 }, { triagePhase: async () => { await sleep(10); throw new Error('triage exploded'); } });
+    const steps = rig(SLOW_INSTALL, { triagePhase: () => shortTriage(steps, () => { throw new Error('triage exploded'); }) });
     await noStrayRejections(async () => {
-      await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), /triage exploded/);
+      await assert.rejects(run(task, 'assigned', steps), /triage exploded/);
     });
   } finally {
     store.touch = touch;
@@ -374,11 +401,11 @@ test('a log that throws while the wait is announced neither skips the wait nor l
     if (t === task && /triage finished with the install still running/.test(String(line))) throw new Error('disk full');
     return addLog.call(this, t, phase, line, ...rest);
   };
-  const steps = rig({ install: 80 }, { triagePhase: async () => { await sleep(10); throw new Error('triage exploded'); } });
+  const steps = rig(SLOW_INSTALL, { triagePhase: () => shortTriage(steps, () => { throw new Error('triage exploded'); }) });
   try {
     await noStrayRejections(async () => {
       // The error of the triage is the one that surfaces, not the one of the log.
-      await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), /triage exploded/);
+      await assert.rejects(run(task, 'assigned', steps), /triage exploded/);
     });
   } finally {
     store.addLog = addLog;
@@ -400,7 +427,7 @@ test('a project that disappears before the triage stops the run before any triag
   };
   try {
     await noStrayRejections(async () => {
-      await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), /no project is registered/);
+      await assert.rejects(run(task, 'assigned', steps), /no project is registered/);
     });
   } finally {
     saveProjects([entry]);
@@ -419,7 +446,7 @@ test('a HEAD read that fails at the start of the PR step is recorded against «p
     if (reads >= 2) throw new Error('websocket closed');
     return HEAD;
   };
-  await assert.rejects(pipeline.runPipeline(task, 'testing', steps), /websocket closed/);
+  await assert.rejects(run(task, 'testing', steps), /websocket closed/);
   assert.equal(reads, 2, 'it failed on the PR step\'s read');
   assert.equal(task.phase, 'pr', 'Retry resumes at the PR, not at a QA or a fix already paid for');
 });
@@ -429,17 +456,13 @@ test('a HEAD read that fails at the start of the PR step is recorded against «p
 
 test('the demo is written while the PR body is composed and the PR opened', async () => {
   const task = atPr();
-  const steps = rig({ compose: 80, draft: 80, demo: 200 });
-  const t0 = performance.now();
-  await pipeline.runPipeline(task, 'pr', steps);
-  const total = performance.now() - t0;
+  // The demo lasts until the PR is open: a run that awaited it first would never get there.
+  const steps = rig({ demo: 'draft:end' });
+  await run(task, 'pr', steps);
 
   before_(steps, 'demo:start', 'compose:end');
   before_(steps, 'demo:start', 'draft:end');
   before_(steps, 'compose:end', 'draft:start');
-  // Close to the demo alone (200 ms), well under the sum (360 ms): the bound sits 80 ms
-  // from each, so a loaded clock does not flip it (the ordering above is the proof).
-  assert.ok(total < 280, `the PR step took ${Math.round(total)} ms`);
   assert.equal(task.state, 'pr_draft');
   assert.equal(task.phase, null);
   assert.equal(task.prNumber, 99);
@@ -449,32 +472,32 @@ test('the demo is written while the PR body is composed and the PR opened', asyn
 test('while only the demo is left the card says «demo», and the run ends with no phase', async () => {
   const task = atPr();
   let seen = null;
-  const steps = rig({ compose: 20, draft: 20, demo: 120 }, {});
+  const steps = rig({ demo: ['draft:end', QUIET] });
   const demo = steps.generateDemoSteps;
   steps.generateDemoSteps = async (t, i) => {
     const r = await demo(t, i);
     seen = { phase: t.phase, state: t.state };
     return r;
   };
-  await pipeline.runPipeline(task, 'pr', steps);
+  await run(task, 'pr', steps);
   assert.deepEqual(seen, { phase: 'demo', state: 'pr_draft' });
   assert.equal(task.phase, null);
 });
 
 test('with overlapDemo off the demo starts after the PR is open, in a phase of its own', async () => {
   const task = atPr();
-  const steps = rig({ compose: 30, draft: 30, demo: 30 });
-  await withFlags({ overlapDemo: false }, () => pipeline.runPipeline(task, 'pr', steps));
+  const steps = rig();
+  await withFlags({ overlapDemo: false }, () => run(task, 'pr', steps));
   before_(steps, 'draft:end', 'demo:start');
   assert.deepEqual(names(spansOf(task, 'phase')), ['pr', 'demo']);
 });
 
 test('a demo that fails in its own way never stops the PR', async () => {
   const task = atPr();
-  const steps = rig({ compose: 40, draft: 40 }, {
-    generateDemoSteps: async () => { steps.ev.push('demo:start'); await sleep(20); throw new Error('no data to demo'); },
+  const steps = rig({ draft: 'demo:end' }, {
+    generateDemoSteps: () => steps.act('demo', [], () => { throw new Error('no data to demo'); }),
   });
-  await pipeline.runPipeline(task, 'pr', steps);
+  await run(task, 'pr', steps);
   before_(steps, 'demo:start', 'draft:end');
   assert.equal(task.state, 'pr_draft');
   assert.equal(task.phase, null);
@@ -486,11 +509,12 @@ test('a demo that fails in its own way never stops the PR', async () => {
 test('a PR that fails keeps the demo that finished and rethrows its own error', async () => {
   const task = atPr();
   const boom = new Error('push rejected');
-  const steps = rig({ compose: 10, demo: 80 }, { draftPrPhase: async () => { steps.ev.push('draft:start'); await sleep(20); throw boom; } });
+  const steps = rig({ demo: ['draft:end', QUIET] }, { draftPrPhase: () => steps.act('draft', [], () => { throw boom; }) });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'pr', steps), (e) => e === boom);
+    await assert.rejects(run(task, 'pr', steps), (e) => e === boom);
+    // Not left running with no owner: it ended before the run gave up.
+    assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
   });
-  assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
   assert.deepEqual(task.demoSteps, ['step 1']);
   assert.equal(task.demoAt, HEAD);
   assert.equal(task.phase, 'pr', 'a retry resumes at the PR');
@@ -498,22 +522,23 @@ test('a PR that fails keeps the demo that finished and rethrows its own error', 
 
 test('the quota in the PR parks on «pr» after the demo ends, and the demo is kept', async () => {
   const task = atPr();
-  const steps = rig({ compose: 10, demo: 80 }, { draftPrPhase: async () => { steps.ev.push('draft:start'); await sleep(20); throw new pipeline.QuotaExhausted('pr'); } });
+  const steps = rig({ demo: ['draft:end', QUIET] }, { draftPrPhase: () => steps.act('draft', [], () => { throw new pipeline.QuotaExhausted('pr'); }) });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'pr');
+    await assert.rejects(run(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'pr');
+    // Not left running with no owner: it ended before the run gave up.
+    assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
   });
-  assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
   assert.equal(task.demoAt, HEAD);
   assert.equal(task.phase, 'pr');
 });
 
 test('the quota in the demo does not interrupt the PR; it parks on «demo» once the PR is open', async () => {
   const task = atPr();
-  const steps = rig({ compose: 40, draft: 40 }, {
-    generateDemoSteps: async () => { steps.ev.push('demo:start'); await sleep(20); throw new pipeline.QuotaExhausted('demo'); },
+  const steps = rig({ draft: 'demo:end' }, {
+    generateDemoSteps: () => steps.act('demo', [], () => { throw new pipeline.QuotaExhausted('demo'); }),
   });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'demo');
+    await assert.rejects(run(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'demo');
   });
   before_(steps, 'demo:start', 'draft:end');
   assert.ok(steps.ev.includes('draft:end'), 'the PR was opened');
@@ -525,30 +550,31 @@ test('the quota in the demo does not interrupt the PR; it parks on «demo» once
 
 test('the quota in both steps parks on «pr»', async () => {
   const task = atPr();
-  const steps = rig({ compose: 10 }, {
-    draftPrPhase: async () => { await sleep(40); throw new pipeline.QuotaExhausted('pr'); },
-    generateDemoSteps: async () => { steps.ev.push('demo:start'); await sleep(20); throw new pipeline.QuotaExhausted('demo'); },
+  const steps = rig({}, {
+    draftPrPhase: () => steps.act('draft', 'demo:end', () => { throw new pipeline.QuotaExhausted('pr'); }),
+    generateDemoSteps: () => steps.act('demo', [], () => { throw new pipeline.QuotaExhausted('demo'); }),
   });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'pr');
+    await assert.rejects(run(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'pr');
   });
   assert.ok(steps.ev.includes('demo:start'));
 });
 
 test('a quota in the PR body stops before the draft and still lets the demo finish', async () => {
   const task = atPr();
-  const steps = rig({ demo: 60 }, { composePrBody: async () => { steps.ev.push('compose:start'); await sleep(10); throw new pipeline.QuotaExhausted('pr'); } });
+  const steps = rig({ demo: ['compose:end', QUIET] }, { composePrBody: () => steps.act('compose', [], () => { throw new pipeline.QuotaExhausted('pr'); }) });
   await noStrayRejections(async () => {
-    await assert.rejects(pipeline.runPipeline(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'pr');
+    await assert.rejects(run(task, 'pr', steps), (e) => e instanceof pipeline.QuotaExhausted && e.resumeFrom === 'pr');
+    // Not left running with no owner: it ended before the run gave up.
+    assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
   });
   assert.equal(steps.ev.includes('draft:start'), false);
-  assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
 });
 
 test('a task with the demo off does not start one', async () => {
   const task = atPr({ demo: 'off' });
   const steps = rig();
-  await pipeline.runPipeline(task, 'pr', steps);
+  await run(task, 'pr', steps);
   assert.equal(steps.ev.includes('demo:start'), false);
   assert.equal(task.phase, null);
 });
@@ -559,7 +585,7 @@ test('a task with the demo off does not start one', async () => {
 test('resumed at «pr» with the demo already done on this commit, the demo is not repeated', async () => {
   const task = atPr({ prBody: 'Closes #1', demoAt: HEAD });
   const steps = rig();
-  await pipeline.runPipeline(task, 'pr', steps);
+  await run(task, 'pr', steps);
   assert.equal(steps.ev.includes('demo:start'), false, steps.ev.join(' '));
   assert.ok(steps.ev.includes('draft:end'));
   assert.equal(task.phase, null);
@@ -568,7 +594,7 @@ test('resumed at «pr» with the demo already done on this commit, the demo is n
 test('resumed at «pr» with a demo from an older commit, the demo runs again', async () => {
   const task = atPr({ prBody: 'Closes #1', demoAt: 'deadbeef00' });
   const steps = rig();
-  await pipeline.runPipeline(task, 'pr', steps);
+  await run(task, 'pr', steps);
   assert.ok(steps.ev.includes('demo:end'), steps.ev.join(' '));
   assert.equal(task.demoAt, HEAD);
 });
@@ -576,7 +602,7 @@ test('resumed at «pr» with a demo from an older commit, the demo runs again', 
 test('resumed at «demo» after a quota, only the demo runs', async () => {
   const task = atPr({ phase: 'demo', prNumber: 99, prUrl: 'https://github.com/x/pull/99', state: 'pr_draft' });
   const steps = rig();
-  await pipeline.runPipeline(task, 'demo', steps);
+  await run(task, 'demo', steps);
   assert.deepEqual(steps.ev, ['demo:start', 'demo:end']);
   assert.equal(task.demoAt, HEAD);
   assert.equal(task.phase, null);
@@ -585,26 +611,24 @@ test('resumed at «demo» after a quota, only the demo runs', async () => {
 // ---------------------------------------------------------------------------
 // Span accounting
 
-function assertContiguous(phases) {
-  for (let i = 1; i < phases.length; i += 1) {
-    const gap = Date.parse(phases[i].startedAt) - Date.parse(phases[i - 1].endedAt);
-    assert.ok(gap >= 0 && gap < 50, `gap of ${gap} ms before ${phases[i].name}`);
-  }
-}
-
-test('an overlapped run keeps the phases contiguous and runMs free of double counting', async () => {
+test('an overlapped run keeps the phases contiguous and runMs free of double counting', async (t) => {
   const task = taskOf();
-  const steps = rig({ triage: 60, install: 50, compose: 40, draft: 40, demo: 150 });
+  const steps = rig({ demo: ['draft:end', QUIET] });
+  // The clock only moves when a step starts or ends, so what adds up does it to the millisecond.
+  const { now } = metrics.metricsHooks;
+  t.after(() => { metrics.metricsHooks.now = now; });
   const t0 = Date.now();
-  await pipeline.runPipeline(task, 'assigned', steps);
-  const wall = Date.now() - t0;
+  let clock = t0;
+  metrics.metricsHooks.now = () => clock;
+  steps.onMark = () => { clock += 100; };
+  await run(task, 'assigned', steps);
 
   const phases = spansOf(task, 'phase');
   assert.deepEqual(names(phases), ['assigned', 'worktree', 'triage', 'fixing', 'testing', 'pr', 'demo']);
   assert.ok(phases.every((s) => s.endedAt && s.outcome === 'ok'), JSON.stringify(phases));
-  assertContiguous(phases);
+  for (let i = 1; i < phases.length; i += 1) assert.equal(phases[i].startedAt, phases[i - 1].endedAt, `${phases[i].name} starts where the one before ended`);
   const sum = phases.reduce((acc, s) => acc + s.ms, 0);
-  assert.ok(Math.abs(sum - wall) < 1000, `phases add up to ${sum} ms, the run took ${wall}`);
+  assert.equal(sum, clock - t0, 'the phases add up to the run');
 
   const summary = metrics.summarize(task);
   assert.equal(summary.runMs, sum);
@@ -623,8 +647,8 @@ test('an overlapped run keeps the phases contiguous and runMs free of double cou
 
 test('a demo that ends before the PR leaves no demo phase, but its step span is recorded', async () => {
   const task = atPr();
-  const steps = rig({ compose: 60, draft: 60, demo: 20 });
-  await pipeline.runPipeline(task, 'pr', steps);
+  const steps = rig({ compose: ['demo:end', QUIET] });
+  await run(task, 'pr', steps);
   const phases = spansOf(task, 'phase');
   assert.deepEqual(names(phases), ['pr']);
   assert.ok(phases.every((s) => s.endedAt && s.outcome === 'ok'));
@@ -638,9 +662,9 @@ test('a demo that ends before the PR leaves no demo phase, but its step span is 
 test('an error with the install in flight leaves no span open', async () => {
   const task = taskOf();
   const boom = new Error('triage exploded');
-  const steps = rig({ install: 60 }, { triagePhase: async () => { await sleep(10); throw boom; } });
-  await assert.rejects(pipeline.runPipeline(task, 'assigned', steps), (e) => e === boom);
-  // The install (60 ms) outlives the triage (10 ms): it is on record, and it is
+  const steps = rig(SLOW_INSTALL, { triagePhase: () => shortTriage(steps, () => { throw boom; }) });
+  await assert.rejects(run(task, 'assigned', steps), (e) => e === boom);
+  // The install outlives the triage: it is on record, and it is
   // closed by the time the run gives up because the run waited for it.
   assert.ok(task.timings.some((s) => s.name === 'prepare_dependencies'), 'the install span exists');
   assert.ok(task.timings.every((s) => s.endedAt), JSON.stringify(task.timings.filter((s) => !s.endedAt)));
