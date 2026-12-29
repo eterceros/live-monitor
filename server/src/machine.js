@@ -237,8 +237,10 @@ class LocalDaemons {
     child.on('error', (e) => handle.emit('exit', null, e));
     /**
      * Ends the tree and resolves once it is gone (taskkill finished / the child
-     * exited, with a ceiling). An already-exited child is left alone: its pid may
-     * have been reused, and the house rule is to kill only a verified own pid.
+     * exited, with a ceiling). On Windows its ports and files may take a moment
+     * longer: whoever needs a port asks for it (`stack.js`). An already-exited
+     * child is left alone: its pid may have been reused, and the house rule is to
+     * kill only a verified own pid.
      */
     handle.kill = () => new Promise((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) return resolve();

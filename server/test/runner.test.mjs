@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createRunner } from '../src/runner/app.js';
 import { RunnerMachine } from '../src/runner-client.js';
 import { freePort } from './free-port.mjs';
+import { fakeChild } from './fake-child.mjs';
 import { lifeline } from './lifeline.mjs';
 
 /**
@@ -138,6 +139,21 @@ test('exec: resultado y líneas en streaming, igual que en local', async () => {
   assert.equal(bad.ok, false);
   assert.ok(bad.code !== 0);
 });
+
+for (const kind of ['exec', 'shell']) {
+  test(`${kind}: killTree reaches the runner's machine when asked, and only then`, async (t) => {
+    const asked = [];
+    // `opts` is the last argument of both.
+    t.mock.method(runner.machine, kind, async (...args) => {
+      asked.push(args.at(-1).killTree ?? false);
+      return { ok: true, code: 0, stdout: '', stderr: '' };
+    });
+    const call = (opts) => (kind === 'exec' ? m.exec('x', [], opts) : m.shell('x', opts));
+    assert.equal((await call({ killTree: true })).ok, true);
+    assert.equal((await call({})).ok, true);
+    assert.deepEqual(asked, [true, false]);
+  });
+}
 
 test('shell: con cwd y env sumado al de la máquina', async () => {
   const dir = path.join(ROOT, 'cwd-probe');
@@ -270,6 +286,22 @@ test('claude remoto: el SpawnedProcess que ve el SDK habla con el proceso de all
   assert.match(text, /echo:\{"type":"user"\}/, 'lo que el SDK escribe llega al stdin de allí');
   assert.equal(code, 7, 'y el código de salida vuelve');
   assert.equal(proc.exitCode, 7);
+});
+
+test('a claude that ends with its last output still in the pipe: that output is sent before the exit', async (t) => {
+  const child = fakeChild(t, 'last-output');
+  const frames = [];
+  const ws = m.ws('/claude', { start: { args: ['last-output'], cwd: ROOT } });
+  await new Promise((resolve, reject) => {
+    ws.on('error', reject);
+    ws.on('close', resolve);
+    ws.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString());
+      frames.push(frame);
+      if (frame.pid) child.endWithTextInThePipe(7, 'the result\n');
+    });
+  });
+  assert.deepEqual(frames, [{ pid: child.pid }, { stdout: 'the result\n' }, { exit: { code: 7, signal: null } }]);
 });
 
 /** Starts the fake claude over the wire with `env` and returns what it saw. */

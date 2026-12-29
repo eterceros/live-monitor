@@ -146,10 +146,10 @@ export function createRunner({
     }
     res.end();
   };
-  app.post('/exec', streamed(({ file, args = [], cwd, env, timeoutMs }, onLine, signal) =>
-    machine.exec(file, args, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal })));
-  app.post('/shell', streamed(({ command, cwd, env, timeoutMs, passEnv }, onLine, signal) =>
-    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, passEnv })));
+  app.post('/exec', streamed(({ file, args = [], cwd, env, timeoutMs, killTree }, onLine, signal) =>
+    machine.exec(file, args, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, killTree })));
+  app.post('/shell', streamed(({ command, cwd, env, timeoutMs, killTree, passEnv }, onLine, signal) =>
+    machine.shell(command, { cwd: cwd || homedir(), env, timeoutMs, onLine, signal, killTree, passEnv })));
   // Names only: a value of this machine's environment is never answered.
   app.post('/env/withheld', async (req, res) => res.json({ value: await machine.withheldEnv(req.body?.passEnv) }));
 
