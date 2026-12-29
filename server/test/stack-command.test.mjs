@@ -59,9 +59,10 @@ else if (mode === 'hang') {
 }
 `;
 
-/** pid -> the moment (epoch ms) at which it was known to be our process. */
+/** pid -> the last moment (epoch ms) at which it was known to be our process. */
 const pids = new Map();
-const note = (pid, at = Date.now()) => { if (pid > 0 && !pids.has(pid)) pids.set(pid, at); };
+// The latest moment wins: a pid written down again is a newer process of ours that was handed it.
+const note = (pid, at = Date.now()) => { if (pid > 0) pids.set(pid, Math.max(at, pids.get(pid) ?? 0)); };
 const real = (p) => realpathSync.native(p).toLowerCase();
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /**
@@ -92,6 +93,13 @@ const ours = (list) => {
   try { out = execFileSync('powershell.exe', ['-NoProfile', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return []; }
   const created = new Map([...out.matchAll(/^(\d+) (\d+)\r?$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
   return live.filter(([pid, at]) => created.get(pid) <= at + 2000).map(([pid]) => pid);
+};
+/** Ends the ones of these noted pids that are still our processes. */
+const endOurs = (...ps) => {
+  for (const pid of ours(ps.filter(Boolean).map((p) => [p, pids.get(p)]))) {
+    // flaky-ok: only a process created before its pid was written down
+    try { process.kill(pid); } catch { /* gone */ }
+  }
 };
 const until = async (fn, ms = 15_000) => {
   const end = Date.now() + ms;
@@ -205,7 +213,7 @@ after(async () => {
   // alive may be another process by now (Windows hands a freed pid out again within
   // seconds), so only one created before it was written down is ended.
   await until(() => [...pids.keys()].every((pid) => !alive(pid)), 1500);
-  for (const pid of ours([...pids])) { try { process.kill(pid); } catch { /* gone */ } }
+  endOurs(...pids.keys());
   store.flush();
   // Daemons ran with their cwd inside DIR; a tree that is still ending holds it on Windows.
   await removeTreeReported('stack-command', DIR, { tolerate: true, timeoutMs: 3000 });
@@ -372,9 +380,7 @@ test('kill() de un daemon mata también al nieto (Windows)', { skip: process.pla
     assert.ok(await until(() => !alive(grandchild), 5000), 'the grandchild died with its parent');
   } finally {
     // Only the processes this test started, and only if they are still there.
-    for (const pid of ours([handle.pid, grandchild].filter(Boolean).map((p) => [p, pids.get(p)]))) {
-      try { process.kill(pid); } catch { /* gone */ }
-    }
+    endOurs(handle.pid, grandchild);
   }
 });
 
@@ -487,7 +493,7 @@ test('una orden de parada colgada se corta al llegar a su tiempo', { timeout: 30
     try {
       const pid = Number(readFileSync(path.join(wt, 'hang-stuck.pid'), 'utf8'));
       note(pid, statSync(path.join(wt, 'hang-stuck.pid')).mtimeMs);
-      if (alive(pid)) process.kill(pid);
+      endOurs(pid);
     } catch { /* it never started, or is gone */ }
   }
 });
@@ -693,7 +699,8 @@ test('a late exit from a replaced stack leaves the new one alone', async () => {
     const old = await rec(wt, 'app');
     // What a newer start leaves behind: other records under the same names.
     t.stack = { ...t.stack, services: { app: { ...t.stack.services.app } } };
-    process.kill(old.pid);
+    assert.equal(await closed(old.port), false, 'the old server still listens, so the pid it wrote is still its own');
+    process.kill(old.pid); // flaky-ok: its server has just answered on its port
     assert.ok(await until(() => t.log.some((l) => /\[app\] process exited/.test(l.line))), 'the old exit arrived');
     assert.equal(t.stack.status, 'running');
     assert.equal(t.stack.services.app.exited, undefined);
@@ -977,7 +984,7 @@ test('a command gets none of the board own keys, with docker compose or without,
         t.stack = JSON.parse(JSON.stringify(t.stack));   // as after a restart
         await stopStack(t.issue);
         assert.equal(readFileSync(path.join(t.worktreePath, 'down.log'), 'utf8'), `undefined hfs-wt-bare-${HFS}\n`);
-        for (const p of ours([[pid, pids.get(pid)]])) { try { process.kill(p); } catch { /* ended with its folder */ } }
+        endOurs(pid);
       });
     }));
     const t = taskIn(worktree('wt-not-bare'));
@@ -1053,7 +1060,7 @@ test('a launcher is started when its whole command ended well and its containers
     assert.ok(existsSync(path.join(t.worktreePath, 'rec-app.json')), `its page never opened: ${died}`);
     const { pid } = await rec(t.worktreePath, 'app');
     await stopStack(t.issue);   // its port goes back: this file has ten
-    for (const p of ours([[pid, pids.get(pid)]])) { try { process.kill(p); } catch { /* ended with its folder */ } }
+    endOurs(pid);
     return { t, died, steps };
   };
   stackHooks.containersMs = 0;
