@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -59,9 +59,40 @@ else if (mode === 'hang') {
 }
 `;
 
-const pids = new Set();
+/** pid -> the moment (epoch ms) at which it was known to be our process. */
+const pids = new Map();
+const note = (pid, at = Date.now()) => { if (pid > 0 && !pids.has(pid)) pids.set(pid, at); };
 const real = (p) => realpathSync.native(p).toLowerCase();
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/**
+ * The pids of these `[pid, at]` pairs that are still our processes. Windows hands a
+ * freed pid out again within seconds, so it must also have been created before it was
+ * written down (2 s of slack). When in doubt, none: nothing is killed.
+ */
+/** When a Linux process started (epoch ms, within a second); undefined where /proc does not say. */
+const procStart = (pid) => {
+  try {
+    // After the name, which may hold spaces: state is field 3, starttime field 22, in 1/100 s since boot.
+    const ticks = Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19]);
+    const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))[1]);
+    const at = boot * 1000 + ticks * 10;
+    return Number.isFinite(at) ? at : undefined;
+  } catch { return undefined; }
+};
+const ours = (list) => {
+  const live = list.filter(([pid]) => alive(pid));
+  if (!live.length) return [];
+  if (process.platform !== 'win32') {
+    // Linux says when a process started in /proc; elsewhere a live pid is taken as ours.
+    const started = live.map(([pid]) => procStart(pid));
+    return live.filter(([, at], i) => started[i] === undefined || started[i] <= at + 2000).map(([pid]) => pid);
+  }
+  const query = `Get-CimInstance Win32_Process -Filter '${live.map(([pid]) => `ProcessId=${pid}`).join(' OR ')}' | Where-Object { $_.CreationDate } | ForEach-Object { [string]::Format([cultureinfo]::InvariantCulture, '{0} {1}', $_.ProcessId, [DateTimeOffset]::new($_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds()) }`;
+  let out = '';
+  try { out = execFileSync('powershell.exe', ['-NoProfile', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return []; }
+  const created = new Map([...out.matchAll(/^(\d+) (\d+)\r?$/gm)].map((m) => [Number(m[1]), Number(m[2])]));
+  return live.filter(([pid, at]) => created.get(pid) <= at + 2000).map(([pid]) => pid);
+};
 const until = async (fn, ms = 15_000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 100)); }
@@ -92,17 +123,22 @@ const collect = (wt) => {
   let names = [];
   try { names = readdirSync(wt).filter((f) => /^rec-.*\.json$/.test(f)); } catch { /* no worktree */ }
   for (const f of names) {
-    try { pids.add(JSON.parse(readFileSync(path.join(wt, f), 'utf8')).pid); } catch { /* half-written */ }
+    try {
+      const at = statSync(path.join(wt, f)).mtimeMs;
+      note(JSON.parse(readFileSync(path.join(wt, f), 'utf8')).pid, at);
+    } catch { /* half-written */ }
   }
 };
 // A service without a health path counts as up as soon as its port answers, which can be a
 // moment before the process finished writing its record: wait for a readable one.
 const rec = async (wt, name) => {
+  const file = path.join(wt, `rec-${name}.json`);
   let rec = null;
+  let at = 0;
   assert.ok(await until(() => {
-    try { rec = JSON.parse(readFileSync(path.join(wt, `rec-${name}.json`), 'utf8')); return true; } catch { return false; }
+    try { at = statSync(file).mtimeMs; rec = JSON.parse(readFileSync(file, 'utf8')); return true; } catch { return false; }
   }, 10_000), `the ${name} service wrote its record`);
-  pids.add(rec.pid);
+  note(rec.pid, at);
   return rec;
 };
 /** True when nothing listens on the port any more: one connection attempt, no polling. */
@@ -165,11 +201,11 @@ after(async () => {
   for (const t of tasks) {
     if (t.stack) await stopStack(t.issue).catch(() => {});
   }
-  // Then only the recorded pids that are still alive: a dead pid may be reused.
-  for (const pid of pids) {
-    if (!alive(pid)) { pids.delete(pid); continue; }
-    if (!(await until(() => !alive(pid), 1500))) { try { process.kill(pid); } catch { /* gone */ } }
-  }
+  // Then the recorded pids, after a moment for trees that are still ending. One that is
+  // alive may be another process by now (Windows hands a freed pid out again within
+  // seconds), so only one created before it was written down is ended.
+  await until(() => [...pids.keys()].every((pid) => !alive(pid)), 1500);
+  for (const pid of ours([...pids])) { try { process.kill(pid); } catch { /* gone */ } }
   store.flush();
   // Daemons ran with their cwd inside DIR; a tree that is still ending holds it on Windows.
   await removeTreeReported('stack-command', DIR, { tolerate: true, timeoutMs: 3000 });
@@ -287,7 +323,7 @@ test('matar un handle ya terminado no lanza taskkill ni señales (pid reutilizab
   const realKill = process.kill;
   procTools.spawn = (...a) => { calls.push(a[0]); return realSpawn(...a); };
   const handle = daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', ''] });
-  pids.add(handle.pid);
+  note(handle.pid);
   try {
     await new Promise((r) => handle.on('exit', r));
     if (!win) process.kill = (...a) => { calls.push(`kill:${a[0]}`); return realKill(...a); };
@@ -300,7 +336,7 @@ test('matar un handle ya terminado no lanza taskkill ni señales (pid reutilizab
   // A live one does go through the tree kill, and kill() settles once it is dead.
   procTools.spawn = (...a) => { calls.push(a[0]); return realSpawn(...a); };
   const live = daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', 'setInterval(()=>{},1000)'] });
-  pids.add(live.pid);
+  note(live.pid);
   try {
     assert.ok(await until(() => alive(live.pid), 5000));
     await live.kill();
@@ -325,19 +361,19 @@ test('kill() de un daemon mata también al nieto (Windows)', { skip: process.pla
     setInterval(() => {}, 1000);
   `;
   const handle = localMachine().daemon.spawn(process.execPath, { cwd: DIR, args: ['-e', parent] });
-  pids.add(handle.pid);
+  note(handle.pid);
   let grandchild = null;
   try {
     assert.ok(await until(() => existsSync(grandchildFile), 10_000), 'the parent started its child');
     grandchild = Number(readFileSync(grandchildFile, 'utf8'));
-    pids.add(grandchild);
+    note(grandchild, statSync(grandchildFile).mtimeMs);
     assert.ok(alive(grandchild), 'the grandchild is running before the kill');
     await handle.kill();
     assert.ok(await until(() => !alive(grandchild), 5000), 'the grandchild died with its parent');
   } finally {
-    // Only the pids this test started, and only if they are still there.
-    for (const pid of [handle.pid, grandchild]) {
-      if (pid && alive(pid)) { try { process.kill(pid); } catch { /* gone */ } }
+    // Only the processes this test started, and only if they are still there.
+    for (const pid of ours([handle.pid, grandchild].filter(Boolean).map((p) => [p, pids.get(p)]))) {
+      try { process.kill(pid); } catch { /* gone */ }
     }
   }
 });
@@ -450,7 +486,7 @@ test('una orden de parada colgada se corta al llegar a su tiempo', { timeout: 30
     // Only the pid the hung command wrote down, if it is still there.
     try {
       const pid = Number(readFileSync(path.join(wt, 'hang-stuck.pid'), 'utf8'));
-      pids.add(pid);
+      note(pid, statSync(path.join(wt, 'hang-stuck.pid')).mtimeMs);
       if (alive(pid)) process.kill(pid);
     } catch { /* it never started, or is gone */ }
   }
@@ -754,7 +790,7 @@ test('the validation covers what a front end and its backend declare', () => {
 async function orphan(wt, port) {
   const { spawn } = await import('node:child_process');
   const child = spawn(process.execPath, [path.join(wt, 'srv.cjs'), 'orphan', String(port)], { stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32' });
-  pids.add(child.pid);
+  note(child.pid);
   await rec(wt, 'orphan');
   return { pid: child.pid, startedAt: await localMachine().daemon.startedAt(child.pid) };
 }
@@ -941,7 +977,7 @@ test('a command gets none of the board own keys, with docker compose or without,
         t.stack = JSON.parse(JSON.stringify(t.stack));   // as after a restart
         await stopStack(t.issue);
         assert.equal(readFileSync(path.join(t.worktreePath, 'down.log'), 'utf8'), `undefined hfs-wt-bare-${HFS}\n`);
-        try { process.kill(pid); } catch { /* ended with its folder */ }
+        for (const p of ours([[pid, pids.get(pid)]])) { try { process.kill(p); } catch { /* ended with its folder */ } }
       });
     }));
     const t = taskIn(worktree('wt-not-bare'));
@@ -1017,7 +1053,7 @@ test('a launcher is started when its whole command ended well and its containers
     assert.ok(existsSync(path.join(t.worktreePath, 'rec-app.json')), `its page never opened: ${died}`);
     const { pid } = await rec(t.worktreePath, 'app');
     await stopStack(t.issue);   // its port goes back: this file has ten
-    try { process.kill(pid); } catch { /* ended with its folder */ }
+    for (const p of ours([[pid, pids.get(pid)]])) { try { process.kill(p); } catch { /* ended with its folder */ } }
     return { t, died, steps };
   };
   stackHooks.containersMs = 0;
