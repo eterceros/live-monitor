@@ -100,9 +100,6 @@
   "server/test/startscan.test.mjs": {
     "elapsed-bound": 1
   },
-  "server/test/upgrade-board-requests.test.mjs": {
-    "closed-port": 1
-  },
   "server/test/upgrade-board-steps.test.mjs": {
     "fixed-sleep": 2
   },

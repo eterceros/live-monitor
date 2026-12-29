@@ -6,6 +6,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { freePort } from './free-port.mjs';
 import {
   ROOT, dataDir, git, write, commitIn, config, settings, pipeline, upgrade, claude, CURRENT,
   LATEST, WANTED, CLI_LATEST, registryState, tools, repos, waitFor, useMachines, call, noJob,
@@ -182,11 +183,7 @@ test('las comprobaciones previas devuelven 409 con cada bloqueo', async () => {
   registryState.notInstallable = false;
   assert.deepEqual(codes(r), ['not_installable']);
 
-  const net = await import('node:net');
-  const probe = net.createServer();
-  await new Promise((res) => probe.listen(0, '127.0.0.1', res));
-  const deadPort = probe.address().port;
-  await new Promise((res) => probe.close(res));
+  const deadPort = await freePort();
   useMachines({ boxUrl: `http://127.0.0.1:${deadPort}` });
   holdBoard();
   try {

@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
-import net from 'node:net';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
+import { freePort } from './free-port.mjs';
 import { removeTreeReported, tempDir } from './teardown.mjs';
 import { chatPage, detailOf, lightItem, lightUpdate, speaks, stillAsks, CHAT_PAGE } from '../src/chatwire.js';
 import { collectPaths } from '../../web/src/viewer/chatPaths.js';
@@ -139,12 +139,6 @@ let dir;
 let port;
 let child;
 let heavy;
-
-const freePort = () => new Promise((resolve, reject) => {
-  const srv = net.createServer();
-  srv.once('error', reject);
-  srv.listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); });
-});
 
 /** Raw http: `fetch` would hide the encoding and the size on the wire. */
 const get = (url, encoding = 'gzip') => new Promise((resolve, reject) => {
