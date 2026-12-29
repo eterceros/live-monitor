@@ -7,6 +7,7 @@ import { DATA_DIR } from './config.js';
 import { store, movedFields, itemKind } from './store.js';
 import { migrateChats, resetChatsOnBoot, chatById } from './chats.js';
 import { findItem } from './activity.js';
+import { activityItem, detailOf } from './chatwire.js';
 import { machines, machineFor, machineViewFor, ensureHome } from './machine.js';
 import { ensureCheckout } from './checkout.js';
 import { listProjects, projectOf, baseBranchOf } from './projects.js';
@@ -847,22 +848,32 @@ function entryIn(r, itemId) {
 
 /**
  * What `GET …/chats/:chatId/activity/:itemId/detail` answers: `{status, body}`.
- * A cold item's stripped fields come from its cold file; an item that is not
- * (or no longer) cold answers its own fields, so a page that saw it cold a
- * moment ago still gets them. 503 when the file is there but cannot be read
+ * A cold item's stripped fields come from its cold file; one that is not cold
+ * answers its own: the chat's page sent it without them (`chatwire.js`), or a
+ * page saw it cold a moment ago. 503 when the file is there but cannot be read
  * right now (a scanner holding it).
  */
 export function coldDetailOf(holder, chatId, itemId) {
   const chat = chatById(holder, chatId);
   if (!chat) return { status: 404, body: { error: 'that chat does not exist' } };
-  const found = topItemOf(chat, itemId);
+  const key = holderKey(holder.project, holder.machine);
+  let found = topItemOf(chat, itemId);
+  const hot = found?.item ?? activityItem(chat, itemId);
+  if (hot && !hot.cold) return { status: 200, body: { detail: detailOf(hot) } };
+  // A row under an agent that cooled while a page showed it: it went with the agent.
+  let nested = false;
+  if (!found) {
+    const coldTops = coldTopsOf(chat);
+    found = coldTops.length ? nestedOwner(key, chat, coldTops, itemId) : null;
+    nested = Boolean(found);
+  }
   if (!found) return { status: 404, body: { error: 'that item is not in this chat' } };
-  if (!found.item.cold) return { status: 200, body: { detail: pickDetail(found.item) } };
-  const r = readColdOf(holderKey(holder.project, holder.machine), chat.id, found.message.id);
+  const r = readColdOf(key, chat.id, found.message.id);
   if (r.status === 'busy') return { status: 503, body: { error: 'the cold store of that item cannot be read right now; try again' } };
-  const entry = entryIn(r, itemId);
-  if (!entry) return { status: 404, body: { error: 'the detail of that item is not in its cold store' } };
-  return { status: 200, body: { detail: entry.detail } };
+  const entry = entryIn(r, found.item.id);
+  const inner = nested && entry ? findItem(entry.detail.children ?? [], (i) => i.id === itemId) : null;
+  if (!entry || (nested && !inner)) return { status: 404, body: { error: 'the detail of that item is not in its cold store' } };
+  return { status: 200, body: { detail: nested ? pickDetail(inner) : entry.detail } };
 }
 
 /** Records which nested ids (and task ids) a cold top item holds. */

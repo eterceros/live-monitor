@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import {
   cacheIsWarm, modelCommandArgument, resolveModelName, thinkingFits, thinkingForMode,
@@ -15,7 +15,7 @@ import { detailCommand, splitVoice } from '../voice.js';
 import { onVoicePrefsChange, readVoiceHandsFree, readVoiceOn, writeVoiceOn } from '../voicePrefs.js';
 import { useComposerHeight } from '../useComposerHeight.js';
 import { useAttachments } from '../useAttachments.js';
-import { createChatFeed } from '../chatFeed.js';
+import { createChatFeed, EMPTY_CHAT, missing } from '../chatFeed.js';
 import { withQuote, timeOf, excerptOf } from '../chatQuote.js';
 import Icon from './Icon.jsx';
 import MaximizeButton from './MaximizeButton.jsx';
@@ -223,10 +223,13 @@ export default function ChatPanel({
     if (!title || title === all.find((x) => x.id === cur.id)?.title) return;
     api.renameChat(task, cur.id, title).catch(say);
   };
-  const [messages, setMessages] = useState([]);
+  // The messages loaded so far and what is known of the earlier ones (chatFeed.js).
+  const [thread, setThread] = useState(EMPTY_CHAT);
+  const { messages } = thread;
+  const feedRef = useRef(null);
   // The full paths this chat's own Read/Write/Edit rows name: a fallback for a bare file name.
   // The context value is keyed on their content, so streaming tokens do not re-render every chip.
-  const chatPaths = useMemo(() => collectPaths(messages), [messages]);
+  const chatPaths = useMemo(() => collectPaths(messages, thread.paths), [messages, thread.paths]);
   const chatPathsKey = signatureOf(chatPaths);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const chatPathsValue = useMemo(() => ({ fallbackFor: (ref) => fallbackFor(chatPaths, ref) }), [chatPathsKey]);
@@ -237,6 +240,14 @@ export default function ChatPanel({
   // The board's task-plan bubbles (`scope: 'task'`) are never this chat's
   // pending plan nor its running one: they have their own dialog in App.
   const pendingMessage = pending ? messages.find((m) => m.id === pending.messageId && m.scope !== 'task') ?? null : null;
+  // It can become pending while its message is not loaded. The message of a new
+  // one arrives just after, so it gets a moment before it is asked for.
+  const pendingId = pending && !pendingMessage ? pending.messageId : null;
+  useEffect(() => {
+    if (!pendingId || !thread.loaded) return undefined;
+    const timer = setTimeout(() => feedRef.current?.need(pendingId), 1500);
+    return () => clearTimeout(timer);
+  }, [pendingId, thread.loaded]);   // not on every event of the thread: that would put it off for ever
   const planMessage = chat?.plan ? messages.find((m) => m.role === 'plan' && m.scope !== 'task' && m.record?.id === chat.plan.id) ?? null : null;
   const answer = async (body) => {
     if (!pending) return;
@@ -431,10 +442,31 @@ export default function ChatPanel({
   // último resultado, que caería en el borrador equivocado.
   useEffect(() => () => dictation.abort(), [chat?.id]);
 
+  // How far from its end the thread was when earlier messages came in above:
+  // what is being read stays where it is.
+  const fromEnd = useRef(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (fromEnd.current !== null && el) el.scrollTop = el.scrollHeight - fromEnd.current;
+    fromEnd.current = null;
+  }, [thread]);
+  const loadEarlier = () => {
+    stick.current = false;   // someone reading back does not want the end
+    feedRef.current?.loadEarlier();
+  };
+
   useEffect(() => {
     if (!chat) return undefined;
-    setMessages([]);
-    const feed = createChatFeed({ fetchMessages: () => api.chat(task, chat.id).then((r) => r.chat), onChange: setMessages });
+    setThread(EMPTY_CHAT);
+    const feed = createChatFeed({
+      fetchPage: (opts) => api.chat(task, chat.id, opts),
+      onChange: (next, { prepended } = {}) => {
+        const el = scrollRef.current;
+        if (prepended && el) fromEnd.current = el.scrollHeight - el.scrollTop;
+        setThread(next);
+      },
+    });
+    feedRef.current = feed;
     feed.load();
     const mine = (ev) => sameTask(ev.detail, task) && ev.detail.chatId === chat.id;
     const onChat = (ev) => {
@@ -920,7 +952,8 @@ export default function ChatPanel({
         role="log"
         aria-label={fill(t.chat.panel.logAria, { title: chat?.title ?? '', owner: ownerLabel })}
       >
-        {messages.length === 0 && (
+        {chat && !thread.loaded && <p className="cp-empty" role="status">{t.chat.panel.loading}</p>}
+        {messages.length === 0 && (!chat || thread.loaded) && (
           <p className="cp-empty">
             {isProject
               ? splitAround(t.chat.panel.emptyProject, { icon: '' }).map((part) => (
@@ -930,6 +963,12 @@ export default function ChatPanel({
           </p>
         )}
         {messages.flatMap((m, i) => [
+          // After the pinned ones, where the messages not loaded yet belong.
+          i === thread.pins.length && missing(thread) > 0 && (
+            <button key="earlier" type="button" className="btn btn-sm cp-earlier" disabled={thread.loadingEarlier} onClick={loadEarlier}>
+              {thread.loadingEarlier ? t.chat.panel.loadingEarlier : plural(missing(thread), t.chat.panel.loadEarlier)}
+            </button>
+          ),
           // Siblings in the same flat list, never a wrapper: a Fragment that
           // appears and disappears with the divider changes the element type,
           // and React would throw away an open activity tree with its state.

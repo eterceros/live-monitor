@@ -67,6 +67,7 @@ import { saveAttachment, acceptedAttachments } from './attachments.js';
 import { validatePrompts } from './prompts.js';
 import { accessGuard, socketRefusal, describeAccess, listenHost, isDirectLoopback } from './access.js';
 import { chatsOf, chatById, isChatBusy, chatRunning } from './chats.js';
+import { activityItem, chatPage, detailOf, lightUpdate } from './chatwire.js';
 import { planProgress } from './planexec.js';
 import { etaHistory, etaOf } from './eta.js';
 import { filesRouter } from './files.js';
@@ -1297,10 +1298,25 @@ app.get('/api/projects/:project/metrics', (req, res) => {
   return res.json(aggregate(store.all().filter((t) => t.project === req.params.project)));
 });
 app.get('/api/metrics', (_req, res) => res.json({ ...aggregate(store.all()), board: boardSpans() }));
-app.get('/api/projects/:project/tasks/:issue/chat', withTask((task, req, res) => {
-  const chat = chatById(task, req.query.chatId ?? null);
+/**
+ * A chat: the whole history as it is stored, which is what a tab opened before
+ * the pages existed reads. With `?paged=1`, its newest messages, light
+ * (`chatPage`): `?limit`, `?before=<message id>` for the page before one,
+ * `?from=<message id>` to get back what is on screen.
+ */
+function sendChatPage(owner, req, res) {
+  const { chatId, paged, limit, before, from } = req.query;
+  const chat = chatById(owner, chatId ?? null);
   if (!chat) return res.status(404).json({ error: 'that chat does not exist' });
-  return res.json({ chatId: chat.id, chat: chat.messages, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true, superuserUntil: superuserOn(chat) ? chat.superuser.until : null });
+  const page = paged === '1' ? chatPage(chat, { limit, before, from, owner }) : { chat: chat.messages };
+  return sendJson(req, res, { chatId: chat.id, ...page, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true, superuserUntil: superuserOn(chat) ? chat.superuser.until : null });
+}
+app.get('/api/projects/:project/tasks/:issue/chat', withTask((task, req, res) => sendChatPage(task, req, res)));
+// The detail an activity item of the chat left behind (`chatwire.js`).
+app.get('/api/projects/:project/tasks/:issue/chats/:chatId/activity/:itemId/detail', withTask((task, req, res) => {
+  const item = activityItem(chatById(task, req.params.chatId), req.params.itemId);
+  if (!item) return res.status(404).json({ error: 'that item is not in this chat' });
+  return sendJson(req, res, { detail: detailOf(item) });
 }));
 
 app.post('/api/projects/:project/tasks/:issue/chats', withTask((task, req, res) => {
@@ -2216,11 +2232,7 @@ const HB = '/api/projects/:project/project-chats/:machine';
 const hkey = (h) => holderKey(h.project, h.machine);
 
 app.get(HB, withHolder((holder, _req, res) => res.json(holderSummary(holder))));
-app.get(`${HB}/chat`, withHolder((holder, req, res) => {
-  const chat = chatById(holder, req.query.chatId ?? null);
-  if (!chat) return res.status(404).json({ error: 'that chat does not exist' });
-  return res.json({ chatId: chat.id, chat: chat.messages, busy: chat.busy, activity: chat.activity, pending: chat.pending ?? null, planMode: chat.planMode === true, superuserUntil: superuserOn(chat) ? chat.superuser.until : null });
-}));
+app.get(`${HB}/chat`, withHolder((holder, req, res) => sendChatPage(holder, req, res)));
 app.post(`${HB}/chats`, withHolder((holder, req, res) => {
   try {
     res.json(createChat(hkey(holder), { forkFrom: req.body?.forkFrom ?? null }));
@@ -2304,12 +2316,12 @@ app.post(`${HB}/chats/:chatId/agents/:toolUseId/backfill`, withHolder(async (hol
     res.status(400).json({ error: e.message });
   }
 }));
-// The detail an old activity item left in the cold store (`coldstore.js`):
+// The detail an activity item left behind: in the cold store (`coldstore.js`) or still in the hot file.
 // `{ detail: { output?, command?, text?, children? } }`, or 404.
-app.get(`${HB}/chats/:chatId/activity/:itemId/detail`, withHolder((holder, req, res) => {
+app.get(`${HB}/chats/:chatId/activity/:itemId/detail`, withHolder(async (holder, req, res) => {
   try {
     const { status, body } = coldDetailOf(holder, req.params.chatId, req.params.itemId);
-    res.status(status).json(body);
+    await sendJson(req, res.status(status), body);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -2488,7 +2500,7 @@ store.on('task', (task) => {
 // that rides on the wire as-is; a task's events carry none.
 store.on('log', (issue, entry, project, extra) => broadcast({ type: 'log', project, issue, entry, ...(extra ?? {}) }));
 store.on('chat', (issue, chatId, message, project, extra) => broadcast({ type: 'chat', project, issue, chatId, message, ...(extra ?? {}) }));
-store.on('chat-update', (issue, chatId, update, project, extra) => broadcast({ type: 'chat-update', project, issue, chatId, ...update, ...(extra ?? {}) }));
+store.on('chat-update', (issue, chatId, update, project, extra) => broadcast({ type: 'chat-update', project, issue, chatId, ...lightUpdate(update), ...(extra ?? {}) }));
 // A conversation emptied: the panels showing it drop what they hold.
 store.on('chat-reset', (issue, chatId, change, project, extra) => broadcast({ type: 'chat-reset', project, issue, chatId, ...change, ...(extra ?? {}) }));
 // The store hands over the raw holder; the board receives its summary.

@@ -358,18 +358,21 @@ function tickNow() {
       // a closed task is still your order.
       && !(t.reopenedAt && t.issueClosed))
     .sort((a, b) => a.issue - b.issue);
+  // `machineFull` counts over every task: ask the cheap questions first, in
+  // both loops, or the pass grows with the square of the history and holds the
+  // event loop for seconds.
   for (const task of startable) {
+    // Inside the loop, not before it: auto-start is per project now, so a board
+    // driving hfs on its own while a new project is watched by hand is one
+    // switch, not a reason to stop looking at the queue. The task cap below
+    // is per machine — it is about the machine, not about a repository.
+    if (!settings.autoStartFor(task.project)) continue;
     if (machineFull(task)) {
       // Waits for a slot of its machine from now on; the other machines go on.
       // Stamped once, with no touch: `startPipeline` turns it into a `wait` span.
-      if (settings.autoStartFor(task.project)) task.slotWaitSince ??= new Date().toISOString();
+      task.slotWaitSince ??= new Date().toISOString();
       continue;
     }
-    // Inside the loop, not before it: auto-start is per project now, so a board
-    // driving hfs on its own while a new project is watched by hand is one
-    // switch, not a reason to stop looking at the queue. The task cap above
-    // is per machine — it is about the machine, not about a repository.
-    if (!settings.autoStartFor(task.project)) continue;
     if (!running.has(keyOf(task))) startPipeline(task);
   }
 
@@ -377,8 +380,9 @@ function tickNow() {
   // when it appeared — no free slot, or auto-start was off — has no second
   // chance unless this gate picks it up when it opens.
   for (const task of store.all()) {
+    if (!canAutoStart(task) || activeChangeRequest(task)?.status !== 'pending' || movingReason(task) || task.unassigned) continue;
     if (machineFull(task)) continue;
-    if (canAutoStart(task) && activeChangeRequest(task)?.status === 'pending' && !movingReason(task) && !task.unassigned) startChangeRequest(keyOf(task));
+    startChangeRequest(keyOf(task));
   }
 
   conflictTick();

@@ -1,7 +1,7 @@
 import { authHeaders, withToken } from './token.js';
 import { viewMessage, shouldSend } from './viewReport.js';
 import { noteBoardTime } from './boardClock.js';
-import { createBoardLink, fetchSnapshot } from './loadGuard.js';
+import { createBoardLink, fetchSnapshot, readText, whileMoving } from './loadGuard.js';
 
 // The view this browser last wanted the server to know, and the last one that
 // went out on the current socket (reset on every reconnect, so it is resent).
@@ -122,6 +122,22 @@ async function get(url) {
 }
 
 /**
+ * `get` for an answer that can take long on a weak link: it can be abandoned
+ * (`signal`), says when bytes arrive (`onProgress`) and gives up only when they stop.
+ */
+function getMoving(url, opts) {
+  return whileMoving(async (signal, moved) => {
+    const res = await fetch(url, { headers: authHeaders(), signal });
+    moved();
+    const text = await readText(res, moved);
+    let data = {};
+    try { data = JSON.parse(text); } catch (e) { if (res.ok) throw e; }
+    if (!res.ok) throw Object.assign(new Error(data.error ?? res.statusText), { status: res.status, data });
+    return data;
+  }, opts);
+}
+
+/**
  * A task's URL prefix. The composite key `<project>#<issue>` never travels in
  * a URL — `#` starts the fragment — so the two halves are separate segments.
  */
@@ -200,7 +216,12 @@ export const api = {
   // refuses with 403, and the dialog simply does not offer the browser.
   browse: (path = null) => get(`/api/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   log: (project, issue) => get(`${T(project, issue)}/log`),
-  chat: (owner, chatId) => get(`${B(owner)}/chat${chatId ? `?chatId=${encodeURIComponent(chatId)}` : ''}`),
+  // The newest messages of a chat (`paged`: `{ chat, earlier: { count, pinned, paths } }`):
+  // everything since the message `from`, or the page before the message `before`.
+  chat: (owner, chatId, { from, before, signal, onProgress } = {}) => {
+    const query = Object.entries({ chatId, paged: 1, from, before }).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    return getMoving(`${B(owner)}/chat${query ? `?${query}` : ''}`, { signal, onProgress });
+  },
   createChat: (owner, forkFrom = null) => send(`${B(owner)}/chats`, { forkFrom }),
   closeChat: (owner, chatId) => send(`${B(owner)}/chats/${chatId}/close`),
   reopenChat: (owner, chatId) => send(`${B(owner)}/chats/${chatId}/reopen`),
@@ -217,12 +238,11 @@ export const api = {
   backfillAgent: (owner, chatId, toolUseId) => send(`${B(owner)}/chats/${chatId}/agents/${encodeURIComponent(toolUseId)}/backfill`),
   agentCalls: (owner, chatId, toolUseId) => fetch(`${B(owner)}/chats/${chatId}/agents/${encodeURIComponent(toolUseId)}/calls`, { headers: authHeaders() })
     .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error ?? r.statusText); return d; }),
-  // The detail the server moved to the cold file: a project chat's old
-  // activity item arrives `cold: true` without its output, command, children
-  // or text, and this brings them back. `{ detail }`; 404 when it is gone.
-  // Task chats never cool, so there is no task form.
-  activityDetail: (project, machine, chatId, itemId) => get(
-    `/api/projects/${encodeURIComponent(project)}/project-chats/${encodeURIComponent(machine)}/chats/${encodeURIComponent(chatId)}/activity/${encodeURIComponent(itemId)}/detail`,
+  // The detail the server kept: a finished activity item arrives `cold: true`
+  // without its output, command, children or text, and this brings them.
+  // `{ detail }`; 404 when it is gone.
+  activityDetail: (owner, chatId, itemId) => get(
+    `${B(owner)}/chats/${encodeURIComponent(chatId)}/activity/${encodeURIComponent(itemId)}/detail`,
   ),
   // A background task of that chat, stopped the only way the board can: by
   // asking the session for a TaskStop.

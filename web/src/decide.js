@@ -20,6 +20,12 @@ export const acceptAll = (points) => Object.fromEntries(points.map((p) => [p.id,
 
 export const summaryOf = (points, picked) => Object.fromEntries(CHOICES.map((c) => [c, points.filter((p) => picked[p.id] === c)]));
 
+/** Whether the review of a chat message still waits for the person's decision, as its request is now. */
+export function stillAsks(task, reviewId) {
+  const cr = (task?.changeRequests ?? []).find((c) => c.reviewId === reviewId);
+  return !cr || (cr.status === 'pending' && !cr.answeredAt && !cr.quiet && !cr.decidedAt && cr.reviewId !== task.activeChangeRequest);
+}
+
 /** A request that is picked up point by point, not started whole. */
 export const needsDecision = (task, cr) => Boolean(cr) && cr.status === 'pending' && !cr.decidedAt
   && cr.reviewId !== task.activeChangeRequest;
