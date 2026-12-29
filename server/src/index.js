@@ -2636,8 +2636,9 @@ server.listen(config.port, bootHost, () => {
   // treating a failure as "it never started" and starts keeping the process up.
   listening = true;
   // A snapshot of the data folder every hour, after a flush that wrote everything
-  // (`snapshots.js`); the start-up one was taken before anything was written.
-  startSnapshotTimer(() => store.flush(), coolingAfterSnapshots
+  // (`snapshots.js`); the start-up one was taken before anything was written. Sliced:
+  // the synchronous flush held the loop for seconds, once an hour, on a large board.
+  startSnapshotTimer(() => store.flushSliced(), coolingAfterSnapshots
     ? { before: projectChatCoolingIdle, after: () => coolProjectChats() }
     : {});
   console.log(`hfs-monitor escuchando en http://localhost:${config.port}`);

@@ -341,6 +341,8 @@ export const snapshotTimerActive = () => Boolean(snapshotRoot()) && snapshotEver
 
 /**
  * The snapshot every `backup.everyMinutes` after a flush that wrote everything.
+ * `flush` may be async (`store.flushSliced`); it gives the writes that failed,
+ * and with any (or when it throws) no snapshot is taken.
  * `before` (awaited first) and `after` (once the snapshot's links are taken)
  * let work that changes several files at once stay out of the linking: the
  * project chats' cooling runs as `after` and is waited for as `before`, so a
@@ -357,7 +359,7 @@ export function startSnapshotTimer(flush, { before = null, after = null } = {}) 
     try {
       try { await before?.(); } catch (e) { console.error(`[snapshots] antes de la instantánea: ${e.message}`); }
       let failures;
-      try { failures = flush(); } catch (e) { failures = [{ error: e.message }]; }
+      try { failures = await flush(); } catch (e) { failures = [{ error: e.message }]; }
       if (failures?.length) {
         console.error(`[snapshots] instantánea horaria omitida: el guardado falló (${failures.map((f) => f.error).join('; ')})`);
       } else {
