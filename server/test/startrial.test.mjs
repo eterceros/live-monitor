@@ -159,7 +159,7 @@ if (mode !== 'mute') setTimeout(() => require('http').createServer((q, r) => r.e
     assert.equal(t.services[2].seconds, null);
     await p.nothingLeft();
 
-    await startTrial('mixed', p.recipe({ web: p.svc('web'), worker: p.svc('mute') }, { healthTimeoutMinutes: 0.1 }));
+    await startTrial('mixed', p.recipe({ web: p.svc('web'), worker: p.svc('mute') }, { healthTimeoutMinutes: 0.3 }));
     const silent = await p.finished();
     assert.match(silent.error, /no good answer from worker/);
     assert.deepEqual(silent.services.map((s) => s.ok), [true, false]);
@@ -204,10 +204,14 @@ if (mode !== 'mute') setTimeout(() => require('http').createServer((q, r) => r.e
   test('a project taken off the board halfway still ends clean', async () => {
     thorough();
     const p = project('removed');
-    await startTrial('removed', p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 0.1 }));
+    await startTrial('removed', p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 5 }));
     await until(() => p.started(), 'the service');
     removeProject('removed');
-    const t = await p.finished();
+    // Its five minutes pass now, not while a slow machine still starts the service.
+    const { now } = Date;
+    Date.now = () => now() + 5 * 60_000;
+    let t;
+    try { t = await p.finished(); } finally { Date.now = now; }
     assert.equal(t.cleanupError, null);
     await p.nothingLeft();
   });
@@ -247,19 +251,29 @@ if (mode !== 'mute') setTimeout(() => require('http').createServer((q, r) => r.e
     const { exec } = dockerHooks;
     const asked = [];
     dockerHooks.exec = async (_m, args) => { asked.push(args[0]); return { ok: true, stdout: '', stderr: '' }; };
-    trialHooks.slackMs = 0;
+    trialHooks.slackMs = 1;
+    // The timer that cuts the trial fires when the test says: after the service is up.
+    const { setTimeout: realTimeout } = globalThis;
+    let cut = null;
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      if (ms !== 5 * 60_000 + 1) return realTimeout(fn, ms, ...rest);
+      cut = fn;
+      return realTimeout(() => {}, 0);
+    };
     try {
-      const stack = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 0.05 });
+      const stack = p.recipe({ web: p.svc('mute') }, { healthTimeoutMinutes: 5 });
       await startTrial('slow', stack);
       // A repository of its own in there is not ours to delete: `removeWorktree` refuses.
       await until(() => p.started(), 'the service');
       rmSync(path.join(p.wt, '.git'));
       git(p.wt, 'init', '-q');
+      cut();
       const t = await p.finished();
-      assert.deepEqual([t.ok, t.errorCode, t.errorInfo], [false, 'trial_too_long', { n: 0.05 }]);
+      assert.deepEqual([t.ok, t.errorCode, t.errorInfo], [false, 'trial_too_long', { n: 5 }]);
       assert.match(t.cleanupError, /belongs to another repository/);
       assert.ok(asked.includes('ps'), 'docker was asked all the same');
     } finally {
+      globalThis.setTimeout = realTimeout;
       trialHooks.slackMs = slack;
       dockerHooks.exec = exec;
     }

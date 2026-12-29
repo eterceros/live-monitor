@@ -302,9 +302,9 @@ test('a task waiting in «assigned» for a slot gets a «slot» wait when it fin
     pipeline.tick();
     assert.deepEqual(started, [], 'no free slot: nothing starts');
     assert.ok(queued.slotWaitSince, 'the queue noted since when it waits');
-    const since = queued.slotWaitSince;
-    // Longer than the 30 ms asserted below: a timer may fire a millisecond short of the clock.
-    await sleep(40);
+    // As if noted a minute ago: the length of the wait is known without waiting.
+    const since = new Date(Date.now() - 60_000).toISOString();
+    queued.slotWaitSince = since;
     pipeline.tick();
     assert.equal(queued.slotWaitSince, since, 'noted once, not on every tick');
 
@@ -317,7 +317,7 @@ test('a task waiting in «assigned» for a slot gets a «slot» wait when it fin
     assert.equal(wait.meta.within, null);
     assert.equal(wait.startedAt, since);
     assert.equal(wait.ms, Date.parse(wait.endedAt) - Date.parse(since));
-    assert.ok(wait.ms >= 20, `the 30 ms it waited are in: ${wait.ms} ms`);
+    assert.ok(wait.ms >= 60_000, `the minute it waited is in: ${wait.ms} ms`);
     assert.equal(queued.slotWaitSince, null);
   } finally {
     pipeline.pipelineHooks.run = savedRun;

@@ -24,10 +24,6 @@
   "server/test/metrics-boardops.test.mjs": {
     "elapsed-bound": 1
   },
-  "server/test/metrics-pipeline.test.mjs": {
-    "elapsed-bound": 1,
-    "elapsed-variable": 1
-  },
   "server/test/move-blockers.test.mjs": {
     "elapsed-bound": 2
   },
@@ -38,11 +34,7 @@
     "elapsed-bound": 1
   },
   "server/test/phoneshare.test.mjs": {
-    "closed-port": 1,
-    "fixed-sleep": 2
-  },
-  "server/test/pipeline-overlap.test.mjs": {
-    "elapsed-variable": 3
+    "fixed-sleep": 1
   },
   "server/test/poll-route.test.mjs": {
     "elapsed-bound": 1
@@ -53,17 +45,10 @@
   "server/test/project-chat-routes.test.mjs": {
     "fixed-sleep": 1
   },
-  "server/test/project-settings-route.test.mjs": {
-    "fixed-sleep": 1
-  },
   "server/test/ps1-common.mjs": {
     "pid-liveness": 1
   },
-  "server/test/qa-replay.test.mjs": {
-    "elapsed-bound": 1
-  },
   "server/test/qa-stop.test.mjs": {
-    "fixed-sleep": 1,
     "elapsed-bound": 1
   },
   "server/test/restart-ps1-sandbox.mjs": {
@@ -74,12 +59,6 @@
   },
   "server/test/rewrite-published.test.mjs": {
     "fixed-sleep": 2
-  },
-  "server/test/runner-caps-info.test.mjs": {
-    "elapsed-bound": 2
-  },
-  "server/test/runner-unit.test.mjs": {
-    "elapsed-bound": 1
   },
   "server/test/scenarios-rewrite.test.mjs": {
     "elapsed-bound": 1
