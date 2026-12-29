@@ -44,6 +44,9 @@ jobs:
       # web-build.test.mjs compiles the web bundle, and skips without these.
       - run: npm ci --prefix web --no-audit --no-fund
       - run: npm test -- --test-shard=${{ matrix.shard }}/4
+        env:
+          # Ends the run before the job limit, so the summary names the file that hung.
+          LIVEMON_TEST_DEADLINE_MIN: '25'
 
   windows:
     name: PowerShell and Windows-only (Windows)
@@ -68,6 +71,8 @@ jobs:
           # real path that git and node report back.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          # Ends the run before the job limit, so the summary names the file that hung.
+          LIVEMON_TEST_DEADLINE_MIN: '40'
         run: |
           # Chosen by name (*ps1*) and by content (a skip outside Windows), so a
           # new or split file joins by itself.
