@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  answers, delay, waitFor, whoami, SKIP, writeJson, fakeClaudeExe, git, makeSandbox, spawnNode, cleanup, runPs, runPsPiped, boardPid, prepareSandboxes, running,
+  answers, waitFor, whoami, SKIP, writeJson, fakeClaudeExe, git, makeSandbox, spawnNode, cleanup, runPs, runPsPiped, boardPid, prepareSandboxes, running,
 } from './upgrade-ps1-sandbox.mjs';
 
 describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, () => {
@@ -18,6 +18,7 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
     try {
       const r = await runPsPiped(ctx, 'start.ps1');
       assert.ok(r.closed, `los pipes siguen abiertos (el tablero heredo el stdout del llamador); salida: ${r.output}`);
+      // flaky-ok: measured against runPsPiped's 180 s wait for pipes that never close
       assert.ok(r.closeMs < 150_000, `close tardo ${r.closeMs} ms`);
       assert.equal(r.code, 0, r.output);
       assert.match(r.output, /hfs-monitor iniciado \(PID \d+\)/);
@@ -70,7 +71,6 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
     const ctx = await makeSandbox('pidreuse');
     try {
       const stranger = spawnNode(ctx, ['-e', 'setInterval(() => {}, 1000)']);
-      await delay(1000);
       const pf = path.join(ctx.repo, '.hfs-monitor.pid');
       fs.writeFileSync(pf, `${stranger.pid}\r\n`);
       const past = new Date(Date.now() - 60_000);
@@ -91,7 +91,6 @@ describe('start.ps1 en un repo de prueba', { skip: SKIP, timeout: 1_200_000 }, (
     try {
       const stranger = spawn('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Seconds 120'], { stdio: 'ignore', windowsHide: true });
       ctx.children.push(stranger);
-      await delay(1000);
       assert.ok(running(stranger));
       fs.writeFileSync(path.join(ctx.repo, '.hfs-monitor.pid'), `${stranger.pid}\r\n`);
       const r = await runPs(ctx, 'start.ps1');

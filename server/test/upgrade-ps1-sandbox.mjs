@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
 import {
-  WIN, REPO, BOARD_CONTROL, STOP_FILE, delay, freePort, waitFor, answers, cleanEnv, stopStartedBoard,
+  WIN, REPO, BOARD_CONTROL, STOP_FILE, freePort, killTree, waitFor, answers, cleanEnv, stopStartedBoard,
 } from './ps1-common.mjs';
 
 /**
@@ -36,7 +36,7 @@ import {
  * its real range holds the live board's stacks.
  */
 
-export { answers, delay, gone, running, waitFor, whoami } from './ps1-common.mjs';
+export { answers, gone, running, waitFor, whoami } from './ps1-common.mjs';
 
 export const SANDBOX_ROOT = process.env.HFSMON_UPGRADE_SANDBOX || path.join(os.tmpdir(), 'hfsmon-upgrade-sandbox');
 export const JOB_ID = 'u-test1';
@@ -205,7 +205,8 @@ export function git(cwd, env, ...args) {
 }
 
 export async function makeSandbox(name, { binary = [true], versions = null, pushHang = false, boardSilent = false } = {}) {
-  const dir = path.join(SANDBOX_ROOT, `${Date.now().toString(36)}-${name}`);
+  fs.mkdirSync(SANDBOX_ROOT, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(SANDBOX_ROOT, `${name}-`));
   const repo = path.join(dir, 'repo');
   const tools = path.join(dir, 'tools');
   const home = path.join(dir, 'home');
@@ -281,7 +282,6 @@ export async function cleanup(ctx) {
     try { c.kill(); } catch { /* already gone */ }
   }
   await stopStartedBoard(ctx.repo);
-  await delay(300);
   // The watcher upgrade.ps1 leaves (start.ps1 -Watch) sleeps 3 s after the script ends,
   // with the sandbox as its folder: wait for it rather than leave the folder behind.
   await removeTreeReported('upgrade-ps1', ctx.dir, { tolerate: true, timeoutMs: 10_000 });
@@ -298,7 +298,11 @@ export function runPs(ctx, script, args = [], timeoutMs = 480_000) {
     const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ctx.repo, script), ...args],
       { cwd: ctx.repo, env: ctx.env, stdio: ['ignore', fd, fd], windowsHide: true });
     fs.closeSync(fd);
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`${script} did not finish in ${timeoutMs} ms`)); }, timeoutMs);
+    const timer = setTimeout(() => {
+      try { fs.writeFileSync(path.join(ctx.repo, STOP_FILE), ''); } catch { /* no sandbox left */ }
+      killTree(child);
+      reject(new Error(`${script} did not finish in ${timeoutMs} ms`));
+    }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('exit', (code) => {
       clearTimeout(timer);
@@ -326,7 +330,7 @@ export function runPsPiped(ctx, script, args = [], { env = ctx.env, closeTimeout
     child.stderr.on('data', (d) => { output += d; });
     const timer = setTimeout(() => {
       try { fs.writeFileSync(path.join(ctx.repo, STOP_FILE), ''); } catch { /* no sandbox left */ }
-      try { child.kill(); } catch { /* gone */ }
+      killTree(child);
       resolve({ closed: false, code: exitCode, exitMs, closeMs: null, output });
     }, closeTimeoutMs);
     child.on('error', (e) => { clearTimeout(timer); reject(e); });

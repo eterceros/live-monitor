@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { removeTreeReported } from './teardown.mjs';
 import {
-  WIN, REPO, BOARD_CONTROL, delay, alive, waitFor, answers, cleanEnv, stopStartedBoard,
+  WIN, REPO, BOARD_CONTROL, STOP_FILE, alive, killTree, waitFor, answers, cleanEnv, stopStartedBoard,
 } from './ps1-common.mjs';
 
 /**
@@ -60,7 +60,8 @@ export const readPid = (ctx) => {
 };
 
 export function makeSandbox(name, port, config = {}, npmExit = 0) {
-  const dir = path.join(SANDBOX_ROOT, `${Date.now().toString(36)}-${name}`);
+  fs.mkdirSync(SANDBOX_ROOT, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(SANDBOX_ROOT, `${name}-`));
   const repo = path.join(dir, 'repo');
   const tools = path.join(dir, 'tools');
   for (const d of [repo, tools, path.join(repo, 'server', 'src'), path.join(repo, 'server', 'node_modules'),
@@ -83,7 +84,6 @@ export async function cleanup(ctx) {
     try { c.kill(); } catch { /* already gone */ }
   }
   await stopStartedBoard(ctx.repo);
-  await delay(300);
   // A handle may linger; the next run uses a new folder.
   await removeTreeReported('restart-ps1', ctx.dir, { tolerate: true, timeoutMs: 3000 });
 }
@@ -117,7 +117,12 @@ export function runPiped(ctx, script, args, timeoutMs = 300_000) {
     let output = '';
     child.stdout.on('data', (d) => { output += d; });
     child.stderr.on('data', (d) => { output += d; });
-    const timer = setTimeout(() => { child.kill(); reject(new Error(`${script} did not close its pipes in ${timeoutMs} ms:\n${output}\n${workerState(ctx)}`)); }, timeoutMs);
+    const timer = setTimeout(() => {
+      const state = workerState(ctx);   // before anything here is ended
+      try { fs.writeFileSync(path.join(ctx.repo, STOP_FILE), ''); } catch { /* no sandbox left */ }
+      killTree(child);
+      reject(new Error(`${script} did not close its pipes in ${timeoutMs} ms:\n${output}\n${state}`));
+    }, timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => { clearTimeout(timer); resolve({ code, output, ms: Date.now() - t0 }); });
   });

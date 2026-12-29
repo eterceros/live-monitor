@@ -67,6 +67,7 @@ describe('restart.ps1 killed mid-way, stop.ps1 with a stale pid file (sandbox)',
       // The worker's first line: it is running and about to stop the board.
       assert.ok(await waitFor(() => fs.existsSync(log) && /Reiniciando/.test(fs.readFileSync(log, 'utf8')), 60_000), 'the worker started');
       // Kill the root, the front and whatever hangs from them: the whole tree.
+      // flaky-ok: root is this test's own running child
       execFileSync('taskkill', ['/PID', String(root.pid), '/T', '/F'], { stdio: 'ignore' });
       assert.ok(await waitFor(() => fs.existsSync(result), 120_000), 'the worker still wrote its result');
       assert.equal(fs.readFileSync(result, 'utf8').trim(), '0', fs.readFileSync(log, 'utf8'));

@@ -20,6 +20,7 @@ describe('restart.ps1 while something else runs (sandbox)', { skip: SKIP }, () =
       const r = await runPiped(ctx, 'restart.ps1', ['-Port', String(port), '-TimeoutSeconds', '180', ...SWEEP]);
       assert.notEqual(r.code, 0, r.output);
       assert.match(r.output, /se esta actualizando/, r.output);
+      // flaky-ok: measured against restart.ps1's own 180 s port wait, set above
       assert.ok(r.ms < 180_000, `exited at once, not after the 180 s port wait (${r.ms} ms)`);
       assert.doesNotMatch(r.output, /sigue ocupado/, 'the port is not blamed');
       assert.ok(running(old) && await answers(port), 'the board was left alone');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  answers, delay, gone, waitFor, SKIP, writeJson, makeSandbox, spawnNode, cleanup, runPs, readRepo,
+  answers, gone, waitFor, SKIP, writeJson, makeSandbox, spawnNode, cleanup, runPs, readRepo,
   headOf, marker, prepareSandboxes,
 } from './upgrade-ps1-sandbox.mjs';
 
@@ -83,6 +83,7 @@ describe('start.ps1 tras una actualización cortada', { skip: SKIP, timeout: 1_2
       const launched = await runPs(ctx, 'start.ps1', ['-Watch', String(doomed.pid), '-Detach']);
       assert.equal(launched.code, 0, launched.output);
       doomed.kill();
+      // flaky-ok: proves that nothing happens, there is no condition to wait for
       await new Promise((r) => setTimeout(r, 15_000));
       assert.equal(await answers(ctx.port), false, 'nothing starts while the other start.ps1 runs');
       starter.kill();
@@ -97,7 +98,6 @@ describe('start.ps1 tras una actualización cortada', { skip: SKIP, timeout: 1_2
     try {
       const lockFile = path.join(ctx.repo, '.hfs-monitor.upgrading');
       const holder = spawnNode(ctx, ['-e', 'setInterval(() => {}, 1000)']);
-      await delay(500);
       fs.writeFileSync(lockFile, JSON.stringify({ pid: holder.pid, startedAt: new Date().toISOString() }));
       const sweep = ['-PortFrom', '1', '-PortTo', '0'];
 

@@ -1,5 +1,6 @@
 // What the PowerShell suites (upgrade-ps1-*, restart-ps1-*, stop-ps1-*) share. Their
 // files run at the same time: each test has its own sandbox folder and free port.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +31,18 @@ export function alive(pid) {
 export const gone = (child) => child.exitCode !== null || child.signalCode !== null;
 
 /** Is this child running right now? Until node has seen it end its pid is still its own. */
+// flaky-ok: node has not reaped this child, so its pid is still its own
 export const running = (child) => !gone(child) && alive(child.pid);
+
+/** Ends a child that is still running, on Windows with everything it started. */
+export function killTree(child) {
+  if (gone(child)) return;
+  if (!WIN) { child.kill('SIGKILL'); return; }
+  try {
+    // flaky-ok: node has not reaped this child, so its pid is still its own
+    execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } catch { /* it ended meanwhile */ }
+}
 
 export async function waitFor(fn, ms) {
   const deadline = Date.now() + ms;
