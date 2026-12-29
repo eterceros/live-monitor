@@ -21,8 +21,46 @@ env:
   NODE_VERSION: '24'
 
 jobs:
+  # A merge whose files are exactly those its pull request passed with is not tested
+  # again. Any doubt (no such run, main had moved on, the API did not answer) tests it.
+  tested:
+    name: Already tested in the pull request?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - id: look
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          commit=$(gh api "repos/$REPO/commits/$SHA" --jq '[.commit.tree.sha, .parents[].sha] | join(" ")')
+          read -r tree base head more <<< "$commit"
+          if [[ -z "$head" || -n "$more" ]]; then echo 'Not the merge of a branch: testing it.'; exit 0; fi
+          # The branch had all of main in it, so what its run tested was the branch as it is.
+          status=$(gh api "repos/$REPO/compare/$base...$head" --jq .status)
+          tested=$(gh api "repos/$REPO/commits/$head" --jq .commit.tree.sha)
+          if [[ "$status" != ahead || "$tested" != "$tree" ]]; then echo 'Main has something the branch did not: testing it.'; exit 0; fi
+          # Of this repository: a fork could have changed the workflow that says it passed.
+          run=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?event=pull_request&status=success&head_sha=$head" \
+            --jq "[.workflow_runs[] | select(.head_repository.full_name == \"$REPO\")][0].html_url // empty")
+          if [[ -z "$run" ]]; then echo 'No run of the branch passed: testing it.'; exit 0; fi
+          echo "The same files passed in $run" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo 'skip=true' >> "$GITHUB_OUTPUT"
+
   server:
     name: Server (Linux ${{ matrix.shard }}/4)
+    needs: tested
+    # In a pull request `tested` is skipped, and would take this job with it.
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -50,6 +88,8 @@ jobs:
 
   windows:
     name: PowerShell and Windows-only (Windows)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -91,6 +131,8 @@ jobs:
 
   browser:
     name: Browser (Playwright)
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
