@@ -110,20 +110,41 @@ function expand(patterns) {
   return [...found];
 }
 
+const WIN = process.platform === 'win32';
+/** A test of another run started this one. */
+const NESTED = Boolean(process.env.LIVEMON_SUITE_LOCK_HELD);
+// What a batch gets to end by itself. A nested run needs less than the run around
+// it: it has a group of its own to end before it is killed.
+const GRACE_MS = NESTED ? 500 : 3000;
+
 let child = null;
+let ending = null;
 let stopped = null;
 let overtime = false;
 
-/** Ends the running batch and what it started. Its `exit` event goes on from there. */
-function endBatch() {
+/**
+ * Ends the running batch and what it started. Its `exit` event goes on from there.
+ *
+ * Outside Windows the batch leads a process group, and everything in it gets `signal`
+ * and, after a moment, SIGKILL. The leader is paused first: if it ended before the
+ * servers its tests started, the number of the group could by then belong to another.
+ * Asked a second time, it does not wait. Only a process that a test started with
+ * `detached` is out of reach.
+ */
+function endBatch(signal = 'SIGTERM') {
   const batch = child;
-  if (!batch) return;
-  if (process.platform === 'win32') {
+  if (!batch?.pid) return;
+  if (WIN) {
     execFile('taskkill', ['/PID', String(batch.pid), '/T', '/F'], { windowsHide: true }, (e) => { if (e) batch.kill(); });
-  } else {
-    batch.kill('SIGTERM');
-    setTimeout(() => { if (child === batch) batch.kill('SIGKILL'); }, 5000).unref();
+    return;
   }
+  // `child` is ours until its `exit` event, so until then its number is too.
+  const kill = () => { if (child === batch) process.kill(-batch.pid, 'SIGKILL'); };
+  if (ending === batch) { kill(); return; }
+  ending = batch;
+  batch.kill('SIGSTOP');
+  process.kill(-batch.pid, signal);
+  setTimeout(kill, GRACE_MS);
 }
 
 /** What the reporter wrote. A batch killed while writing leaves half a line: not a row. */
@@ -166,6 +187,9 @@ function runBatch(name, files, flags, dir) {
     };
     child = spawn(process.execPath, nodeArgs({ flags, files, countsFile, serial: name === 'serial' }), {
       cwd: ROOT, env, stdio: 'inherit',
+      // The leader of a group of its own, for endBatch. Ctrl+C in a terminal then
+      // reaches only us, and we pass it on. On Windows it would open a console.
+      detached: !WIN,
     });
     child.on('error', (e) => done(1, e.message));
     child.on('exit', (code, signal) => done(code ?? 1, signal ? `ended by ${signal}` : null));
@@ -255,14 +279,16 @@ async function main() {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => {
       stopped = sig;
-      if (child) child.kill(sig);
-      else process.exit(130);
+      if (!child) process.exit(130);
+      // On Windows the console tells every process by itself.
+      else if (WIN) child.kill(sig);
+      else endBatch(sig);
     });
   }
 
   // A GitHub runner is one machine per job: nobody to wait for. A run started by
   // a test of a run that holds the lock would wait for itself.
-  const free = !lock || process.env.GITHUB_ACTIONS === 'true' || process.env.LIVEMON_SUITE_LOCK_HELD;
+  const free = !lock || process.env.GITHUB_ACTIONS === 'true' || NESTED;
   const release = free ? async () => {} : await takeSuiteLock({
     name: process.env.LIVEMON_SUITE_LOCK_NAME || undefined, worktree: path.basename(ROOT),
   });
@@ -271,7 +297,8 @@ async function main() {
   const batches = [];
   let deadline;
   try {
-    if (lock) await usePerformanceCores();
+    // A nested run has the limit of the run around it.
+    if (!NESTED) await usePerformanceCores();
     if (opts.deadlineMin) deadline = setTimeout(() => { overtime = true; endBatch(); }, opts.deadlineMin * 60_000);
     for (const [name, list] of Object.entries(splitBatches(files))) {
       if (list.length && !stopped && !overtime) batches.push(await runBatch(name, list, opts.flags, dir));

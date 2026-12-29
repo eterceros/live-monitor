@@ -1,29 +1,34 @@
 // Runs the tests several times to find the ones that fail only now and then.
 //
-//   node tools/test/repeat.mjs --times=<n> [--strict] -- <arguments for run.mjs>
+//   node tools/test/repeat.mjs --times=<n> [--budget-min=<n>] [--strict] -- <arguments for run.mjs>
 //
 // It ends with how many of the runs each failure appeared in, and with code 0
 // whatever happened: it informs, it does not judge. `--strict` ends with 1 if any
-// run failed. On GitHub the same goes to the run's summary page.
+// run failed. On GitHub the same goes to the run's summary page, written again after
+// every run so that a job that is killed keeps what it had. `--budget-min` starts no
+// run that could end after that many minutes; the first one always runs.
 import { spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from './run.mjs';
 
 const RUNNER = path.join(import.meta.dirname, 'run.mjs');
 
 /** Our options come first. A shell may drop the `--`: the first argument that is not ours ends them too. */
 export function parseRepeatArgs(argv) {
-  const out = { times: 3, strict: false, run: [] };
+  const out = { times: 3, budgetMin: 0, strict: false, run: [] };
   let i = 0;
   for (; i < argv.length; i += 1) {
     if (argv[i] === '--strict') out.strict = true;
     else if (argv[i].startsWith('--times=')) out.times = Number(argv[i].slice('--times='.length));
+    else if (argv[i].startsWith('--budget-min=')) out.budgetMin = Number(argv[i].slice('--budget-min='.length));
     else break;
   }
   if (argv[i] === '--') i += 1;
   out.run = argv.slice(i);
   if (!Number.isInteger(out.times) || out.times < 1) throw new Error('--times is a whole number from 1 up');
+  if (!(out.budgetMin >= 0)) throw new Error('--budget-min is a number of minutes');
   return out;
 }
 
@@ -75,32 +80,56 @@ function runOnce(args) {
   });
 }
 
-function markdown(title, failures, times) {
+/**
+ * Whether one more run ends within the budget, taking the longest it can last: its
+ * own deadline, or without one the longest so far. All in ms; no budget = always.
+ */
+export function anotherFits({ budget, spent, longest, deadline }) {
+  return !budget || spent + Math.max(longest, deadline) <= budget;
+}
+
+function markdown(title, failures, done) {
   const cell = (s) => s.replaceAll('|', '\\|').replaceAll('<', '&lt;');
   const lines = [`### ${title}`, ''];
   if (failures.length) lines.push('| Failed in | Test |', '| --- | --- |');
-  for (const f of failures) lines.push(`| ${f.times} of ${times} | ${cell(f.what)} |`);
+  for (const f of failures) lines.push(`| ${f.times} of ${done} | ${cell(f.what)} |`);
   for (const f of failures) lines.push('', '~~~~text', ...f.detail, '~~~~');
   return `${lines.join('\n')}\n\n`;
 }
 
 async function main() {
-  const { times, strict, run } = parseRepeatArgs(process.argv.slice(2));
+  const { times, budgetMin, strict, run } = parseRepeatArgs(process.argv.slice(2));
+  const deadline = parseArgs(run).deadlineMin * 60_000;
+  const page = process.env.GITHUB_STEP_SUMMARY;
+  const before = page && existsSync(page) ? readFileSync(page, 'utf8') : '';
+  const started = performance.now();
   const runs = [];
-  for (let i = 1; i <= times; i += 1) {
-    console.log(`\n[repeat] Run ${i} of ${times}`);
+  let longest = 0;
+  let failed = 0;
+  let failures = [];
+  let title = '';
+  let cut = '';
+  while (runs.length < times && !cut) {
+    const at = performance.now();
+    console.log(`\n[repeat] Run ${runs.length + 1} of ${times}`);
     runs.push(await runOnce(run));
+    longest = Math.max(longest, performance.now() - at);
+    if (runs.length < times
+      && !anotherFits({ budget: budgetMin * 60_000, spent: performance.now() - started, longest, deadline })) {
+      cut = ` (another could pass the ${budgetMin} minute budget)`;
+    }
+    failed = runs.filter((r) => r.code).length;
+    failures = aggregate(runs);
+    title = `Repeated ${runs.length} of ${times} times${cut}: ${failed ? `${failed} failed` : 'none failed'}`;
+    if (page) writeFileSync(page, before + markdown(title, failures, runs.length));
   }
-  const failed = runs.filter((r) => r.code).length;
-  const failures = aggregate(runs);
-  const title = `Repeated ${times} times: ${failed ? `${failed} failed` : 'none failed'}`;
+  const done = runs.length;
   console.log(`\n${title}`);
-  for (const f of failures) console.log(`  ${f.times} of ${times}  ${f.what}`);
+  for (const f of failures) console.log(`  ${f.times} of ${done}  ${f.what}`);
   for (const f of failures) console.log(`\nFirst time:\n  ${f.detail.join('\n  ')}`);
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown(title, failures, times));
-    for (const f of failures.filter((x) => x.times < times)) {
-      console.log(`::notice title=Intermittent test::Failed in ${f.times} of ${times} runs: ${f.what.replaceAll('%', '%25')}`);
+  if (page) {
+    for (const f of failures.filter((x) => x.times < done)) {
+      console.log(`::notice title=Intermittent test::Failed in ${f.times} of ${done} runs: ${f.what.replaceAll('%', '%25')}`);
     }
   }
   return strict && failed ? 1 : 0;

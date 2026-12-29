@@ -9,7 +9,7 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { tempDir } from './teardown.mjs';
 import { SERIAL, nodeArgs, parseArgs, readRows, splitBatches, summaryLines, tidy } from '../../tools/test/run.mjs';
-import { aggregate, parseRepeatArgs } from '../../tools/test/repeat.mjs';
+import { aggregate, anotherFits, parseRepeatArgs } from '../../tools/test/repeat.mjs';
 import { selectAffected } from '../../tools/test/affected.mjs';
 import { usePerformanceCores } from '../../tools/test/cores.mjs';
 import { takeSuiteLock } from '../../tools/test/lock.mjs';
@@ -19,9 +19,10 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const HAS_LOCK = ['win32', 'linux'].includes(process.platform);
 const lockName = (what) => `livemon-lock-test-${process.pid}-${what}`;
 
-function run(args, { script = 'run', ...extra } = {}) {
+function run(args, { script = 'run', onChild, ...extra } = {}) {
   const env = { ...process.env, INIT_CWD: ROOT, ...extra };
   const child = spawn(process.execPath, [`tools/test/${script}.mjs`, ...args], { cwd: ROOT, env });
+  onChild?.(child);
   let out = '';
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { out += d; });
   return new Promise((resolve) => { child.on('close', (code) => resolve({ code, out })); });
@@ -157,23 +158,72 @@ test('a test over its time limit and a failed assertion say so in the summary', 
   assert.match(wrong, /wrong\.test\.mjs:2 {2}adds {2}sum is off\r?\n/);
 });
 
-test('past its deadline the run ends with everything it started, and names what hung', async () => {
-  // The sample stays connected while it lives: no pid to look at, another process may get it.
+/**
+ * A sample that hangs after starting a server that ignores the polite signals. Both stay
+ * connected while they live: no pid to look at, another process may get it.
+ */
+async function hanging(name) {
   const server = net.createServer();
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  const ended = new Promise((resolve) => {
-    server.on('connection', (s) => { s.on('error', () => {}); s.on('close', resolve); });
+  const open = new Set();
+  let changed = () => {};
+  server.on('connection', (s) => {
+    open.add(s);
+    s.on('error', () => {});
+    s.on('close', () => { open.delete(s); changed(); });
+    s.resume();
+    changed();
   });
+  const connected = (n) => new Promise((resolve) => {
+    changed = () => { if (open.size === n) resolve(); };
+    changed();
+  });
+  const connect = `require('node:net').connect(${server.address().port}, '127.0.0.1')`;
+  const stubborn = `for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => {}); ${connect};`;
+  const file = sample(name, `import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+${connect};
+spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}], { stdio: 'ignore' });
+test('sleeps', () => new Promise(() => {}));`);
+  // Dropping the connections ends whatever a failed test left alive.
+  return { file, connected, close: () => { for (const s of open) s.destroy(); server.close(); } };
+}
+
+test('past its deadline the run ends with everything it started, and names what hung', async () => {
+  const hung = await hanging('sleeps');
   try {
-    const text = await failing('sleeps', `import net from 'node:net';
-net.connect(${server.address().port}, '127.0.0.1');
-test('sleeps', () => new Promise(() => {}));`, { args: ['--deadline-min=0.1'], code: 124 });
+    let up = false;
+    hung.connected(2).then(() => { up = true; });
+    const r = await run([hung.file, '--deadline-min=0.2']);
+    assert.equal(r.code, 124, r.out);
+    assert.ok(up, 'the sample and its server had started');
+    const text = summaryOf(r.out);
     assert.match(text, /UNFINISHED {2}\S+sleeps\.test\.mjs {2}had started and never finished/);
     assert.doesNotMatch(text, /FAILED {2}the parallel batch/, 'the limit already says why it ended');
-    assert.match(text, /Stopped: the run passed its 0\.1 minute limit\./);
-    await ended;
+    assert.match(text, /Stopped: the run passed its 0\.2 minute limit\./);
+    await hung.connected(0);
   } finally {
-    server.close();
+    hung.close();
+  }
+});
+
+// Windows cannot send a signal to one process: there the console tells them all.
+test('a signal to the run alone ends everything it started', { skip: WIN }, async () => {
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    const hung = await hanging('stopped');
+    try {
+      let runner;
+      const result = run([hung.file], { onChild: (c) => { runner = c; } });
+      await hung.connected(2);
+      runner.kill(sig);
+      const r = await result;
+      assert.equal(r.code, 130, r.out);
+      assert.match(r.out, new RegExp(`Stopped by ${sig}\\.`));
+      await hung.connected(0);
+    } finally {
+      hung.close();
+    }
   }
 });
 
@@ -217,9 +267,50 @@ test('repeating: what each run failed in is counted by test, whatever the reason
   assert.match(failures[1].detail.join('\n'), /stderr, last lines:\n\s+EPERM/);
 
   const own = parseRepeatArgs(['--times=5', '--strict', '--', '--test-shard=1/4', '--deadline-min=12']);
-  assert.deepEqual(own, { times: 5, strict: true, run: ['--test-shard=1/4', '--deadline-min=12'] });
+  assert.deepEqual(own, { times: 5, budgetMin: 0, strict: true, run: ['--test-shard=1/4', '--deadline-min=12'] });
   assert.deepEqual(parseRepeatArgs(['--times=2', 'a.test.mjs', '--deadline-min=12']).run, ['a.test.mjs', '--deadline-min=12'], 'a shell dropped the --');
   assert.throws(() => parseRepeatArgs(['--times=many']), /whole number/);
+  assert.equal(parseRepeatArgs(['--budget-min=50', '--', 'a']).budgetMin, 50);
+  assert.throws(() => parseRepeatArgs(['--budget-min=long']), /number of minutes/);
+});
+
+test('repeating: another run starts only if the longest it can last fits', () => {
+  const fits = (budget, spent, longest, deadline) => anotherFits({ budget, spent, longest, deadline });
+  assert.equal(fits(50, 35, 9, 15), true);
+  assert.equal(fits(50, 36, 9, 15), false, 'it could hang until its deadline');
+  assert.equal(fits(50, 36, 9, 0), true, 'without a deadline, the longest so far');
+  assert.equal(fits(50, 42, 9, 0), false);
+  assert.equal(fits(0, 1000, 9, 15), true, 'no budget');
+});
+
+test('the hunt keeps its budget, the installation included, inside the limit of the job', () => {
+  const text = readFileSync(path.join(ROOT, '.github/workflows/flaky-hunt.yml'), 'utf8');
+  const budget = Number(/BUDGET_MIN: '(\d+)'/.exec(text)?.[1]);
+  const limits = [...text.matchAll(/timeout-minutes: (\d+)/g)].map((m) => Number(m[1]));
+  assert.equal(limits.length, 2);
+  for (const limit of limits) assert.ok(budget + 10 <= limit, `${budget} minutes of runs in a job of ${limit}`);
+  assert.equal(text.match(/repeat\.mjs .*--budget-min=.*--deadline-min=/g)?.length, 2, 'both jobs pass it');
+});
+
+test('repeating: the page is there after every run, and says how many fitted', async () => {
+  const page = path.join(tempDir('hfsmon-runner-'), 'page.md');
+  const seen = `${page}.seen`;
+  writeFileSync(page, 'from before\n');
+  // Each run keeps the page as it found it.
+  const file = sample('looks', `import { copyFileSync } from 'node:fs';
+test('looks', () => { copyFileSync(${JSON.stringify(page)}, ${JSON.stringify(seen)}); throw new Error('no'); });`);
+  const all = await run(['--times=2', '--', file], { script: 'repeat', GITHUB_STEP_SUMMARY: page });
+  assert.equal(all.code, 0, all.out);
+  assert.match(readFileSync(seen, 'utf8'), /^from before\n### Repeated 1 of 2 times: 1 failed\n[^]*\| 1 of 1 \| \S+looks/, 'the 2nd run found the 1st');
+  const last = readFileSync(page, 'utf8');
+  assert.match(last, /^from before\n### Repeated 2 of 2 times: 2 failed\n[^]*\| 2 of 2 \| \S+looks/);
+  assert.equal(last.split('###').length, 2, 'written again, not added');
+
+  // Its deadline is longer than the budget: only the first runs.
+  const short = await run(['--times=3', '--budget-min=1', '--', file, '--deadline-min=2'], { script: 'repeat', GITHUB_STEP_SUMMARY: page });
+  assert.match(short.out, /^Repeated 1 of 3 times \(another could pass the 1 minute budget\): 1 failed$/m);
+  assert.match(readFileSync(page, 'utf8'), /### Repeated 1 of 3 times \(another/);
+  assert.doesNotMatch(short.out, /Run 2 of 3/);
 });
 
 test('repeating for real: a test that fails the 2nd time of 3', async () => {
@@ -242,12 +333,15 @@ test('fails the second time', () => {
   assert.equal(strict.code, 1, strict.out);
 });
 
-test('the full suite keeps to the performance cores, where there are two kinds', async () => {
+test('a run keeps to the performance cores, where there are two kinds', async () => {
   const said = [];
   const count = await usePerformanceCores({ log: (l) => said.push(l) });
   assert.ok(!said.some((l) => /Could not/.test(l)), said.join('\n'));
   if (process.platform !== 'win32') assert.equal(count, 0);
-  if (count) assert.equal(availableParallelism(), count, 'the limit applies to this process');
+  if (!count) return;
+  assert.equal(availableParallelism(), count, 'the limit applies to this process');
+  const part = await run([sample('few', "test('one file', () => {});")], { LIVEMON_SUITE_LOCK_HELD: '' });
+  assert.match(part.out, new RegExp(`Running on the ${count} threads of the performance cores`), 'a run of some files too');
 });
 
 test('one full suite at a time: the second is told whom it waits for', { skip: !HAS_LOCK }, async () => {
