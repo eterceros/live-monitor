@@ -83,13 +83,13 @@ const rawPost = (headers) => new Promise((resolve, reject) => {
 });
 
 test('a real change made through the API reaches the disk when /api/flush answers, not before', async () => {
-  assert.equal(mainFile()[5].design, false, 'the task starts without the flag');
-  assert.equal((await post('/api/projects/hfs/tasks/5/design', { on: true })).status, 200);
-  assert.notEqual(mainFile()[5].design, true, 'still inside the 3 s window: only in memory');
+  assert.notEqual(mainFile()[5].fullTests, 'on', 'the task starts without it');
+  assert.equal((await post('/api/projects/hfs/tasks/5/full-tests', { mode: 'on' })).status, 200);
+  assert.notEqual(mainFile()[5].fullTests, 'on', 'still inside the 3 s window: only in memory');
   const res = await post('/api/flush');
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true });
-  assert.equal(mainFile()[5].design, true, 'on disk once the route has answered');
+  assert.equal(mainFile()[5].fullTests, 'on', 'on disk once the route has answered');
   assert.equal(mainFile()[5].persistSplit, 1, 'in the split format');
 });
 
@@ -107,7 +107,7 @@ test('when the disk cannot be written /api/flush answers 500 with the reason, an
   // Break it for real: where the data files go there is now a regular file.
   rmSync(path.join(dataDir, 'taskdata'), { recursive: true, force: true });
   writeFileSync(path.join(dataDir, 'taskdata'), 'in the way');
-  assert.equal((await post('/api/projects/hfs/tasks/5/design', { on: false })).status, 200);
+  assert.equal((await post('/api/projects/hfs/tasks/5/full-tests', { mode: 'off' })).status, 200);
   const bad = await post('/api/flush');
   assert.equal(bad.status, 500);
   const body = await bad.json();
@@ -118,7 +118,7 @@ test('when the disk cannot be written /api/flush answers 500 with the reason, an
   rmSync(path.join(dataDir, 'taskdata'));
   const ok = await post('/api/flush');
   assert.equal(ok.status, 200, JSON.stringify(await ok.json().catch(() => null)));
-  assert.equal(mainFile()[5].design, false);
+  assert.equal(mainFile()[5].fullTests, 'off');
   assert.equal(JSON.parse(readFileSync(path.join(dataDir, 'taskdata', 'tasks', '5.json'), 'utf8')).log[0].line, 'historia');
 });
 

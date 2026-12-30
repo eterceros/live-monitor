@@ -60,8 +60,8 @@ import { installProblem, INSTALL_GATED_PHASES } from './installgate.js';
 import {
   AUTO_INSTALL, detectPackageManager, installCommand, installedProof, installRecord, isWorkspaceRoot, keepingLockfiles,
 } from './pkgmanager.js';
-import { artifactVerdict, artifactQuestion, isArtifactTool, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
-import { COLLECT_RULE } from './parallel.js';
+import { artifactVerdict, artifactQuestion, isArtifactTool, isCanvasRead, isCanvasTool, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
+import { CANVAS_RULE, COLLECT_RULE } from './parallel.js';
 import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from './ghgate.js';
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
 import { hasScopes, planScopes, describePlan } from './testscope.js';
@@ -1002,6 +1002,7 @@ export function beginNewCycle(task, why) {
   task.demoAt = null;
   task.checks = null;
   task.error = null;
+  task.canvasWarning = null;
   task.phase = null;
   task.existingWork = null;
   // A cycle that starts is a cycle that expects to change something, so the
@@ -3419,6 +3420,7 @@ function startPipeline(task, resumeFrom = 'assigned') {
   // A new run starts without the last run's explained failure.
   task.errorCode = null;
   task.errorInfo = null;
+  task.canvasWarning = null;
   authFailed.delete(task);
   // The card is told at once: the phase is what it shows while a run that
   // changes no state — one resumed at the PR — is in flight.
@@ -4730,7 +4732,7 @@ export function tunedSession(task, role, { stage = role, cfg = cfgOf(task), reco
   let designOn = true;
   try { designOn = projectDesignOf(task?.project); } catch { designOn = true; }
   if (attended(stage) && designOn) out.boardPlugins = ['hfs-ux'];
-  // Only when it applies: the key is absent from every other session.
+  // The canvas tools, unless the project turned them off: then the key is absent.
   if (designSessionFor(task, stage)) out.design = true;
   if (record) {
     const seen = { ...(task.phaseModels ?? {}) };
@@ -8750,7 +8752,7 @@ export async function chatCanUseTool(task, chat, live, name, input, ctx) {
   // call. The hook runs first and denies or holds everything else.
   if (isArtifactTool(name)) {
     if (!chat.planMode) return { behavior: 'allow' };
-    const verdict = artifactVerdict({ tool: name, input, design: true, subagent: Boolean(ctx?.agentID), planMode: true });
+    const verdict = artifactVerdict({ tool: name, input, design: designSessionFor(task, 'chat'), subagent: Boolean(ctx?.agentID), planMode: true });
     if (verdict.decision === 'allow' || (ctx?.toolUseID && live?.artifactOk?.has(ctx.toolUseID))) return { behavior: 'allow' };
     return deny('El chat está en modo plan: esa acción de Artifact o de Claude Docs no se ejecuta sin que una persona la confirme.');
   }
@@ -9307,28 +9309,75 @@ function expireTaskPending(task, why, how = 'gone') {
  */
 const attended = (phase) => phase === 'chat' || String(phase ?? '').startsWith('plan:');
 
-/** Work phases that may be a design session when a person marked the task. */
-const DESIGN_MARKED_PHASES = ['plan', 'fix', 'gaps'];
-
 /**
  * Whether this session is a design session: the one launched with the entrypoint
- * that carries the `Artifact` tools. A chat with a person in front is; an
- * unattended work phase is only when a person switched the task's mark on.
+ * that carries the canvas tools. Every phase and every chat is, unless the
+ * project (or the board) turned the `canvases` setting off.
  *
- * The mark is `task.design === true`, written only by `setDesign`. It is never
- * read off the issue, its labels or the plan: an issue body can come from anyone.
+ * It is never read off the issue, its labels or the plan: an issue body can come
+ * from anyone. A lookup that throws counts as off: the gate fails closed.
+ *
+ * @param {object} task
+ * @param {string} [_stage] every stage answers the same; callers still name theirs.
  */
-export function designSessionFor(task, stage) {
-  if (attended(stage)) return true;
-  if (task?.design !== true) return false;
-  const s = String(stage ?? '');
-  return DESIGN_MARKED_PHASES.includes(s) || s.startsWith('fix:');
+export function designSessionFor(task, _stage) {
+  try { return settings.canvasesFor(task?.project); } catch { return false; }
+}
+
+const CANVAS_TAG = 'CANVAS_UNAVAILABLE';
+const CANVASES_ABSENT = 'the session started without the design canvas tools (is Claude signed in to claude.ai on this machine?)';
+
+/**
+ * Leaves on the card that a session could not open a canvas, so it never goes on
+ * in silence. `startPipeline` clears it. Never throws: the gate calls it.
+ */
+function noteCanvasWarning(task, stage, { tool = null, reason, log = true }) {
+  try {
+    if (isHolder(task)) return;   // a project chat has no card
+    const why = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const now = task.canvasWarning;
+    if (now && now.stage === stage && now.tool === tool && now.reason === why) return;
+    task.canvasWarning = { stage, tool, reason: why, at: new Date().toISOString() };
+    if (log) store.addLog(task, stage, `⚠️ a design canvas could not be opened${tool ? ` (${tool})` : ''}: ${why}`);
+    store.touch(task);
+  } catch (e) { console.error(`[canvas] ${e.message}`); }
+}
+
+/**
+ * Reads a session's events for a canvas it could not open: the tools are not
+ * there, a read failed, or the session (or a subagent of it) said so with a
+ * `CANVAS_UNAVAILABLE: {"why":"…"}` line. `reads` holds the reads in flight,
+ * call id → tool. The same tool reading fine later in the stage clears its warning.
+ */
+function watchCanvases(task, stage, reads, ev) {
+  if (ev.kind === 'init') {
+    if (ev.canvasTools === false && designSessionFor(task, stage)) noteCanvasWarning(task, stage, { reason: CANVASES_ABSENT });
+  } else if (ev.kind === 'text') {
+    if (!new RegExp(`^[ \\t]*${CANVAS_TAG}:`, 'm').test(ev.text ?? '')) return;
+    const why = String(parseTaggedJson(ev.text, CANVAS_TAG)?.why ?? '').trim();
+    // The prompt's own example, quoted back, says nothing.
+    if (why && !CANVAS_RULE.includes(`"why":"${why}"`)) noteCanvasWarning(task, stage, { reason: why });
+  } else if (ev.kind === 'tool') {
+    if (isCanvasRead(ev.name, ev.args)) reads.set(ev.id, ev.name);
+  } else if (ev.kind === 'tool_end' && reads.has(ev.id)) {
+    const tool = reads.get(ev.id);
+    reads.delete(ev.id);
+    const now = task.canvasWarning;
+    if (ev.ok === false) {
+      // A read the gate denied is already on the card, with this same reason.
+      if (now?.tool === tool && String(ev.output ?? '').includes(now.reason)) return;
+      noteCanvasWarning(task, stage, { tool, reason: ev.output || 'the call failed' });
+    } else if (now?.tool === tool && now.stage === stage) {
+      task.canvasWarning = null;
+      store.touch(task);
+    }
+  }
 }
 
 /**
  * Asks a person whether one `Artifact` call may go ahead. Resolves `{ ok, why }`;
  * it never rejects. A chat (or a `plan:<id>` session, which lives in a chat)
- * parks a question on the chat; a marked task phase parks it on the task, with
+ * parks a question on the chat; an unattended task phase parks it on the task, with
  * the usual timeout. Both deny when it runs out. Only the exact «Sí, publicar»
  * lets the call through: «Otro» and any other answer are a no.
  */
@@ -9415,6 +9464,7 @@ function artifactGateEntry(task, phase, ctx) {
         if (verdict.decision === 'allow') return {};
         if (verdict.decision === 'deny') {
           store.addLog(task, phase, `⛔ denied: ${tool} — ${verdict.reason}`);
+          if (isCanvasRead(tool, input.tool_input)) noteCanvasWarning(task, phase, { tool, reason: verdict.reason, log: false });
           return deny(verdict.reason);
         }
         const answer = await confirmArtifact(task, phase, ctx, {
@@ -9425,6 +9475,7 @@ function artifactGateEntry(task, phase, ctx) {
         return deny(answer.why);
       } catch (e) {
         try { store.addLog(task, phase, `⛔ the Artifact gate failed (${reasonOf(e)}); denied`); } catch { /* the denial stands */ }
+        if (isCanvasTool(input?.tool_name)) noteCanvasWarning(task, phase, { tool: input.tool_name, reason: 'La compuerta de Artifact falló; la acción no se ejecuta.', log: false });
         return deny('La compuerta de Artifact falló; la acción no se ejecuta.');
       }
     }],
@@ -9765,18 +9816,6 @@ export function setPlanChangeApproval(issue, mode) {
   store.addLog(task, 'plan', `plan changes: ${mode === 'follow' ? `as «approve the plan» says (${now === 'ask' ? 'you are asked' : 'approved by the board'})` : mode === 'ask' ? 'you are asked every time' : `approved by the board, you are asked from change ${PLAN_CHANGE_ASK_FROM} of the same task on`}`);
   store.touch(task);
   return mode;
-}
-
-/** The per-task design mark. Only a person's action writes it; a strict boolean. */
-export function setDesign(issue, on) {
-  assertNoUpgradeRunning();
-  const task = store.get(issue);
-  if (!task) throw new Error(`Unknown task #${issue}`);
-  if (typeof on !== 'boolean') throw new Error(`on must be true or false, not ${JSON.stringify(on)}`);
-  task.design = on;
-  store.addLog(task, 'chat', `design session (Artifact) in the work phases: ${on ? 'yes' : 'no'}`);
-  store.touch(task);
-  return on;
 }
 
 /**
@@ -10143,6 +10182,7 @@ export async function stopBackground(issue, chatId, itemId) {
 
 /** What the session says, turned into what the panel shows. */
 function onChatEvent(task, chat, live, ev) {
+  watchCanvases(task, 'chat', live.canvasReads ??= new Map(), ev);
   switch (ev.kind) {
     case 'turn_start':
       chat.busy = true;
@@ -10181,7 +10221,7 @@ function onChatEvent(task, chat, live, ev) {
       // it, and before any return below — it may be the whole block.
       const { text: unmarked, marked } = takeAnswerMark(ev.text);
       settleAnswerMark(task, chat, marked);
-      const said = stripTaggedLine(unmarked, 'CLOSABLE');
+      const said = stripTaggedLine(stripTaggedLine(unmarked, 'CLOSABLE'), CANVAS_TAG);
       if (!said.trim()) return;   // the line was the whole message
       // A turn the process started by itself (a background command finished)
       // tends to re-announce the same pending question, word for word, after
@@ -13030,7 +13070,9 @@ export const claudeLoggerOf = (task, phase) => claudeLogger(task, phase);
 export const markAuthFailureOf = (task) => markAuthFailure(task);
 
 function claudeLogger(task, phase) {
+  const canvasReads = new Map();
   return (ev) => {
+    watchCanvases(task, phase, canvasReads, ev);
     switch (ev.kind) {
       case 'auth': authFailed.set(task, ev.machine ?? task.machine ?? 'local'); break;
       case 'init':

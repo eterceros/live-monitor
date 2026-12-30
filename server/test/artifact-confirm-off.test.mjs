@@ -1,7 +1,7 @@
 // «Confirmar Claude Design» (`artifactConfirm`) as the board ships it: off.
-// A known write runs without a question, in a chat, in plan mode and in a marked
-// work phase. What stays as it was: reads pass, a non-design session and a
-// subagent are denied, delete asks (plan mode) or is denied (elsewhere), an
+// A known write runs without a question, in a chat, in plan mode, in a work
+// phase and in a subagent of any of them. What stays as it was: reads pass, a
+// project with its canvases off is denied, delete asks (plan mode) or is denied (elsewhere), an
 // unknown action asks, and a project that turns the setting on asks again.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,7 +74,8 @@ test('the verdict: only an explicit confirm:false lets a known write through', (
   assert.equal(off({ action: 'delete' }, { planMode: true }).decision, 'ask', 'delete in plan mode asks');
   assert.equal(off({ action: 'delete_asset' }).decision, 'ask', 'an unknown action asks');
   assert.equal(off({ action: 'PUBLISH' }).decision, 'ask', 'compared exactly');
-  assert.equal(off({ action: 'publish' }, { subagent: true }).decision, 'deny', 'a subagent only reads');
+  assert.equal(off({ action: 'publish' }, { subagent: true }).auto, true, 'a subagent too');
+  assert.equal(off({ action: 'delete_asset' }, { subagent: true }).decision, 'deny', 'but it cannot ask');
   assert.equal(off({ action: 'publish' }, { design: false }).decision, 'deny', 'not a design session');
   assert.equal(off({ action: 'list' }).auto, undefined, 'a read is not an auto-yes');
   assert.equal(gate.READ_ACTIONS.some((a) => gate.WRITE_ACTIONS.includes(a)), false);
@@ -107,13 +108,20 @@ test('in plan mode the hook\'s auto-yes lets chatCanUseTool through; delete stil
   assert.equal(decisionOf(await held), 'deny');
 });
 
-test('a marked work phase publishes with nothing parked; an unmarked one is still denied', async () => {
+test('a work phase and its subagents publish with nothing parked; with the canvases off, neither', async () => {
   const task = freshTask();
-  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'publish' })), 'deny', 'no mark');
-  pipeline.setDesign(`hfs#${task.issue}`, true);
-  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'publish' })), 'allow');
+  const hooks = pipeline.ghGateHooks(task, 'fix');
+  assert.equal(decisionOf(await call(hooks, { action: 'publish' })), 'allow');
+  assert.equal(decisionOf(await call(hooks, { action: 'publish' }, { agent_id: 'sub-1' })), 'allow');
+  assert.equal(decisionOf(await call(hooks, { action: 'delete' }, { agent_id: 'sub-1' })), 'deny');
   assert.ok(!task.pending, 'nothing parked on the task');
-  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'publish' }, { agent_id: 'sub-1' })), 'deny', 'a subagent only reads');
+  settings.updateProject('hfs', { canvases: false });
+  try {
+    assert.equal(decisionOf(await call(hooks, { action: 'publish' })), 'deny', 'read at each call');
+    assert.equal(decisionOf(await call(hooks, { action: 'publish' }, { agent_id: 'sub-1' })), 'deny');
+  } finally {
+    settings.updateProject('hfs', { canvases: null });
+  }
 });
 
 test('a project that turns the setting on asks again, read at each call', async () => {
@@ -180,8 +188,10 @@ test('the connector\'s tools go through the same verdict', () => {
   for (const n of gate.CONNECTOR_WRITES) {
     assert.equal(v(n).auto, true, `${n} off`);
     assert.equal(v(n, { confirm: true }).decision, 'ask', `${n} on`);
-    assert.equal(v(n, { subagent: true }).decision, 'deny', `${n} subagent`);
+    assert.equal(v(n, { subagent: true }).auto, true, `${n} subagent`);
+    assert.equal(v(n, { subagent: true, confirm: true }).decision, 'deny', `${n} subagent, on`);
   }
+  assert.equal(v('delete_artifact', { subagent: true }).decision, 'deny');
   for (const n of ['delete_artifact', 'delete_asset', 'something_new']) assert.equal(v(n).decision, 'ask', `${n} asks`);
   assert.equal(v('read_artifact', { design: false }).decision, 'deny', 'not a design session');
   assert.equal(gate.CONNECTOR_READS.some((n) => gate.CONNECTOR_WRITES.includes(n)), false);
@@ -212,8 +222,10 @@ test('in a chat the connector publishes without a question and its delete asks',
   await until(() => chat.pending, 'the delete question');
   live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
   assert.equal(decisionOf(await held), 'deny');
-  // An unmarked work phase gets nothing from the connector, reads included.
-  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(freshTask(), 'fix'), mcp('list_artifacts'))), 'deny');
+  // A work phase reads and publishes through the connector with no manual step.
+  const phase = pipeline.ghGateHooks(freshTask(), 'fix');
+  assert.equal(decisionOf(await callTool(phase, mcp('list_artifacts'))), 'allow');
+  assert.equal(decisionOf(await callTool(phase, mcp('publish_files'), {}, { agent_id: 's1' })), 'allow');
 });
 
 test('in plan mode the connector\'s auto-yes reaches chatCanUseTool', async () => {
@@ -230,22 +242,23 @@ test('in plan mode the connector\'s auto-yes reaches chatCanUseTool', async () =
 // The Claude Docs connector: same rules, but not a design tool.
 const docs = (name) => `mcp__claude_ai_Claude_Docs__${name}`;
 
-test('Claude Docs: reads pass, writes follow the setting, delete asks, subagents only read', () => {
+test('Claude Docs: reads pass, writes follow the setting, delete asks, subagents never ask', () => {
   const v = (name, extra = {}, input = name === 'batch' ? { batch: [{ verb: 'create' }] } : {}) => gate.artifactVerdict({ tool: docs(name), input, design: true, confirm: false, ...extra });
   assert.equal(gate.isArtifactTool(docs('create')), true);
   for (const n of gate.DOCS_READS) assert.equal(v(n).decision, 'allow', n);
   for (const n of gate.DOCS_WRITES) {
     assert.equal(v(n).auto, true, `${n} off`);
     assert.equal(v(n, { confirm: true }).decision, 'ask', `${n} on`);
-    assert.equal(v(n, { subagent: true }).decision, 'deny', `${n} subagent`);
+    assert.equal(v(n, { subagent: true }).auto, true, `${n} subagent`);
+    assert.equal(v(n, { subagent: true, confirm: true }).decision, 'deny', `${n} subagent, on`);
   }
   for (const n of ['delete', 'something_new']) assert.equal(v(n).decision, 'ask', `${n} asks`);
   assert.equal(v('delete', { confirm: true }).decision, 'ask');
-  // Not a design tool: a session without the design mark keeps it.
+  // Not a design tool: a project with its canvases off keeps it.
   assert.equal(v('read', { design: false }).decision, 'allow');
   assert.equal(v('create', { design: false }).auto, true);
   assert.equal(v('delete', { design: false }).decision, 'ask');
-  assert.equal(v('create', { design: false, subagent: true }).decision, 'deny');
+  assert.equal(v('delete', { design: false, subagent: true }).decision, 'deny');
   assert.equal(gate.DOCS_READS.some((n) => gate.DOCS_WRITES.includes(n)), false);
   const q = gate.artifactQuestion(docs('delete'), { ref: { object: 'project', id: 'doc-1' } });
   assert.match(q.questions[0].question, /Claude Docs delete \(«project doc-1»\)/);
@@ -254,7 +267,7 @@ test('Claude Docs: reads pass, writes follow the setting, delete asks, subagents
   assert.equal(new RegExp(gate.ARTIFACT_MATCHER).test('mcp__claude_ai_Other__create'), false);
 });
 
-test('Claude Docs in a chat: a write runs, a delete asks; in an unmarked phase the delete parks on the task', async () => {
+test('Claude Docs in a chat: a write runs, a delete asks; in a work phase the delete parks on the task', async () => {
   const task = freshTask();
   const { chat, live } = chatOf(task, 'c-docs');
   const hooks = pipeline.ghGateHooks(task, 'chat', { chat, live });
@@ -264,11 +277,11 @@ test('Claude Docs in a chat: a write runs, a delete asks; in an unmarked phase t
   await until(() => chat.pending, 'the delete question');
   live.pending.get(chat.pending.id).resolve({ behavior: 'allow', answers: { q: 'No' } });
   assert.equal(decisionOf(await held), 'deny');
-  // A work phase without the design mark still reads and writes documents.
+  // A work phase reads and writes documents.
   const plain = freshTask();
   assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('read'))), 'allow');
   assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('update'), {})), 'allow');
-  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('update'), {}, { agent_id: 's1' })), 'deny', 'a subagent only reads');
+  assert.equal(decisionOf(await callTool(pipeline.ghGateHooks(plain, 'fix'), docs('update'), {}, { agent_id: 's1' })), 'allow', 'and its subagents');
 });
 
 test('Claude Docs batch: only create, update and read members are a plain write', () => {

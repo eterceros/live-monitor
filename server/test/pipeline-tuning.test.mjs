@@ -22,6 +22,7 @@ const { saveProjects } = await import('../src/projects.js');
 const { claudeHooks } = await import('../src/claude.js');
 const { keyOf } = await import('../src/keys.js');
 const { setTuning } = await import('../src/tuning.js');
+const { settings } = await import('../src/settings.js');
 const { effortOptionsFor } = await import('../src/effort.js');
 const { migrateChat, makeChat } = await import('../src/chats.js');
 const { migrateChatModels } = await import('../src/store.js');
@@ -72,7 +73,7 @@ test('auto leaves the options untouched: no effort, thinking, fastMode or contex
   clearAll();
   const out = tunedSession(taskOf(), 'fix');
   // `metrics` says who is asking, so `runClaude` can record the session span.
-  assert.deepEqual(Object.keys(out).sort(), ['available', 'metrics', 'model', 'onWarning']);
+  assert.deepEqual(Object.keys(out).sort(), ['available', 'design', 'metrics', 'model', 'onWarning']);
   assert.deepEqual(Object.keys(out.metrics).sort(), ['role', 'stage', 'task']);
   assert.equal(out.model, config.claude.fixModel);
   assert.equal('effort' in out, false);
@@ -554,20 +555,15 @@ test('setChatModel switches a live session to the tuned chat model, and to the c
   assert.equal(seen.at(-1), 'opus');
 });
 
-test('design: a work phase gets the key only with a person\'s mark; a chat always; triage never', () => {
+test('design: every session gets the key; none in a project with its canvases off', () => {
   clearAll();
-  const plain = taskOf();
-  for (const stage of ['fix', 'plan', 'gaps', 'fix:t1', 'triage']) {
-    assert.equal('design' in tunedSession(plain, 'fix', { stage, record: false }), false, `${stage} unmarked`);
+  const task = taskOf();
+  const stages = ['triage', 'advisor', 'plan', 'fix', 'fix:t1', 'gaps', 'qa', 'pr', 'demo', 'cr', 'chat', 'plan:t1'];
+  for (const stage of stages) assert.equal(tunedSession(task, 'fix', { stage, record: false }).design, true, stage);
+  settings.updateProject(task.project, { canvases: false });
+  try {
+    for (const stage of stages) assert.equal('design' in tunedSession(task, 'fix', { stage, record: false }), false, `${stage} off`);
+  } finally {
+    settings.updateProject(task.project, { canvases: null });
   }
-  assert.equal(tunedSession(plain, 'chat', { stage: 'chat', record: false }).design, true, 'a chat has a person in front');
-  assert.equal(tunedSession(plain, 'fix', { stage: 'plan:t1', record: false }).design, true, 'so does a plan:<id> session');
-  const marked = taskOf('plain', { design: true });
-  for (const stage of ['fix', 'plan', 'gaps', 'fix:t1']) {
-    assert.equal(tunedSession(marked, 'fix', { stage, record: false }).design, true, `${stage} marked`);
-  }
-  for (const stage of ['triage', 'advisor', 'qa', 'pr', 'demo', 'cr', 'close']) {
-    assert.equal('design' in tunedSession(marked, 'fix', { stage, record: false }), false, `${stage} never`);
-  }
-  assert.equal('design' in tunedSession(plain, 'fix'), false);
 });

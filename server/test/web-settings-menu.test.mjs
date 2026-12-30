@@ -33,7 +33,7 @@ test('Skills de UX is a state button carrying the BRIEF tooltip', () => {
 test('the project switches are menu-context segmented controls over the tri-state helpers', () => {
   assert.equal((menu.match(/<SegmentedControl/g) ?? []).length, 4); // once per row of PROJECT_ROWS, once each for the theme, the hover delay and the git refresh
   assert.match(menu, /<SegmentedControl context="menu" size="sm"/);
-  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo', 'artifactConfirm']) {
+  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo', 'canvases', 'artifactConfirm']) {
     assert.match(menu, new RegExp(`projectRow\\('${key}'`));
   }
   assert.match(menu, /triToProject\(/);
@@ -79,7 +79,7 @@ test('the language row picks the locale through setLocale, and the project rows 
   assert.match(menu, /get title\(\)/);
   assert.match(menu, /projectRow\('browserQa', 'compass', 'Browser QA'\), \/\/ i18n-ok/);
   assert.match(menu, /projectRow\('demo', 'film', 'Demo'\), \/\/ i18n-ok/);
-  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo', 'artifactConfirm']) {
+  for (const key of ['autoStart', 'approvePlan', 'browserQa', 'fixGaps', 'demo', 'canvases', 'artifactConfirm']) {
     assert.ok(es.topbar.settings.rows[key].title, 'catalog has a title for ' + key);
   }
 });

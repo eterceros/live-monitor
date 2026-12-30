@@ -357,18 +357,8 @@ test('POST /api/projects/:project/base-branch: 404 unknown project, 400 for a mi
   assert.equal((await pub()).baseBranch ?? null, before, 'a refused change wrote nothing');
 });
 
-test('POST …/design sets the mark from a strict boolean and stays in its project', async () => {
-  const before = (await call('GET', '/api/tasks')).body.tasks;
-  assert.equal(before.find((t) => t.project === 'hfs').design, false, 'a legacy task is born off');
-  const on = await call('POST', '/api/projects/hfs/tasks/5/design', { on: true });
-  assert.equal(on.status, 200);
-  assert.equal(on.body.design, true);
-  const { body } = await call('GET', '/api/tasks');
-  assert.equal(body.tasks.find((t) => t.project === 'hfs').design, true);
-  assert.equal(body.tasks.find((t) => t.project === 'docs').design, false, 'the other #5 is untouched');
-  for (const bad of ['true', 1, null, undefined]) {
-    assert.equal((await call('POST', '/api/projects/hfs/tasks/5/design', { on: bad })).status, 400, `refuses ${JSON.stringify(bad)}`);
-  }
-  assert.equal((await call('POST', '/api/projects/hfs/tasks/999/design', { on: true })).status, 404);
-  assert.equal((await call('POST', '/api/projects/hfs/tasks/5/design', { on: false })).body.design, false);
+test('the per-task canvas switch is gone: no route and no field on the card', async () => {
+  assert.equal((await call('POST', '/api/projects/hfs/tasks/5/design', { on: true })).status, 404);
+  const { tasks } = (await call('GET', '/api/tasks')).body;
+  assert.ok(tasks.length > 0 && tasks.every((t) => !('design' in t)));
 });

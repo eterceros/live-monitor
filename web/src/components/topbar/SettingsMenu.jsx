@@ -41,6 +41,7 @@ const PROJECT_ROWS = [
   projectRow('resolveConflicts', 'branch'),
   projectRow('localReady', 'check'),
   projectRow('demo', 'film', 'Demo'), // i18n-ok: a phase name, the same in every language
+  projectRow('canvases', 'layers'),
   projectRow('artifactConfirm', 'palette'),
   projectRow('readComments', 'note'),
   projectRow('applyClearPoints', 'check-circle'),

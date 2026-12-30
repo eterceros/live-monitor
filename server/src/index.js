@@ -21,7 +21,7 @@ import {
   setDemo, demoWanted,
   answerChatPending, setChatPlanMode, setChatSuperuser, stopChatPlan, continueChatPlan,
   answerTaskPending, placeAnswerAttachments, setApprovePlan, decideTaskPlan, approvePlanWanted,
-  fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts, setDesign,
+  fixGapsWanted, setFixGaps, fullTestsWanted, setFullTests, resolveConflictsWanted, setResolveConflicts,
   backfillAgent, agentCalls, stopBackground, startTask, isUserRun, isRunning, isPublishingNow, isStoppable, isStopping, stopTask,
   setPlanChangeApproval, planChangeApprovalOf,
   draftIssueClosing, discardIssueClosing, closeIssueWithoutPr, renameChat, bootstrapRepo, changeBaseBranch, refreshGitNow,
@@ -358,7 +358,6 @@ const publicTask = (t, known = machines()) => {
     qaBusy: Boolean(t.qaBusy),
     // The accessibility check: asked for by its own window (`GET …/a11y`).
     a11y: undefined,
-    design: Boolean(t.design),
     hasWorktree: Boolean(t.worktreePath),
     // A manual task on the one run you started by hand; it stays manual.
     // By key, not by number: issue 12 of another project is another task, and
@@ -1506,13 +1505,6 @@ app.post('/api/projects/:project/tasks/:issue/fix-gaps', withTask((task, req, re
 app.post('/api/projects/:project/tasks/:issue/plan-change-approval', withTask((task, req, res) => {
   try {
     res.json({ planChangeApproval: setPlanChangeApproval(keyOf(task), String(req.body?.mode ?? 'auto')) });
-  } catch (e) {
-    res.status(400).json({ error: e.message });
-  }
-}));
-app.post('/api/projects/:project/tasks/:issue/design', withTask((task, req, res) => {
-  try {
-    res.json({ design: setDesign(keyOf(task), req.body?.on) });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }

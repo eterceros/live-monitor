@@ -83,8 +83,6 @@ export default {
     projectWorking: 'Working',
     projectChat: 'Project chat',
     machineTitle: 'This task’s machine',
-    designChip: 'canvases',
-    designTitle: 'Design canvases on: the automatic phases of this task may use Artifact (Claude Design canvases); whether publishing, uploading or pinning asks for your confirmation is up to the «Confirm Claude Design» setting; deleting is not available to them',
     modelButtonTitle: 'Model, effort and reasoning of this chat',
     messageCount: { one: '{n} message', other: '{n} messages' },
     reopen: 'Reopen',

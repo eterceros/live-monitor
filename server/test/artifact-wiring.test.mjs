@@ -12,13 +12,14 @@ process.env.HFSMON_NO_AUTOSTART = '1';
 let pipeline;
 let store;
 let config;
+let settings;
 before(async () => {
   pipeline = await import('../src/pipeline.js');
   ({ store } = await import('../src/store.js'));
   ({ config } = await import('../src/config.js'));
   // These tests pin the asking gate: «Confirmar Claude Design» on. The board's
   // default (off) is covered by artifact-confirm-off.test.mjs.
-  const { settings } = await import('../src/settings.js');
+  ({ settings } = await import('../src/settings.js'));
   settings.update({ artifactConfirm: true });
 });
 
@@ -59,26 +60,34 @@ test('the hook is an entry of ghGateHooks, behind Bash, with an explicit timeout
   assert.ok(hooks.PreToolUse[ENTRY].timeout > (config.ask?.timeoutMinutes ?? 20) * 60, 'longer than the board\'s own timer');
 });
 
-test('an unattended phase without the mark denies everything, reads included', async () => {
-  const task = freshTask({ title: 'Please publish a canvas', body: 'publish a canvas with Artifact' });
-  for (const phase of ['fix', 'plan', 'gaps', 'triage', 'qa']) {
-    const hooks = pipeline.ghGateHooks(task, phase);
-    assert.equal(decisionOf(await call(hooks, { action: 'list' })), 'deny', `${phase} list`);
-    assert.equal(decisionOf(await call(hooks, { action: 'publish', file_path: 'x.html' })), 'deny', `${phase} publish`);
+test('a project with its canvases off denies everything in every phase and chat, reads included', async () => {
+  settings.updateProject('hfs', { canvases: false });
+  try {
+    const task = freshTask({ title: 'Please publish a canvas', body: 'publish a canvas with Artifact' });
+    for (const phase of ['fix', 'plan', 'gaps', 'triage', 'qa', 'chat']) {
+      const hooks = pipeline.ghGateHooks(task, phase);
+      assert.equal(decisionOf(await call(hooks, { action: 'list' })), 'deny', `${phase} list`);
+      assert.equal(decisionOf(await call(hooks, { action: 'publish', file_path: 'x.html' })), 'deny', `${phase} publish`);
+    }
+  } finally {
+    settings.updateProject('hfs', { canvases: null });
   }
 });
 
-test('with the mark set by a person, a work phase may read; it never reads in triage', async () => {
+test('with no manual step, every phase reads, and so do its subagents', async () => {
   const task = freshTask();
-  pipeline.setDesign(`hfs#${task.issue}`, true);
-  assert.equal(task.design, true);
-  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'list', scope: 'mine' })), 'allow');
-  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix:t1'), { action: 'read' })), 'allow');
-  assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'triage'), { action: 'list' })), 'deny');
+  for (const phase of ['triage', 'advisor', 'plan', 'fix', 'fix:t1', 'gaps', 'qa', 'pr', 'cr', 'chat', 'plan:t1']) {
+    for (const extra of [{}, { agent_id: 'sub1' }]) {
+      const hooks = pipeline.ghGateHooks(task, phase);
+      assert.equal(decisionOf(await call(hooks, { action: 'list', scope: 'mine' }, extra)), 'allow', `${phase} list`);
+      assert.equal(decisionOf(await call(hooks, { action: 'read' }, extra)), 'allow', `${phase} read`);
+    }
+  }
+  assert.equal(task.canvasWarning, null);
 });
 
-test('a marked phase holds a publish on the task and lets it through only on «Sí, publicar»', async () => {
-  const task = freshTask({ design: true });
+test('an unattended phase holds a publish on the task and lets it through only on «Sí, publicar»', async () => {
+  const task = freshTask();
   const hooks = pipeline.ghGateHooks(task, 'fix');
   const held = call(hooks, { action: 'publish', file_path: 'x.html', title: 'T' });
   await until(() => task.pending?.kind === 'question', 'the pending');
@@ -99,8 +108,8 @@ test('a marked phase holds a publish on the task and lets it through only on «S
   assert.equal(decisionOf(await skipped), 'deny');
 });
 
-test('a marked phase denies a held publish when nobody answers in time', async () => {
-  const task = freshTask({ design: true });
+test('an unattended phase denies a held publish when nobody answers in time', async () => {
+  const task = freshTask();
   const saved = config.ask?.timeoutMinutes;
   config.ask = { ...(config.ask ?? {}), timeoutMinutes: 0.001 };
   try {
@@ -112,8 +121,8 @@ test('a marked phase denies a held publish when nobody answers in time', async (
   }
 });
 
-test('a subagent may read lienzos but never publish', async () => {
-  const task = freshTask({ design: true });
+test('with the confirmation on, a subagent may read lienzos but never publish', async () => {
+  const task = freshTask();
   const hooks = pipeline.ghGateHooks(task, 'fix');
   assert.equal(decisionOf(await call(hooks, { action: 'list' }, { agent_id: 'sub1' })), 'allow');
   assert.equal(decisionOf(await call(hooks, { action: 'publish' }, { agent_id: 'sub1' })), 'deny');
@@ -121,7 +130,7 @@ test('a subagent may read lienzos but never publish', async () => {
 });
 
 test('an unknown or missing action asks, and a gate that breaks denies', async () => {
-  const task = freshTask({ design: true });
+  const task = freshTask();
   const hooks = pipeline.ghGateHooks(task, 'fix');
   const held = call(hooks, { action: 'frobnicate' });
   await until(() => task.pending, 'pending for an unknown action');
@@ -204,8 +213,8 @@ test('delete outside plan mode is refused at once in a chat: no question is park
   assert.equal(decisionOf(await held), 'deny');
 });
 
-test('delete is refused at once in a marked unattended phase and in a plan:<id> run', async () => {
-  const task = freshTask({ design: true });
+test('delete is refused at once in an unattended phase and in a plan:<id> run', async () => {
+  const task = freshTask();
   assert.equal(decisionOf(await call(pipeline.ghGateHooks(task, 'fix'), { action: 'delete' })), 'deny');
   assert.ok(!task.pending, 'nothing parked on the task');
   // plan:<id> runs run under bypass even though chat.planMode is true.
@@ -235,16 +244,19 @@ test('delete in a chat in plan mode still asks, a yes is memoized and chatCanUse
   assert.equal((await pipeline.chatCanUseTool(task, chat, live, 'Artifact', input, ctx('other'))).behavior, 'deny');
 });
 
-test('designSessionFor: chats and plan:<id> always, work phases only with the mark, never triage', () => {
-  const marked = { design: true };
-  const plain = { design: false };
-  for (const stage of ['chat', 'plan:t1']) assert.equal(pipeline.designSessionFor(plain, stage), true, stage);
-  for (const stage of ['plan', 'fix', 'fix:t2', 'gaps']) {
-    assert.equal(pipeline.designSessionFor(plain, stage), false, `${stage} plain`);
-    assert.equal(pipeline.designSessionFor(marked, stage), true, `${stage} marked`);
+test('designSessionFor: every stage by default, none when the project says no; a lookup that throws is a no', () => {
+  const task = { project: 'hfs' };
+  const stages = ['chat', 'plan:t1', 'plan', 'fix', 'fix:t2', 'gaps', 'triage', 'advisor', 'qa', 'pr', 'demo', 'cr', 'merge'];
+  for (const stage of stages) assert.equal(pipeline.designSessionFor(task, stage), true, stage);
+  // The old per-task mark decides nothing, either way.
+  assert.equal(pipeline.designSessionFor({ ...task, design: false }, 'fix'), true);
+  settings.updateProject('hfs', { canvases: false });
+  try {
+    for (const stage of stages) assert.equal(pipeline.designSessionFor({ ...task, design: true }, stage), false, `${stage} off`);
+  } finally {
+    settings.updateProject('hfs', { canvases: null });
   }
-  for (const stage of ['triage', 'advisor', 'qa', 'pr', 'demo', 'cr', 'close']) {
-    assert.equal(pipeline.designSessionFor(marked, stage), false, `${stage} never`);
-  }
-  assert.equal(pipeline.designSessionFor({ design: 'true' }, 'fix'), false, 'only the boolean true');
+  const real = settings.canvasesFor;
+  settings.canvasesFor = () => { throw new Error('boom'); };
+  try { assert.equal(pipeline.designSessionFor(task, 'fix'), false); } finally { settings.canvasesFor = real; }
 });

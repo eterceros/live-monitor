@@ -163,7 +163,7 @@ export default function TaskCard({
   onCreateWorktree, onStartStack, onStopStack, onPhone, onStart, onToggleManual,
   onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onAwaiting, onSetMode, onMergeMain, onPush, onMergeHelp, onRewrite = null,
   machines = [], onSetMachine, onQa, onA11y, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal, onCloseIssue,
-  onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign,
+  onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts,
   onSetPlanChangeApproval = null, onStopTask = null,
   onMove, onRetryMove, onDiscardMove, onDeletePlace,
   quota = null, quotaNow = null, onRenewLogin = null, onOpenSettings = null, onAuthorise = null,
@@ -429,7 +429,7 @@ export default function TaskCard({
     onChat, onDemo, onLog, onTimeline, onReady, onReviewer, onRetry, onDeleteWorktree, onCreateWorktree,
     onStartStack, onStopStack, onStart, onToggleManual, onOpenCr, onToggleActiveCr, onDraftCr, onReviewReplies, onIgnoreCr, onStartCr, onSetMode,
     onMergeMain, onPush, onMergeHelp, onRewrite, machines, onSetMachine, onQa, onA11y, onSetBrowserQa, onSetDemo, onAcceptFix, onPublishPr, onPublishLocal,
-    onCloseIssue, onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onMove, onRetryMove,
+    onCloseIssue, onAnswer, onReviewPlan, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onMove, onRetryMove,
     onDiscardMove, onDeletePlace, onRenewLogin, onOpenSettings, onSetPlanChangeApproval, onStopTask,
   };
 
@@ -532,9 +532,6 @@ export default function TaskCard({
           <span className="tc-machine-chip" title={fill(t.runsOn, { machine })}>
             <span className="tc-machine-dot" aria-hidden="true" />{machine}
           </span>
-          {task.design === true && (
-            <Chip tone="violet" icon="palette" title={t.designTitle}>{t.design}</Chip>
-          )}
         </div>
       )}
       {!expanded && <PlacesList task={task} m={m} h={h} />}
@@ -627,6 +624,17 @@ export default function TaskCard({
           <a href={held.url} target="_blank" rel="noreferrer">{fill(strs.card.risk.keptOut, { author: held.author })}</a>
         </p>
       ))}
+      {/* On compact cards too: a session that went on without its canvas must not pass unnoticed. */}
+      {task.canvasWarning && (
+        <p className="tc-line tc-line-warn" title={[task.canvasWarning.tool, task.canvasWarning.reason].filter(Boolean).join(': ')}>
+          <Icon name="alert-triangle" />
+          {/* Its own flex item, so a long reason wraps beside the icon and not under it. */}
+          <span style={{ flex: '1 1 0', minWidth: 0 }}>
+            {fill(t.canvasWarning, { stage: phaseLabel(task.canvasWarning.stage) ?? task.canvasWarning.stage })}
+            {task.canvasWarning.reason && ` · ${String(task.canvasWarning.reason).slice(0, 160)}`}
+          </span>
+        </p>
+      )}
       {rich && busy && activeCr && (
         <p className="tc-line tc-line-live">{fill(t.fixingCr, { author: activeCr.author })}</p>
       )}

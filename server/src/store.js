@@ -1156,8 +1156,8 @@ class Store extends EventEmitter {
       stack: null,
       existingWork: null,
       forced: false,
-      // Set only by a person (setDesign); the Artifact tools in work phases.
-      design: false,
+      // A design canvas a session could not open: { stage, tool, reason, at }.
+      canvasWarning: null,
       creatingWorktree: false,
       issueClosed: false,
       log: [],

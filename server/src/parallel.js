@@ -100,7 +100,31 @@ export const PARALLEL_SCOPE = {
 };
 
 /**
- * The closing rule, applied right behind the parallel block. Fanning out is
+ * What to do with a design canvas, for every phase that is not exempt, chats
+ * included. The tools are there by default, but nothing else asks a session to
+ * use them: tasks built screens without opening the canvas they came from, and
+ * nobody noticed. It sits next to the parallel block because that block sends
+ * sessions to `Explore`, a type the CLI ships without the Artifact tools.
+ *
+ * The `CANVAS_UNAVAILABLE:` line is a contract: the board reads it with
+ * `parseTaggedJson` and shows the reason on the card. JSON on that same line.
+ */
+export const CANVAS_RULE = `
+## Lienzos de diseño
+
+Solo si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
+\`claude.ai\` a un artifact):
+
+- **Ábrelo antes de construir o juzgar lo que describe**, con la herramienta
+  \`Artifact\`. Si no la ves, búscala con \`ToolSearch\`.
+- **Un subagente \`Explore\` o \`Plan\` no puede abrirlo**: no trae esa herramienta.
+  Ábrelo tú y pásale el contenido, o usa \`subagent_type: general-purpose\`.
+- **Si no se puede abrir, dilo; no sigas en silencio.** Añade a tu respuesta final
+  una línea propia, sin bloque de código, con el motivo real (también si el que no
+  pudo fue un subagente): \`CANVAS_UNAVAILABLE: {"why":"qué lienzo y por qué no se abrió"}\``;
+
+/**
+ * The closing rule, applied right behind the canvas rule. Fanning out is
  * not enough: a session that launches subagents (they run in the background by
  * default) and ends its turn on "they are still working" hands the board that
  * sentence as the phase's answer. A prompt asks, it does not guarantee, so this
@@ -119,17 +143,17 @@ export const COLLECT_RULE = `
 
 /**
  * Templates that run with a person in front of them (chats): nobody reads a
- * deliverable off the last message there, so they keep the parallel block alone.
+ * deliverable off the last message there, so they get the parallel block and the canvas rule only.
  * Exempt-from-parallel templates get no rule at all, as before.
  */
 export const COLLECT_EXEMPT = new Set(['chat-rules', 'chat-project-rules']);
 
-/** The text `{{parallel}}` takes in a template: '' for an exempt one. */
+/** The text `{{parallel}}` takes in a template: block, canvas rule, closing rule; '' for an exempt one. */
 export function parallelFor(name) {
   const scope = PARALLEL_SCOPE[name];
   if (scope === undefined) throw new Error(`Plantilla sin ámbito de paralelismo: ${name}`);
   if (scope !== 'edit' && scope !== 'core') return '';
-  const block = scope === 'edit' ? PARALLEL_BLOCK : PARALLEL_CORE;
-  // The blank line keeps the rule's heading off the last bullet of the block.
+  // The blank line keeps each rule's heading off the last bullet before it.
+  const block = `${scope === 'edit' ? PARALLEL_BLOCK : PARALLEL_CORE}\n${CANVAS_RULE}`;
   return COLLECT_EXEMPT.has(name) ? block : `${block}\n${COLLECT_RULE}`;
 }

@@ -182,11 +182,10 @@ test('migración: fixGaps se normaliza a auto/on/off', () => {
   }
 });
 
-test('migración: design es una marca booleana, apagada salvo que sea exactamente true', () => {
-  assert.equal(migrateTask({ issue: 911, state: 'done' }).design, false);
-  assert.equal(migrateTask({ issue: 912, state: 'done', design: 'true' }).design, false);
-  assert.equal(migrateTask({ issue: 913, state: 'done', design: 1 }).design, false);
-  assert.equal(migrateTask({ issue: 914, state: 'done', design: true }).design, true);
+test('migración: la marca de lienzos por tarea desaparece, valga lo que valga', () => {
+  for (const design of [undefined, false, true, 'true']) {
+    assert.equal('design' in migrateTask({ issue: 911, state: 'done', design }), false, String(design));
+  }
   const once = migrateTask({ issue: 915, state: 'done', design: true });
   assert.deepEqual(migrateTask({ ...once }), once, 'idempotent');
 });

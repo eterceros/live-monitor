@@ -8,9 +8,10 @@ import {
 } from '../src/prompts.js';
 import {
   PARALLEL_BLOCK, PARALLEL_CORE, PARALLEL_EDIT, PARALLEL_SCOPE, parallelFor,
-  COLLECT_RULE, COLLECT_EXEMPT,
+  COLLECT_RULE, COLLECT_EXEMPT, CANVAS_RULE,
 } from '../src/parallel.js';
 import { shellRuleFor } from '../src/rules.js';
+import { parseTaggedJson } from '../src/tagged.js';
 
 const DIR = path.join(process.cwd(), 'server', 'prompts');
 
@@ -315,4 +316,24 @@ test('el advisor pide abrir con la cabecera del plan y recibe la regla de recoge
   const out = renderPrompt('advisor', { issueNumber: 1, issueTitle: 't', triageSummary: 's', issueBody: 'b' });
   assert.ok(out.includes(COLLECT_RULE));
   assert.ok(!renderPrompt('chat-rules', VARS['chat-rules']).includes(COLLECT_RULE));
+});
+
+test('the canvas rule reaches every phase that is not exempt, chats included', () => {
+  for (const [name, scope] of Object.entries(PARALLEL_SCOPE)) {
+    const times = parallelFor(name).split(CANVAS_RULE).length - 1;
+    assert.equal(times, typeof scope === 'object' ? 0 : 1, name);
+  }
+  for (const name of ['chat-rules', 'fix', 'plan-task']) {
+    assert.ok(renderPrompt(name, VARS[name]).includes(CANVAS_RULE), `${name} renders it`);
+  }
+});
+
+test('the canvas rule says who can open a canvas and how to report one that would not open', () => {
+  assert.match(CANVAS_RULE, /`Explore` o `Plan` no puede abrirlo/);
+  assert.match(CANVAS_RULE, /subagent_type: general-purpose/);
+  assert.match(CANVAS_RULE, /^Solo si /m, 'a task with no canvas has nothing to do');
+  // The example is what a session copies: the board has to be able to read it.
+  assert.equal(typeof parseTaggedJson(CANVAS_RULE, 'CANVAS_UNAVAILABLE')?.why, 'string');
+  // Every chat turn pays for it.
+  assert.ok(CANVAS_RULE.length < 1000, `the rule is ${CANVAS_RULE.length} long`);
 });

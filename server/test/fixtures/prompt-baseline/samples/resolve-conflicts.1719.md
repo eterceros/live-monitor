@@ -28,6 +28,19 @@ Instrucciones de trabajo:
 - La serie se reserva para lo que necesita de verdad el resultado del paso
   anterior. Todo lo demás, a la vez.
 
+## Lienzos de diseño
+
+Solo si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
+`claude.ai` a un artifact):
+
+- **Ábrelo antes de construir o juzgar lo que describe**, con la herramienta
+  `Artifact`. Si no la ves, búscala con `ToolSearch`.
+- **Un subagente `Explore` o `Plan` no puede abrirlo**: no trae esa herramienta.
+  Ábrelo tú y pásale el contenido, o usa `subagent_type: general-purpose`.
+- **Si no se puede abrir, dilo; no sigas en silencio.** Añade a tu respuesta final
+  una línea propia, sin bloque de código, con el motivo real (también si el que no
+  pudo fue un subagente): `CANVAS_UNAVAILABLE: {"why":"qué lienzo y por qué no se abrió"}`
+
 ## Antes de tu respuesta final: recoge todo
 
 - **Subagentes en primer plano.** Lánzalos con `run_in_background: false`: tu

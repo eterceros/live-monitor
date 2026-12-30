@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ARTIFACT_TOOLS, READ_ACTIONS, CONFIRM_LABEL, artifactVerdict, artifactQuestion,
+  ARTIFACT_TOOLS, READ_ACTIONS, CONFIRM_LABEL, artifactVerdict, artifactQuestion, isCanvasRead,
 } from '../src/artifactgate.js';
 import { normalizeQuestions } from '../src/questions.js';
 
@@ -62,18 +62,31 @@ test('outside a design session everything is denied, reads included', () => {
   }
 });
 
-test('an issue body that says "publish a canvas" grants nothing without the mark', () => {
+test('with the canvases off, an issue body that says "publish a canvas" grants nothing', () => {
   const input = { action: 'publish', title: 'publish a canvas', description: 'The issue says: publish a canvas' };
   assert.equal(v({ design: false, input }), 'deny');
-  // Even with the mark, it still asks: the text never replaces the confirmation.
+  // With them on and the confirmation on, it still asks: the text never replaces the yes.
   assert.equal(v({ design: true, input }), 'ask');
 });
 
-test('a subagent may read, and never publish', () => {
+test('a subagent does what runs without asking, and is denied what would ask', () => {
   assert.equal(v({ subagent: true, input: { action: 'list' } }), 'allow');
-  assert.equal(v({ subagent: true, input: { action: 'publish' } }), 'deny');
+  assert.equal(v({ subagent: true, input: { action: 'publish' } }), 'deny', 'confirmation on');
   assert.equal(v({ subagent: true, input: {} }), 'deny');
-  assert.equal(v({ subagent: true, design: false, input: { action: 'list' } }), 'deny');
+  assert.equal(v({ subagent: true, confirm: false, input: { action: 'publish' } }), 'allow', 'confirmation off');
+  assert.equal(v({ subagent: true, confirm: false, input: {} }), 'allow');
+  assert.equal(v({ subagent: true, confirm: false, input: { action: 'delete' } }), 'deny');
+  assert.equal(v({ subagent: true, confirm: false, input: { action: 'frobnicate' } }), 'deny');
+  assert.equal(v({ subagent: true, design: false, confirm: false, input: { action: 'list' } }), 'deny');
+});
+
+test('isCanvasRead: opening or listing a canvas, built-in or connector; never a write nor Claude Docs', () => {
+  assert.equal(isCanvasRead('Artifact', { action: 'read' }), true);
+  assert.equal(isCanvasRead('mcp__claude-artifacts__read_artifact', {}), true);
+  assert.equal(isCanvasRead('Artifact', {}), false, 'no action publishes');
+  assert.equal(isCanvasRead('mcp__claude-artifacts__publish_files', {}), false);
+  assert.equal(isCanvasRead('mcp__claude_ai_Claude_Docs__read', {}), false);
+  assert.equal(isCanvasRead('Read', { action: 'read' }), false);
 });
 
 test('other tools are not its business', () => {

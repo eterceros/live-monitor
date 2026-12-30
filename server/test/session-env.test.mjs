@@ -122,6 +122,7 @@ test('design pone el entrypoint de VS Code; sin design no hay ninguno, ni uno he
     assert.equal(sessionOptions({ cwd: '/x', model: 'm' }).env.CLAUDE_CODE_ENTRYPOINT, undefined);
     assert.equal(sessionOptions({ cwd: '/x', model: 'm', design: false }).env.CLAUDE_CODE_ENTRYPOINT, undefined);
     assert.equal(sessionOptions({ cwd: '/x', model: 'm', design: true }).env.CLAUDE_CODE_ENTRYPOINT, 'claude-vscode');
+    assert.equal(sessionOptions({ cwd: '/x', model: 'm', design: true, tools: ['Read'] }).env.CLAUDE_CODE_ENTRYPOINT, undefined, 'una lista de herramientas cerrada nunca los lleva');
     process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-vscode';
     assert.equal(sessionOptions({ cwd: '/x', model: 'm' }).env.CLAUDE_CODE_ENTRYPOINT, undefined, 'un valor heredado se borra');
     assert.equal(sessionOptions({ cwd: '/x', model: 'm', design: 'yes' }).env.CLAUDE_CODE_ENTRYPOINT, undefined, 'solo true estricto');

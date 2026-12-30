@@ -82,6 +82,7 @@ const OVERRIDABLE = {
   resolveConflicts: (value) => Boolean(value),
   demo: (value) => Boolean(value),
   artifactConfirm: (value) => Boolean(value),
+  canvases: (value) => Boolean(value),
   readComments: (value) => Boolean(value),
   commentAuthors: (value) => commentAuthorList(value),
   qaPhone: (value) => Boolean(value),
@@ -105,7 +106,7 @@ function commentAuthorList(value) {
 }
 
 /** A stable order to apply a project patch in, so a rejected patch fails the same way twice. */
-const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'readComments', 'commentAuthors', 'applyClearPoints', 'qaPhone', 'localReady'];
+const OVERRIDE_ORDER = ['defaultMachine', 'pollIntervalMinutes', 'gitRefreshSeconds', 'autoStart', 'browserQa', 'approvePlan', 'fixGaps', 'fullTests', 'resolveConflicts', 'demo', 'artifactConfirm', 'canvases', 'readComments', 'commentAuthors', 'applyClearPoints', 'qaPhone', 'localReady'];
 
 /** The session roles whose model and effort the board can override. */
 export const TUNING_ROLES = Object.freeze(['triage', 'advisor', 'plan', 'fix', 'pr', 'demo', 'reply', 'chat', 'qa', 'qaPlan', 'comments', 'decide']);
@@ -290,6 +291,9 @@ class Settings extends EventEmitter {
       // publish». Off: it runs. Deleting still asks; a canvas only in chat plan
       // mode (artifactgate.js).
       artifactConfirm: false,
+      // Whether the sessions of every task and chat get the design canvas tools
+      // (Claude Design). On: nothing to remember per task; a project may turn it off.
+      canvases: true,
       // Whether a Browser QA that passed is replayed, without a model, on a
       // phone (qareplay.js). Off, the panel's button still does it.
       qaPhone: false,
@@ -389,6 +393,7 @@ class Settings extends EventEmitter {
   get resolveConflicts() { return this.values.resolveConflicts !== false; }
   get demo() { return this.values.demo !== false; }
   get artifactConfirm() { return this.values.artifactConfirm === true; }
+  get canvases() { return this.values.canvases !== false; }
 
   get maxActiveTasks() { return this.values.maxActiveTasks; }
   get pollIntervalMinutes() { return this.values.pollIntervalMinutes; }
@@ -451,6 +456,9 @@ class Settings extends EventEmitter {
 
   /** {@link Settings#artifactConfirm} for one project: off unless it says otherwise. */
   artifactConfirmFor(id) { return this.valueFor(id, 'artifactConfirm') === true; }
+
+  /** {@link Settings#canvases} for one project: on unless it says otherwise. */
+  canvasesFor(id) { return this.valueFor(id, 'canvases') !== false; }
 
   /** Whether a passed Browser QA is also captured on a phone: off unless it says otherwise. */
   qaPhoneFor(id) { return this.valueFor(id, 'qaPhone') === true; }
@@ -570,6 +578,7 @@ class Settings extends EventEmitter {
     if (patch.resolveConflicts !== undefined) this.values.resolveConflicts = OVERRIDABLE.resolveConflicts(patch.resolveConflicts);
     if (patch.demo !== undefined) this.values.demo = OVERRIDABLE.demo(patch.demo);
     if (patch.artifactConfirm !== undefined) this.values.artifactConfirm = OVERRIDABLE.artifactConfirm(patch.artifactConfirm);
+    if (patch.canvases !== undefined) this.values.canvases = OVERRIDABLE.canvases(patch.canvases);
     if (patch.qaPhone !== undefined) this.values.qaPhone = OVERRIDABLE.qaPhone(patch.qaPhone);
     if (patch.applyClearPoints !== undefined) this.values.applyClearPoints = OVERRIDABLE.applyClearPoints(patch.applyClearPoints);
     if (patch.localReady !== undefined) this.values.localReady = OVERRIDABLE.localReady(patch.localReady);

@@ -141,7 +141,7 @@ export function taskTriState(task, key) {
  * Keys that are on unless the value is explicitly `false`; the rest (approvePlan,
  * fixGaps, fullTests, artifactConfirm, applyClearPoints, qaPhone) are on only when exactly `true`.
  */
-const DEFAULT_ON = new Set(['autoStart', 'browserQa', 'demo', 'resolveConflicts']);
+const DEFAULT_ON = new Set(['autoStart', 'browserQa', 'demo', 'resolveConflicts', 'canvases']);
 
 const isOn = (key, v) => (DEFAULT_ON.has(key) ? v !== false : v === true);
 
@@ -150,7 +150,7 @@ const isOn = (key, v) => (DEFAULT_ON.has(key) ? v !== false : v === true);
  *
  * @param {object|undefined} own `settings.projects[activeProject] ?? {}`
  * @param {object|undefined} settings the board's flat settings
- * @param {string} key autoStart | browserQa | demo | approvePlan | fixGaps | fullTests | resolveConflicts | artifactConfirm | applyClearPoints
+ * @param {string} key autoStart | browserQa | demo | approvePlan | fixGaps | fullTests | resolveConflicts | canvases | artifactConfirm | applyClearPoints
  * @param {boolean} hasProject with no active project the flat value is edited, so there is no `auto`
  * @returns {{ value: 'on'|'off'|'auto', effective: boolean, source: string }}
  */

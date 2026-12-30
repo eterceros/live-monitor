@@ -2,8 +2,8 @@
 //
 // Pure on purpose, like installgate.js: it reads no store and no config, because
 // a gate that can throw on a lookup is a gate with a hole in it. The wiring
-// (a `PreToolUse` hook in pipeline.js) decides `design` — whether this session
-// is a design session — and parks the confirmation; this module only judges.
+// (a `PreToolUse` hook in pipeline.js) decides `design` — whether the project
+// has its canvases on, the default — and parks the confirmation; this module only judges.
 //
 // It fails closed, the opposite of the `gh` gate: an action it does not know
 // asks a person first. What passes without asking is a known read, and — when
@@ -12,7 +12,7 @@
 // The wiring passes that setting in as `confirm`.
 
 // `ArtifactCheck` (verify / preview a page) only reads, but it is a design tool
-// all the same: outside a design session it is denied like the others.
+// all the same: with the canvases off it is denied like the others.
 export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck'];
 
 // Actions that only read, as the three tools really name them (measured, ADR-0082):
@@ -67,8 +67,8 @@ export const CONNECTOR_WRITES = [
 
 // The Claude Docs connector (documents in the person's account) is judged by the
 // same rules, because a document written or deleted is as hard to take back as a
-// canvas. Two differences: it is not a design tool, so a session without the
-// design mark keeps it (the verdict skips the design check for it); and `delete`
+// canvas. Two differences: it is not a design tool, so a project with its
+// canvases off keeps it (the verdict skips the design check for it); and `delete`
 // asks always — also a `batch` that carries anything but create, update or read
 // (its members have a `verb`, and a `delete` member would pass as a write).
 // `export` only returns one tab inline, so it reads.
@@ -84,6 +84,12 @@ export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|Artifa
 
 const connectorName = (tool) => CONNECTOR_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
 const docsName = (tool) => DOCS_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
+
+/** A canvas tool: built-in or connector. Claude Docs is gated too, but it is not one. */
+export const isCanvasTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null;
+
+/** Whether this call opens or looks up a canvas, as opposed to changing one. */
+export const isCanvasRead = (tool, input) => isCanvasTool(tool) && READ_ACTIONS.includes(callAction(tool, input));
 
 export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null || docsName(tool) !== null;
 
@@ -110,8 +116,10 @@ function callAction(tool, input) {
 
 /**
  * @param {{ tool: string, input?: object, design: boolean, subagent?: boolean, planMode?: boolean, confirm?: boolean }} args
- *   `design` is true only when the session was launched as a design session;
- *   it must never be derived from issue or plan text. `planMode` is true only
+ *   `design` is true when the project has its canvases on (the `canvases`
+ *   setting); it must never be derived from issue or plan text. A `subagent`
+ *   does what the main thread does without asking; what would need a person's
+ *   yes it is denied, because its question would have nobody waiting for it. `planMode` is true only
  *   when the session really runs under the CLI's plan permission mode: that is
  *   the one place where `Artifact` `delete` can be confirmed (measured, ADR-0082);
  *   anywhere else the CLI refuses it whatever the person answers, so it is denied
@@ -124,21 +132,21 @@ function callAction(tool, input) {
 export function artifactVerdict({ tool, input, design, subagent = false, planMode = false, confirm = true } = {}) {
   if (!isArtifactTool(tool)) return { decision: 'allow', reason: 'not an Artifact tool' };
   if (design !== true && docsName(tool) === null) {
-    return { decision: 'deny', reason: 'Esta sesión no es una sesión de diseño: las herramientas Artifact no están disponibles aquí.' };
+    return { decision: 'deny', reason: 'Los lienzos de diseño están apagados en los ajustes de este proyecto: las herramientas Artifact no están disponibles aquí.' };
   }
   const action = callAction(tool, input);
   if (action !== null && READ_ACTIONS.includes(action)) {
     return { decision: 'allow', reason: `${tool} ${action} solo lee` };
   }
   const what = action === null ? 'sin acción (publica por omisión)' : action;
-  if (subagent) {
-    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos y documentos; ${tool} ${what} lo hace el hilo principal.` };
-  }
   if (tool === 'Artifact' && action === 'delete' && planMode !== true) {
     return { decision: 'deny', reason: DELETE_UNAVAILABLE };
   }
   if (confirm === false && (action === null || WRITE_ACTIONS.includes(action))) {
     return { decision: 'allow', auto: true, reason: `${tool} ${what}: «Confirmar Claude Design» está apagado, no se pregunta` };
+  }
+  if (subagent) {
+    return { decision: 'deny', reason: `${tool} ${what} necesita que una persona lo confirme y un subagente no puede preguntar: lo hace el hilo principal.` };
   }
   return { decision: 'ask', reason: `${tool} ${what} publica, cambia o borra: hace falta que una persona lo confirme.` };
 }

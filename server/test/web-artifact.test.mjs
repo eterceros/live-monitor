@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import es from '../../web/src/i18n/strings/es.js';
 const E = (p) => { const v = p.split('.').reduce((o, k) => o?.[k], es); assert.equal(typeof v, 'string', `missing es key ${p}`); return v; };
 
-// No web test runner: the design toggle's wiring and the Artifact links are
-// pinned by reading the sources as text, like web-card-settings.test.mjs does.
-// The toggle on the card itself is pinned by web-artifact-card.test.mjs.
+// No web test runner: the Artifact links are pinned by reading the
+// sources as text, like web-card-settings.test.mjs does. The card's canvas
+// warning is pinned by web-artifact-card.test.mjs.
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/src');
 const read = (rel) => fs.readFileSync(path.join(WEB, rel), 'utf8');
 const api = read('api.js');
@@ -17,12 +17,9 @@ const activity = read('components/ActivityGroup.jsx');
 const css = read('styles/activity.css');
 const publishQuestion = read('publishQuestion.js');
 
-test('api.setDesign posts {on} to the design route of the task', () => {
-  assert.match(api, /setDesign: \(project, issue, on\) => send\(`\$\{T\(project, issue\)\}\/design`, \{ on \}\)/);
-});
-
-test('App wires onSetDesign to api.setDesign for the active project', () => {
-  assert.match(app, /onSetDesign=\{\(issue, on\) => api\.setDesign\(activeProject, issue, on\)\.catch\(say\)\}/);
+test('no per-task canvas switch is left in the api or the App', () => {
+  assert.doesNotMatch(api, /\bsetDesign\b/);
+  assert.doesNotMatch(app, /onSetDesign/);
 });
 
 test('Artifact links render as canvas cards outside the row button, visible without opening', () => {
