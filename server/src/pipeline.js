@@ -9013,6 +9013,15 @@ function chatPlanHost(task, chat, live) {
     if (!activity) return;
     for (const changed of applyToTrees(activity, [], ev)) store.updateChat(task, chat, activity, changed);
   };
+  /** The events of one session of task `t`, hung under its item `id` of the tree. */
+  const sessionEvents = (t, id) => {
+    const watchCanvases = canvasWatcher(task, `plan:${t.id}`);
+    return (ev) => {
+      watchCanvases(ev);
+      if (ev.kind === 'text' && !ev.parentId) emit({ kind: 'text', text: ev.text, parentId: id });
+      else if (['tool', 'tool_end', 'progress', 'text'].includes(ev.kind)) emit({ ...ev, parentId: ev.parentId ?? id });
+    };
+  };
   const itemId = (t, attempt) => `plan:${t.id}${attempt > 1 ? `#${attempt}` : ''}`;
   const planMessage = () => chat.messages.find((m) => m.role === 'plan' && m.record?.id === chat.plan?.id) ?? null;
   const onChange = () => {
@@ -9103,10 +9112,7 @@ function chatPlanHost(task, chat, live) {
         hooks: ghGateHooks(task, `plan:${t.id}`, { chat, live }),
         mcpServers: mcpServers(t),
         onQuery: (q) => live.planRuns.set(t.id, q),
-        onEvent: (ev) => {
-          if (ev.kind === 'text' && !ev.parentId) emit({ kind: 'text', text: ev.text, parentId: id });
-          else if (['tool', 'tool_end', 'progress', 'text'].includes(ev.kind)) emit({ ...ev, parentId: ev.parentId ?? id });
-        },
+        onEvent: sessionEvents(t, id),
         prompt,
       });
       live.planRuns.delete(t.id);
@@ -9129,10 +9135,7 @@ function chatPlanHost(task, chat, live) {
         hooks: ghGateHooks(task, `plan:${t.id}`, { chat, live }),
         mcpServers: mcpServers(t),
         onQuery: (q) => live.planRuns.set(t.id, q),
-        onEvent: (ev) => {
-          if (ev.kind === 'text' && !ev.parentId) emit({ kind: 'text', text: ev.text, parentId: id });
-          else if (['tool', 'tool_end', 'progress', 'text'].includes(ev.kind)) emit({ ...ev, parentId: ev.parentId ?? id });
-        },
+        onEvent: sessionEvents(t, id),
         prompt: repairPromptFor(task, machine, `plan:${t.id}`, t, false),
       });
       live.planRuns.delete(t.id);
@@ -9344,34 +9347,43 @@ function noteCanvasWarning(task, stage, { tool = null, reason, log = true }) {
 }
 
 /**
- * Reads a session's events for a canvas it could not open: the tools are not
- * there, a read failed, or the session (or a subagent of it) said so with a
- * `CANVAS_UNAVAILABLE: {"why":"…"}` line. `reads` holds the reads in flight,
- * call id → tool. The same tool reading fine later in the stage clears its warning.
+ * A listener for one session's events that notices a canvas it could not open: a
+ * read failed, or the session (or a subagent of it) said so with a
+ * `CANVAS_UNAVAILABLE: {"why":"…"}` line. The same tool reading fine later in
+ * the stage clears its warning.
+ *
+ * A session without the tools only leaves a log line, once: most tasks need no
+ * canvas, and one that does says so with that line.
  */
-function watchCanvases(task, stage, reads, ev) {
-  if (ev.kind === 'init') {
-    if (ev.canvasTools === false && designSessionFor(task, stage)) noteCanvasWarning(task, stage, { reason: CANVASES_ABSENT });
-  } else if (ev.kind === 'text') {
-    if (!new RegExp(`^[ \\t]*${CANVAS_TAG}:`, 'm').test(ev.text ?? '')) return;
-    const why = String(parseTaggedJson(ev.text, CANVAS_TAG)?.why ?? '').trim();
-    // The prompt's own example, quoted back, says nothing.
-    if (why && !CANVAS_RULE.includes(`"why":"${why}"`)) noteCanvasWarning(task, stage, { reason: why });
-  } else if (ev.kind === 'tool') {
-    if (isCanvasRead(ev.name, ev.args)) reads.set(ev.id, ev.name);
-  } else if (ev.kind === 'tool_end' && reads.has(ev.id)) {
-    const tool = reads.get(ev.id);
-    reads.delete(ev.id);
-    const now = task.canvasWarning;
-    if (ev.ok === false) {
-      // A read the gate denied is already on the card, with this same reason.
-      if (now?.tool === tool && String(ev.output ?? '').includes(now.reason)) return;
-      noteCanvasWarning(task, stage, { tool, reason: ev.output || 'the call failed' });
-    } else if (now?.tool === tool && now.stage === stage) {
-      task.canvasWarning = null;
-      store.touch(task);
+function canvasWatcher(task, stage) {
+  const reads = new Map();   // reads in flight, call id → tool
+  let absentLogged = false;
+  return (ev) => {
+    if (ev.kind === 'init') {
+      if (ev.canvasTools !== false || absentLogged || !designSessionFor(task, stage)) return;
+      absentLogged = true;
+      store.addLog(task, stage, CANVASES_ABSENT);
+    } else if (ev.kind === 'text') {
+      if (!new RegExp(`^[ \\t]*${CANVAS_TAG}:`, 'm').test(ev.text ?? '')) return;
+      const why = String(parseTaggedJson(ev.text, CANVAS_TAG)?.why ?? '').trim();
+      // The prompt's own example, quoted back, says nothing.
+      if (why && !CANVAS_RULE.includes(`"why":"${why}"`)) noteCanvasWarning(task, stage, { reason: why });
+    } else if (ev.kind === 'tool') {
+      if (isCanvasRead(ev.name, ev.args)) reads.set(ev.id, ev.name);
+    } else if (ev.kind === 'tool_end' && reads.has(ev.id)) {
+      const tool = reads.get(ev.id);
+      reads.delete(ev.id);
+      const now = task.canvasWarning;
+      if (ev.ok === false) {
+        // A read the gate denied is already on the card, with this same reason.
+        if (now?.tool === tool && String(ev.output ?? '').includes(now.reason)) return;
+        noteCanvasWarning(task, stage, { tool, reason: ev.output || 'the call failed' });
+      } else if (now?.tool === tool && now.stage === stage) {
+        task.canvasWarning = null;
+        store.touch(task);
+      }
     }
-  }
+  };
 }
 
 /**
@@ -10182,7 +10194,7 @@ export async function stopBackground(issue, chatId, itemId) {
 
 /** What the session says, turned into what the panel shows. */
 function onChatEvent(task, chat, live, ev) {
-  watchCanvases(task, 'chat', live.canvasReads ??= new Map(), ev);
+  (live.canvasWatch ??= canvasWatcher(task, 'chat'))(ev);
   switch (ev.kind) {
     case 'turn_start':
       chat.busy = true;
@@ -13070,9 +13082,9 @@ export const claudeLoggerOf = (task, phase) => claudeLogger(task, phase);
 export const markAuthFailureOf = (task) => markAuthFailure(task);
 
 function claudeLogger(task, phase) {
-  const canvasReads = new Map();
+  const watchCanvases = canvasWatcher(task, phase);
   return (ev) => {
-    watchCanvases(task, phase, canvasReads, ev);
+    watchCanvases(ev);
     switch (ev.kind) {
       case 'auth': authFailed.set(task, ev.machine ?? task.machine ?? 'local'); break;
       case 'init':

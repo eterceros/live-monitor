@@ -3,12 +3,14 @@
 import './isolate.mjs';
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { tempDir } from './teardown.mjs';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
 
 const { settings } = await import('../src/settings.js');
 const { store } = await import('../src/store.js');
 const { claudeHooks, dispatch, runClaude } = await import('../src/claude.js');
+const { newPlanRecord } = await import('../src/planexec.js');
 const { CANVAS_RULE } = await import('../src/parallel.js');
 let pipeline;
 before(async () => { pipeline = await import('../src/pipeline.js'); });
@@ -140,9 +142,44 @@ test('init: whether the canvas tools are there, and silence when it cannot be to
   assert.equal(seen({}), null);
   assert.equal(seen({ tools: ['Read'] }, { canvases: false }), null, 'a session that was not meant to have them');
   assert.equal(seen({ tools: ['Bash'], mcp_servers: [{ name: 'claude-artifacts', status: 'pending' }] }), null, 'still connecting');
+});
+
+test('a session without the tools is one log line, not a warning: the card warns when a canvas was needed', () => {
   const task = born();
-  pipeline.claudeLoggerOf(task, 'qa')({ kind: 'init', model: 'm', canvasTools: false });
-  assert.match(task.canvasWarning.reason, /without the design canvas tools/);
+  const log = pipeline.claudeLoggerOf(task, 'qa');
+  const absent = () => task.log.filter((l) => /without the design canvas tools/.test(l.line)).length;
+  log({ kind: 'init', model: 'm', canvasTools: false });
+  log({ kind: 'init', model: 'm', canvasTools: false });
+  assert.equal(absent(), 1, 'once per session');
+  assert.equal(task.canvasWarning, null);
+  log({ kind: 'text', text: 'CANVAS_UNAVAILABLE: {"why":"no canvas tools here"}' });
+  assert.equal(task.canvasWarning.reason, 'no canvas tools here');
+});
+
+test('the sessions of a plan run from a chat warn too: a task, its repair turn and their subagents', async () => {
+  const task = born();
+  task.worktreePath = tempDir('hfsmon-canvas-');
+  const chat = task.chats[0];
+  const record = newPlanRecord({ id: 'p1', tasks: [{ id: 't1', what: 'x', files: ['a.txt'], dependsOn: [], check: 'false' }], waves: [['t1']] });
+  record.status = 'running';
+  chat.plan = record;
+  const t = record.tasks[0];
+  const host = pipeline.planHostsForTest.chatPlanHost(task, chat, pipeline.liveEntryOf(task, chat));
+  const previous = pipeline.fixHooks.runClaude;
+  let events;
+  pipeline.fixHooks.runClaude = async (options) => { events.forEach(options.onEvent); return { ok: true, sessionId: 's1' }; };
+  try {
+    events = [{ kind: 'tool', id: 'r1', name: READ, input: '', args: {} }, { kind: 'tool_end', id: 'r1', ok: false, output: 'not found' }];
+    await host.runSession({ task: t, attempt: 1, resume: null, fork: false });
+    assert.deepEqual({ ...task.canvasWarning, at: null }, { stage: 'plan:t1', tool: READ, reason: 'not found', at: null });
+    task.canvasWarning = null;
+    Object.assign(t, { sessionId: 's1', attempts: 2, lastFailure: { kind: 'check', output: 'boom', signature: 'boom', fingerprint: 'f' } });
+    events = [{ kind: 'text', parentId: 'sub', text: 'CANVAS_UNAVAILABLE: {"why":"private"}' }];
+    await host.repair(t);
+    assert.deepEqual({ ...task.canvasWarning, at: null }, { stage: 'plan:t1', tool: null, reason: 'private', at: null });
+  } finally {
+    pipeline.fixHooks.runClaude = previous;
+  }
 });
 
 test('a new run and a new cycle start without the last one\'s warning', async () => {
