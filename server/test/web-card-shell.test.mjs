@@ -59,10 +59,9 @@ test('la cerrada pinta el pie con la acción principal y Chat; en curso solo Cha
   assert.match(card, /\{compact \|\| park \? <ChatButton task=\{task\} m=\{m\} h=\{h\} \/>/);
 });
 
-test('the «lienzos» chip shows only for a task with Lienzos de diseño on', () => {
-  assert.equal(es.board.card.design, 'lienzos');
-  assert.match(card, /\{task\.design === true && \(\n\s+<Chip tone="violet" icon="palette"[^>]*>\{t\.design\}<\/Chip>/);
-  assert.equal((card.match(/>\{t\.design\}</g) ?? []).length, 1);
+test('the «lienzos» chip is gone: every session has the canvases', () => {
+  assert.equal('design' in es.board.card, false);
+  assert.doesNotMatch(card, /icon="palette"/);
 });
 
 test('Código y PR and Entorno share a tc-pair wrapper, in group order', () => {

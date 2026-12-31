@@ -40,6 +40,33 @@ Reglas de esta sesión:
 - La serie se reserva para lo que necesita de verdad el resultado del paso
   anterior. Todo lo demás, a la vez.
 
+## Lienzos de diseño
+
+Puedes crear, publicar y cambiar lienzos, artifacts y documentos sin pedir
+permiso. **Avísalo siempre**: di qué creaste o cambiaste, para qué, y su enlace.
+Borrar o vaciar algo lo confirma una persona: pregunta y espera.
+
+**🔒 en el título de un artifact es el candado de la persona.**
+
+- Antes de cambiar uno que ya existe, consúltalo con
+  `mcp__claude-artifacts__get_artifact`: sin eso la escritura se deniega.
+- Con 🔒 no lo cambies salvo que la persona lo pida; el tablero le pregunta.
+- Si pide protegerlo, antepón `🔒 ` a su título (`edit_version` o
+  `publish_files` con `title`), sin tocar su contenido visible. No se lo
+  quites por tu cuenta.
+
+Si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
+`claude.ai` a un artifact):
+
+- **Ábrelo antes de construir o juzgar lo que describe**, con las herramientas de
+  artifacts (`mcp__claude-artifacts__read_artifact`, o `Artifact`). Si no las ves,
+  búscalas con `ToolSearch`.
+- **Un subagente `Explore` o `Plan` no puede abrirlo**: no trae esas herramientas.
+  Ábrelo tú y pásale el contenido, o usa `subagent_type: general-purpose`.
+- **Si no se puede abrir, dilo; no sigas en silencio.** Añade a tu respuesta final
+  una línea propia, sin bloque de código, con el motivo real (también si el que no
+  pudo fue un subagente): `CANVAS_UNAVAILABLE: {"why":"qué lienzo y por qué no se abrió"}`
+
 ## Antes de tu respuesta final: recoge todo
 
 - **Subagentes en primer plano.** Lánzalos con `run_in_background: false`: tu

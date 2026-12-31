@@ -267,7 +267,6 @@ export const api = {
   setFixGaps: (project, issue, mode) => send(`${T(project, issue)}/fix-gaps`, { mode }),
   setFullTests: (project, issue, mode) => send(`${T(project, issue)}/full-tests`, { mode }),
   setResolveConflicts: (project, issue, mode) => send(`${T(project, issue)}/resolve-conflicts`, { mode }),
-  setDesign: (project, issue, on) => send(`${T(project, issue)}/design`, { on }),
   setPlanChangeApproval: (project, issue, mode) => send(`${T(project, issue)}/plan-change-approval`, { mode }),
   // Model and effort per role, for the board's «Modelos» section.
   tuning: () => get('/api/tuning'),

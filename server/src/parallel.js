@@ -100,7 +100,45 @@ export const PARALLEL_SCOPE = {
 };
 
 /**
- * The closing rule, applied right behind the parallel block. Fanning out is
+ * What to do with a design canvas, for every phase that is not exempt, chats
+ * included. The tools are there by default, but nothing else asks a session to
+ * use them: tasks built screens without opening the canvas they came from, and
+ * nobody noticed. It sits next to the parallel block because that block sends
+ * sessions to `Explore`, a type the CLI ships without the Artifact tools.
+ *
+ * The `CANVAS_UNAVAILABLE:` line is a contract: the board reads it with
+ * `parseTaggedJson` and shows the reason on the card. JSON on that same line.
+ */
+export const CANVAS_RULE = `
+## Lienzos de diseño
+
+Puedes crear, publicar y cambiar lienzos, artifacts y documentos sin pedir
+permiso. **Avísalo siempre**: di qué creaste o cambiaste, para qué, y su enlace.
+Borrar o vaciar algo lo confirma una persona: pregunta y espera.
+
+**🔒 en el título de un artifact es el candado de la persona.**
+
+- Antes de cambiar uno que ya existe, consúltalo con
+  \`mcp__claude-artifacts__get_artifact\`: sin eso la escritura se deniega.
+- Con 🔒 no lo cambies salvo que la persona lo pida; el tablero le pregunta.
+- Si pide protegerlo, antepón \`🔒 \` a su título (\`edit_version\` o
+  \`publish_files\` con \`title\`), sin tocar su contenido visible. No se lo
+  quites por tu cuenta.
+
+Si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
+\`claude.ai\` a un artifact):
+
+- **Ábrelo antes de construir o juzgar lo que describe**, con las herramientas de
+  artifacts (\`mcp__claude-artifacts__read_artifact\`, o \`Artifact\`). Si no las ves,
+  búscalas con \`ToolSearch\`.
+- **Un subagente \`Explore\` o \`Plan\` no puede abrirlo**: no trae esas herramientas.
+  Ábrelo tú y pásale el contenido, o usa \`subagent_type: general-purpose\`.
+- **Si no se puede abrir, dilo; no sigas en silencio.** Añade a tu respuesta final
+  una línea propia, sin bloque de código, con el motivo real (también si el que no
+  pudo fue un subagente): \`CANVAS_UNAVAILABLE: {"why":"qué lienzo y por qué no se abrió"}\``;
+
+/**
+ * The closing rule, applied right behind the canvas rule. Fanning out is
  * not enough: a session that launches subagents (they run in the background by
  * default) and ends its turn on "they are still working" hands the board that
  * sentence as the phase's answer. A prompt asks, it does not guarantee, so this
@@ -119,17 +157,17 @@ export const COLLECT_RULE = `
 
 /**
  * Templates that run with a person in front of them (chats): nobody reads a
- * deliverable off the last message there, so they keep the parallel block alone.
+ * deliverable off the last message there, so they get the parallel block and the canvas rule only.
  * Exempt-from-parallel templates get no rule at all, as before.
  */
 export const COLLECT_EXEMPT = new Set(['chat-rules', 'chat-project-rules']);
 
-/** The text `{{parallel}}` takes in a template: '' for an exempt one. */
+/** The text `{{parallel}}` takes in a template: block, canvas rule, closing rule; '' for an exempt one. */
 export function parallelFor(name) {
   const scope = PARALLEL_SCOPE[name];
   if (scope === undefined) throw new Error(`Plantilla sin ámbito de paralelismo: ${name}`);
   if (scope !== 'edit' && scope !== 'core') return '';
-  const block = scope === 'edit' ? PARALLEL_BLOCK : PARALLEL_CORE;
-  // The blank line keeps the rule's heading off the last bullet of the block.
+  // The blank line keeps each rule's heading off the last bullet before it.
+  const block = `${scope === 'edit' ? PARALLEL_BLOCK : PARALLEL_CORE}\n${CANVAS_RULE}`;
   return COLLECT_EXEMPT.has(name) ? block : `${block}\n${COLLECT_RULE}`;
 }

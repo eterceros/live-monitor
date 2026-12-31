@@ -203,8 +203,8 @@ export function migrateTask(task) {
   // Resolving conflicts on its own arrived later: older tasks follow the project.
   if (!['auto', 'on', 'off'].includes(task.resolveConflicts)) task.resolveConflicts = 'auto';
   if (task.conflictRun === undefined) task.conflictRun = null;
-  // Design mark: a person's switch, off unless it is exactly true.
-  if (task.design !== true) task.design = false;
+  // The per-task design mark is gone: every session has the canvas tools.
+  delete task.design;
   // A question a pipeline session asked, or a plan waiting for approval.
   // Nothing can answer it after a restart: the session is gone.
   task.pending = null;

@@ -30,7 +30,7 @@ function TriRow({ task, settingKey, icon, name, onSet, onOpenSettings }) {
 export default function SettingsGroup({ task, m, h, compact = false, variant = 'expanded' }) {
   const t = useStrings();
   const { mode } = m;
-  const { onSetMode, onSetBrowserQa, onSetDemo, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetDesign, onSetPlanChangeApproval, onOpenSettings } = h;
+  const { onSetMode, onSetBrowserQa, onSetDemo, onSetApprovePlan, onSetFixGaps, onSetFullTests, onSetResolveConflicts, onSetPlanChangeApproval, onOpenSettings } = h;
   return (
     <CardSection title={t.card.settings.title}>
       <div className="tcs-rows">
@@ -68,13 +68,6 @@ export default function SettingsGroup({ task, m, h, compact = false, variant = '
               onToggle={() => onSetMode(task.issue, mode === 'manual' ? 'auto' : 'manual')} />
           </SettingRow>
         )}
-        {/* Set by a person only: it lets this task's unattended phases use the
-            Artifact tool (Claude Design canvases). Publishing still asks; delete is refused. */}
-        <SettingRow icon="palette" name={t.card.settings.design} effective={task.design === true}
-          title={task.design === true ? t.card.settings.designOn : t.card.settings.designOff}>
-          <StateButton on={task.design === true} name={t.card.settings.design}
-            onToggle={() => onSetDesign(task.issue, task.design !== true)} />
-        </SettingRow>
       </div>
     </CardSection>
   );

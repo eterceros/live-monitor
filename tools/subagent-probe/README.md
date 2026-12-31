@@ -186,3 +186,17 @@ any mutant is not red.
   real mutant through it and checks that `sealnet.js`, `claude.js` and
   `pipeline.js` are byte-identical before, during and after, that the copy is
   gone, and that the real `node_modules` is untouched.
+
+## Who gets the design canvas tools? (issue #155)
+
+`probe-canvas.mjs` opens a session with the VS Code entrypoint, as the board does
+by default, and asks for a read-only list of canvases from the main thread, a
+`general-purpose` subagent and an `Explore` one. Its hook denies anything that is
+not a read. Measured with CLI 2.1.358 (haiku and opus):
+
+- The main thread and `general-purpose` get the tools; `Explore` does not.
+- They are named `mcp__claude-artifacts__*` there, not `Artifact`.
+
+```
+node tools/subagent-probe/probe-canvas.mjs [--no-control] [--model haiku] [--out file.json]
+```

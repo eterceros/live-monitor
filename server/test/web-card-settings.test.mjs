@@ -58,8 +58,8 @@ test('«Preguntar cambios del plan» is three-valued: on asks, off lets the boar
   assert.match(settings, /onSetPlanChangeApproval\(task\.issue, v === 'on' \? 'ask' : v === 'off' \? 'auto' : 'follow'\)/);
 });
 
-test('Manual and Lienzos de diseño are state + one action button (StateButton)', () => {
-  assert.equal(count(/<StateButton\b/g), 2);
+test('Manual is state + one action button (StateButton)', () => {
+  assert.equal(count(/<StateButton\b/g), 1);
   pin('card.settings.manual', 'Manual');
   assert.match(settings, /name=\{t\.card\.settings\.manual\}/);
   assert.match(settings, /onSetMode\(task\.issue, mode === 'manual' \? 'auto' : 'manual'\)/);

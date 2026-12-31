@@ -50,7 +50,7 @@ const RESOLVERS = [
   'bringMainNow', 'askMergeHelp', 'pushNow', 'markReady', 'deleteWorktree',
   'runBrowserQa', 'setBrowserQa', 'setDemo',
   // pending questions and plans
-  'answerChatPending', 'answerTaskPending', 'setApprovePlan', 'setFixGaps', 'setDesign', 'decideTaskPlan',
+  'answerChatPending', 'answerTaskPending', 'setApprovePlan', 'setFixGaps', 'decideTaskPlan',
   'continueChatPlan', 'stopChatPlan',
   // chats and their live sessions
   'sendChat', 'createChat', 'closeChat', 'reopenChat', 'deleteChat', 'interruptChat',

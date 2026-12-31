@@ -277,3 +277,4 @@ test('qaPhone: global, and a project says otherwise or follows again', async () 
   await call('POST', '/api/projects/docs/settings', { qaPhone: null });
   assert.equal((await get()).projects?.docs?.qaPhone, undefined);
 });
+

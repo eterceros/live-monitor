@@ -5,6 +5,9 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
+import { isCanvasTool } from './artifactgate.js';
+import { stripTaggedLine } from './tagged.js';
+
 export { parseTaggedJson, stripTaggedLine } from './tagged.js';
 // Re-exported: `sessionOptions` below is the reason it exists, and a caller
 // asking claude.js about it should not have to know where it lives.
@@ -313,8 +316,10 @@ export function sessionOptions({
   boardPlugins,
   // No MCP server from settings, plugins or the account: only `mcpServers`.
   strictMcpConfig = false,
-  // A design session: the only one that declares the VS Code entrypoint, which
-  // is what makes the CLI load the `Artifact` tool (undocumented; see ADR-0082).
+  // A design session, the default for tasks and chats: it declares the VS Code
+  // entrypoint, which is what makes the CLI load the canvas tools (undocumented;
+  // measured by tools/subagent-probe/probe-canvas.mjs). A session with a closed
+  // `tools` list never is one: it was given that list to do nothing else.
   design = false,
   // `stream_event` frames while a message is being written (`chunk` events).
   includePartialMessages = false,
@@ -344,7 +349,7 @@ export function sessionOptions({
   // Last word on the entrypoint, after the overlay: a board started from inside
   // another session must not leak its own into sessions that are not design ones.
   // The SDK itself only fills in `sdk-ts` when the variable is missing.
-  if (design === true) env.CLAUDE_CODE_ENTRYPOINT = 'claude-vscode';
+  if (design === true && tools === undefined) env.CLAUDE_CODE_ENTRYPOINT = 'claude-vscode';
   else delete env.CLAUDE_CODE_ENTRYPOINT;
 
   const options = {
@@ -650,6 +655,18 @@ function authFrom(message, ctx) {
   claudeHooks.onAuthFailure?.(machine);
 }
 
+/**
+ * Whether the session came up with the canvas tools: true, false, or null when
+ * there is nothing to say (it was not meant to have them, the frame lists no
+ * tools, or their server is still connecting).
+ */
+function canvasToolsOf(message, ctx) {
+  if (ctx.canvases === false || !Array.isArray(message.tools)) return null;
+  if (message.tools.some(isCanvasTool)) return true;
+  const connecting = (message.mcp_servers ?? []).some((s) => /^claude[-_]artifacts$/.test(s?.name) && s.status === 'pending');
+  return connecting ? null : false;
+}
+
 function dispatchSystem(message, ctx) {
   const { onEvent } = ctx;
   switch (message.subtype) {
@@ -672,6 +689,7 @@ function dispatchSystem(message, ctx) {
         requested: ctx.requestedModel ?? null, changed: note.changed, previous: note.previous,
         // Commands whose UX is bound to a terminal: a chat refuses them.
         terminalCommands: Array.isArray(message.terminal_slash_commands) ? message.terminal_slash_commands : [],
+        canvasTools: canvasToolsOf(message, ctx),
       });
       break;
     }
@@ -889,6 +907,7 @@ export async function runClaude({
   const ctx = {
     onEvent, machine: machine?.name ?? 'local', toolCounts: Object.create(null), sessionId: resume ?? null, resultText: '',
     ok: false, quota: false, requestedModel: model, requestedEffort: effort ?? null, trackQuota,
+    canvases: design === true && tools === undefined,
   };
 
   // Timings. `graceMs` is the time the channel was held open past the result
@@ -920,10 +939,14 @@ export async function runClaude({
       const sealedText = ctx.answerFrom && ctx.answerFrom !== 'sealed' && ctx.sealedText && ctx.sealedText !== base.resultText
         ? ctx.sealedText : null;
       const replacedTexts = (ctx.replaced ?? []).filter((t) => t && t !== base.resultText);
+      // The line is for the board, which read it off the `text` events: an answer
+      // can end up in a pull request or a comment, and it must not travel there.
+      const clean = (t) => (/^\s*CANVAS_UNAVAILABLE:/m.test(t ?? '') ? stripTaggedLine(t, 'CANVAS_UNAVAILABLE') : t);
       return {
         ...base, stats,
-        ...(sealedText ? { sealedText } : {}),
-        ...(replacedTexts.length ? { replacedTexts } : {}),
+        ...('resultText' in base ? { resultText: clean(base.resultText) } : {}),
+        ...(sealedText ? { sealedText: clean(sealedText) } : {}),
+        ...(replacedTexts.length ? { replacedTexts: replacedTexts.map(clean) } : {}),
       };
     } catch {
       return base;

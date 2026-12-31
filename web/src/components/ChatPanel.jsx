@@ -749,12 +749,6 @@ export default function ChatPanel({
             </span>
           )}
           {task.machine && <Chip icon="map-pin" title={t.chat.panel.machineTitle}>{task.machine}</Chip>}
-          {task.design === true && (
-            <Chip
-              icon="palette" tone="violet"
-              title={t.chat.panel.designTitle}
-            >{t.chat.panel.designChip}</Chip>
-          )}
           <span className="cp-spacer" />
           {/* Model and effort are this chat's, behind one button: the three
               selects only matter while you change them. */}

@@ -163,10 +163,6 @@ export default {
       readComments: { name: 'Leer comentarios', title: 'Al empezar y rehacer una tarea, el agente lee los comentarios del issue de tu cuenta y de la lista de abajo.' },
       localReady: { name: 'Parar antes del PR', title: 'Al terminar el fix, los tests y el Browser QA, la tarea se queda en «Lista en local»: no se sube la rama ni se abre el PR hasta que pulses «Publicar PR». Apagado: el PR en borrador se abre solo' },
       applyClearPoints: { name: 'Aplicar puntos claros', title: 'Cuando un punto de una revisión está comprobado en el código, lo causó este PR, es pequeño, es un cambio de código o documentación, y quien revisa es de confianza, el tablero lo cambia, lo verifica y lo sube a la rama del PR sin preguntar. Nunca fusiona ni publica respuestas. Lo demás te lo pregunta' },
-      artifactConfirm: {
-        name: 'Confirmar Claude Design',
-        title: 'Antes de publicar, actualizar o fijar un lienzo de Claude Design, o de cambiar sus comentarios o datos, o de crear o cambiar un documento de Claude Docs, el tablero te pide confirmación. Apagado: lo hace sin preguntar. Borrar nunca se hace sin preguntar (un lienzo, además, solo desde un chat en modo plan). Cada proyecto puede cambiarlo',
-      },
       demo: {
         title: 'La fase Demo genera los pasos para probar el cambio al terminar el run. Apagada aquí, las tareas de este proyecto en «auto» no la generan; cada tarjeta puede cambiarlo',
       },

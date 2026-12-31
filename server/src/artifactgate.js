@@ -2,17 +2,13 @@
 //
 // Pure on purpose, like installgate.js: it reads no store and no config, because
 // a gate that can throw on a lookup is a gate with a hole in it. The wiring
-// (a `PreToolUse` hook in pipeline.js) decides `design` — whether this session
-// is a design session — and parks the confirmation; this module only judges.
+// (a `PreToolUse` hook in pipeline.js) says what it knows of the artifact's
+// lock and parks the confirmation; this module only judges.
 //
-// It fails closed, the opposite of the `gh` gate: an action it does not know
-// asks a person first. What passes without asking is a known read, and — when
-// the board's «Confirmar Claude Design» setting is off, its default — a known
-// write or a call with no action (the tool publishes when `action` is omitted).
-// The wiring passes that setting in as `confirm`.
+// Creating, publishing and changing pass without asking. What asks a person:
+// deleting or emptying, anything on an artifact locked with 🔒 (canvaslock.js),
+// and — it fails closed — an action it does not know.
 
-// `ArtifactCheck` (verify / preview a page) only reads, but it is a design tool
-// all the same: outside a design session it is denied like the others.
 export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', 'ArtifactCheck'];
 
 // Actions that only read, as the three tools really name them (measured, ADR-0082):
@@ -23,11 +19,10 @@ export const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData', '
 // list, so it asks.
 export const READ_ACTIONS = ['list', 'read', 'quickstart', 'get', 'query', 'verify', 'preview'];
 
-// Actions that change something and that the «Confirmar Claude Design» setting
-// (`artifactConfirm`, off by default) lets through without asking when it is
-// off. A missing action is a publish (the tool's default) and counts too.
-// `delete` is not here on purpose: it always asks (and outside plan mode it is
-// denied). An action on neither list — a new one from a later SDK — still asks.
+// Actions that change something and pass without asking. A missing action is a
+// publish (the tool's default). `delete` is not here on purpose: it always asks
+// (and outside plan mode it is denied). An action on neither list — a new one
+// from a later SDK — asks.
 export const WRITE_ACTIONS = ['publish', 'update', 'str_replace', 'batch', 'set', 'pin', 'unpin', 'open', 'reply', 'resolve', 'watch', 'unwatch'];
 
 // The one answer that lets a held call through. Anything else — "Other",
@@ -67,8 +62,7 @@ export const CONNECTOR_WRITES = [
 
 // The Claude Docs connector (documents in the person's account) is judged by the
 // same rules, because a document written or deleted is as hard to take back as a
-// canvas. Two differences: it is not a design tool, so a session without the
-// design mark keeps it (the verdict skips the design check for it); and `delete`
+// canvas, except that `delete`
 // asks always — also a `batch` that carries anything but create, update or read
 // (its members have a `verb`, and a `delete` member would pass as a write).
 // `export` only returns one tab inline, so it reads.
@@ -84,6 +78,67 @@ export const ARTIFACT_MATCHER = '^(Artifact|ArtifactComments|ArtifactData|Artifa
 
 const connectorName = (tool) => CONNECTOR_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
 const docsName = (tool) => DOCS_TOOL.exec(String(tool ?? ''))?.[1] ?? null;
+
+/** A canvas tool: built-in or connector. Claude Docs is gated too, but it is not one. */
+export const isCanvasTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null;
+
+/** Whether this call opens or looks up a canvas, as opposed to changing one. */
+export const isCanvasRead = (tool, input) => isCanvasTool(tool) && READ_ACTIONS.includes(callAction(tool, input));
+
+/** The connector's tools that open one canvas, as opposed to listing or looking things up. */
+const CONNECTOR_OPENS = ['read_artifact', 'get_artifact', 'read_shared_artifact', 'list_files', 'read_file', 'read_asset'];
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** The artifact an id, a link or a sentence names, or null. */
+export const canvasSlug = (v) => UUID.exec(String(v ?? ''))?.[0]?.toLowerCase() ?? null;
+
+/**
+ * What a call says about reaching the canvases: 'open' (one canvas), 'list', or
+ * null (a lookup, a write, another tool), which says nothing either way.
+ */
+export function canvasAccess(tool, input) {
+  const name = connectorName(tool);
+  if (name !== null) return CONNECTOR_OPENS.includes(name) ? 'open' : name === 'list_artifacts' ? 'list' : null;
+  if (tool !== 'Artifact') return null;
+  const action = actionOf(input);
+  return action === 'read' || action === 'get' ? 'open' : action === 'list' ? 'list' : null;
+}
+
+const NO_DATA = (d) => d !== null && typeof d === 'object' && Object.keys(d).length === 0;
+
+/**
+ * Whether a write also deletes or empties something: a deleted document or
+ * field, a document set to nothing, removed files, an emptied page. Replacing
+ * content with other content is not one of these.
+ */
+function destroys(tool, input) {
+  const name = connectorName(tool);
+  if (name === 'db_write') {
+    return (input?.ops ?? []).some?.((w) => w?.op === 'delete' || (w?.op === 'set' && NO_DATA(w.data))
+      || JSON.stringify(w?.data ?? null).includes('"__delete__"')) ?? true;
+  }
+  if (name === 'publish_files') return (input?.remove?.length ?? 0) > 0 || input?.mode === 'replace';
+  if (name === 'publish_version') return typeof input?.content === 'string' && !input.content.trim();
+  if (tool === 'ArtifactData') return /"delete"|"__delete__"/.test(JSON.stringify(input ?? {}));
+  return false;
+}
+
+// The connector's tools that change the content of one artifact, named by `slug`.
+// Not `create_from_type`, whose slug is the type's, nor pins and comments.
+const CONTENT_WRITES = [
+  'publish_files', 'publish_version', 'edit_version', 'upload_asset', 'delete_asset', 'copy_asset', 'copy_file',
+  'declare_capabilities', 'db_write', 'db_write_files', 'db_str_replace', 'delete_artifact', 'authorize_upload',
+];
+
+/** The existing artifact a call would change, or null: a new one, a read, anything else. */
+export function writeTarget(tool, input) {
+  const name = connectorName(tool);
+  if (name !== null) return CONTENT_WRITES.includes(name) && input?.slug ? String(input.slug) : null;
+  if (!ARTIFACT_TOOLS.includes(tool) || !input?.url) return null;
+  const action = actionOf(input);
+  return action !== null && READ_ACTIONS.includes(action) ? null : String(input.url);
+}
 
 export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null || docsName(tool) !== null;
 
@@ -109,38 +164,41 @@ function callAction(tool, input) {
 }
 
 /**
- * @param {{ tool: string, input?: object, design: boolean, subagent?: boolean, planMode?: boolean, confirm?: boolean }} args
- *   `design` is true only when the session was launched as a design session;
- *   it must never be derived from issue or plan text. `planMode` is true only
- *   when the session really runs under the CLI's plan permission mode: that is
- *   the one place where `Artifact` `delete` can be confirmed (measured, ADR-0082);
- *   anywhere else the CLI refuses it whatever the person answers, so it is denied
- *   up front instead of asking a question that cannot matter. `confirm` is the
- *   `artifactConfirm` setting for the task's project: only an explicit `false`
- *   lets a known write through without asking (`auto: true` on the verdict), so
- *   a caller that forgets it keeps asking.
- * @returns {{ decision: 'allow'|'ask'|'deny', reason: string, auto?: true }}
+ * @param {{ tool: string, input?: object, subagent?: boolean, planMode?: boolean, lock?: 'locked'|'open'|'unread' }} args
+ *   A `subagent` does what the main thread does without asking; what would need
+ *   a person's yes it is denied, because its question would have nobody waiting
+ *   for it. `planMode` is true only when the session really runs under the CLI's
+ *   plan permission mode: that is the one place where `Artifact` `delete` can be
+ *   confirmed (measured, ADR-0082); anywhere else it is denied up front. `lock`
+ *   is what the session knows of the artifact `writeTarget` names; left out, it
+ *   counts as never read.
+ * @returns {{ decision: 'allow'|'ask'|'deny', reason: string, auto?: true, locked?: true }}
  */
-export function artifactVerdict({ tool, input, design, subagent = false, planMode = false, confirm = true } = {}) {
+export function artifactVerdict({ tool, input, subagent = false, planMode = false, lock = 'unread' } = {}) {
   if (!isArtifactTool(tool)) return { decision: 'allow', reason: 'not an Artifact tool' };
-  if (design !== true && docsName(tool) === null) {
-    return { decision: 'deny', reason: 'Esta sesión no es una sesión de diseño: las herramientas Artifact no están disponibles aquí.' };
-  }
   const action = callAction(tool, input);
   if (action !== null && READ_ACTIONS.includes(action)) {
     return { decision: 'allow', reason: `${tool} ${action} solo lee` };
   }
   const what = action === null ? 'sin acción (publica por omisión)' : action;
-  if (subagent) {
-    return { decision: 'deny', reason: `Un subagente solo puede leer lienzos y documentos; ${tool} ${what} lo hace el hilo principal.` };
-  }
   if (tool === 'Artifact' && action === 'delete' && planMode !== true) {
     return { decision: 'deny', reason: DELETE_UNAVAILABLE };
   }
-  if (confirm === false && (action === null || WRITE_ACTIONS.includes(action))) {
-    return { decision: 'allow', auto: true, reason: `${tool} ${what}: «Confirmar Claude Design» está apagado, no se pregunta` };
+  const target = writeTarget(tool, input);
+  const locked = target !== null && lock === 'locked';
+  // A built-in tool has no `get_artifact` to be sent to, so there it asks.
+  const unread = target !== null && lock !== 'locked' && lock !== 'open';
+  if (unread && connectorName(tool) !== null) {
+    return { decision: 'deny', reason: 'Antes de cambiar un artifact que ya existe, consúltalo con `mcp__claude-artifacts__get_artifact` (su título dice si está protegido con 🔒) y vuelve a intentarlo.' };
   }
-  return { decision: 'ask', reason: `${tool} ${what} publica, cambia o borra: hace falta que una persona lo confirme.` };
+  if (!locked && !unread && !destroys(tool, input) && (action === null || WRITE_ACTIONS.includes(action))) {
+    return { decision: 'allow', auto: true, reason: `${tool} ${what}: publicar y cambiar no se pregunta` };
+  }
+  const why = locked ? `${tool} ${what} cambia un artifact protegido con 🔒` : `${tool} ${what} borra, vacía o no se sabe qué cambia`;
+  if (subagent) {
+    return { decision: 'deny', reason: `${why}: hace falta que una persona lo confirme y un subagente no puede preguntar; lo hace el hilo principal.` };
+  }
+  return { decision: 'ask', reason: `${why}: hace falta que una persona lo confirme.`, ...(locked ? { locked: true } : {}) };
 }
 
 const clip = (v, n = 120) => {
@@ -152,15 +210,15 @@ const clip = (v, n = 120) => {
  * One question, two options, in the shape `normalizeQuestions` accepts
  * (header of 12 characters or fewer).
  */
-export function artifactQuestion(tool, input) {
+export function artifactQuestion(tool, input, { locked = false, title = null } = {}) {
   // A connector tool names its action itself: «Claude Design publish_files».
   const name = connectorName(tool);
   const docs = docsName(tool);
   const what = docs !== null ? `Claude Docs ${docs}` : name !== null ? `Claude Design ${name}` : `${tool} ${actionOf(input) ?? 'publish'}`;
   // The title, else the artifact's link, else just the file's name: a scratchpad path is noise.
   const file = String(input?.file_path ?? '').split(/[\\/]/).filter(Boolean).pop();
-  const target = clip(input?.title ?? input?.container?.create?.name ?? (input?.ref?.id ? `${input.ref.object ?? 'ref'} ${input.ref.id}` : undefined) ?? input?.artifact_title ?? input?.url ?? file ?? input?.asset_id ?? input?.slug ?? input?.label ?? '');
-  const text = `Allow Claude to run ${what}${target ? ` («${target}»)` : ''}?`;
+  const target = clip(title ?? input?.title ?? input?.container?.create?.name ?? (input?.ref?.id ? `${input.ref.object ?? 'ref'} ${input.ref.id}` : undefined) ?? input?.artifact_title ?? input?.url ?? file ?? input?.asset_id ?? input?.slug ?? input?.label ?? '');
+  const text = `Allow Claude to run ${what}${target ? ` («${target}»)` : ''}?${locked ? ' It is locked with 🔒.' : ''}`;
   return {
     questions: [{
       question: text,

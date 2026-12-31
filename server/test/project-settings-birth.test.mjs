@@ -98,7 +98,8 @@ test('birth: the values are copied, so changing the project afterwards leaves th
   assert.deepEqual([later.browserQa, later.approvePlan, later.fixGaps, later.machine], ['off', 'on', 'on', 'box']);
 });
 
-test('birth: the design mark is off, whatever the project says', () => {
-  assert.equal(born('birth-a').design, false);
-  assert.equal(born('birth-c').design, false);
+test('birth: a task carries no canvas mark of its own, and no warning', () => {
+  const task = born('birth-a');
+  assert.equal('design' in task, false);
+  assert.equal(task.canvasWarning, null);
 });
