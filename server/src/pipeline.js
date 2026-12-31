@@ -60,7 +60,7 @@ import { installProblem, INSTALL_GATED_PHASES } from './installgate.js';
 import {
   AUTO_INSTALL, detectPackageManager, installCommand, installedProof, installRecord, isWorkspaceRoot, keepingLockfiles,
 } from './pkgmanager.js';
-import { artifactVerdict, artifactQuestion, isArtifactTool, isCanvasRead, isCanvasTool, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
+import { artifactVerdict, artifactQuestion, isArtifactTool, isCanvasRead, isCanvasTool, canvasAccess, canvasSlug, CANVASES_OFF, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
 import { CANVAS_RULE, COLLECT_RULE } from './parallel.js';
 import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from './ghgate.js';
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
@@ -391,6 +391,7 @@ function tickNow() {
 // Raising the limit (or re-enabling auto-start) from the dashboard releases
 // queued tasks immediately, and lets waiting test runs start too.
 settings.on('change', () => {
+  clearCanvasesOffWarnings();
   for (const gate of e2eGates.values()) gate.refresh();
   tick();
 });
@@ -8543,8 +8544,15 @@ export function chatEffectiveEffort(task, chat, cfg) {
 function liveOf(task, chat) {
   const key = liveKey(ownerKeyOf(task), chat.id);
   let live = liveChats.get(key);
+  // The canvas tools are loaded when the process opens: a chat opened while the
+  // project had them off is opened again, once nothing of it is still running.
+  if (live && live.design === false && designSessionFor(task, 'chat')
+    && !live.session.busy && !live.session.working && !live.pending.size && !live.planRuns.size) {
+    closeLiveSession(ownerKeyOf(task), chat.id);
+    live = null;
+  }
   if (live) return live;
-  live = { activity: null, tails: new Map(), session: null, pending: new Map(), planFile: null, plansBefore: [], planRuns: new Map(), opencodeCalls: [], artifactOk: new Set() };
+  live = { design: designSessionFor(task, 'chat'), activity: null, tails: new Map(), session: null, pending: new Map(), planFile: null, plansBefore: [], planRuns: new Map(), opencodeCalls: [], artifactOk: new Set() };
   migrateChat(chat);
   const machine = machineOf(task);
   const cfg = cfgOf(task);
@@ -9334,29 +9342,38 @@ const CANVASES_ABSENT = 'the session started without the design canvas tools (is
  * Leaves on the card that a session could not open a canvas, so it never goes on
  * in silence. `startPipeline` clears it. Never throws: the gate calls it.
  */
-function noteCanvasWarning(task, stage, { tool = null, reason, log = true }) {
+function noteCanvasWarning(task, stage, { tool = null, reason, slug = null, log = true }) {
   try {
     if (isHolder(task)) return;   // a project chat has no card
     const why = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
     const now = task.canvasWarning;
     if (now && now.stage === stage && now.tool === tool && now.reason === why) return;
-    task.canvasWarning = { stage, tool, reason: why, at: new Date().toISOString() };
+    task.canvasWarning = { stage, tool, reason: why, ...((slug ?? canvasSlug(why)) ? { slug: slug ?? canvasSlug(why) } : {}), at: new Date().toISOString() };
     if (log) store.addLog(task, stage, `⚠️ a design canvas could not be opened${tool ? ` (${tool})` : ''}: ${why}`);
     store.touch(task);
   } catch (e) { console.error(`[canvas] ${e.message}`); }
 }
 
+/** A warning that only said «the project has them off» goes once it has them on again. */
+function clearCanvasesOffWarnings() {
+  for (const task of store.all()) {
+    if (task.canvasWarning?.reason !== CANVASES_OFF || !designSessionFor(task)) continue;
+    task.canvasWarning = null;
+    store.touch(task);
+  }
+}
+
 /**
  * A listener for one session's events that notices a canvas it could not open: a
- * read failed, or the session (or a subagent of it) said so with a
- * `CANVAS_UNAVAILABLE: {"why":"…"}` line. The same tool reading fine later in
- * the stage clears its warning.
+ * canvas failed to open or list, or the session (or a subagent of it) said so
+ * with a `CANVAS_UNAVAILABLE: {"why":"…"}` line. Opening that canvas fine later,
+ * in any stage, clears the warning; so does any canvas when the warning names none.
  *
  * A session without the tools only leaves a log line, once: most tasks need no
  * canvas, and one that does says so with that line.
  */
 function canvasWatcher(task, stage) {
-  const reads = new Map();   // reads in flight, call id → tool
+  const reads = new Map();   // opens and listings in flight, call id → { tool, access, slug }
   let absentLogged = false;
   return (ev) => {
     if (ev.kind === 'init') {
@@ -9369,16 +9386,17 @@ function canvasWatcher(task, stage) {
       // The prompt's own example, quoted back, says nothing.
       if (why && !CANVAS_RULE.includes(`"why":"${why}"`)) noteCanvasWarning(task, stage, { reason: why });
     } else if (ev.kind === 'tool') {
-      if (isCanvasRead(ev.name, ev.args)) reads.set(ev.id, ev.name);
+      const access = canvasAccess(ev.name, ev.args);
+      if (access) reads.set(ev.id, { tool: ev.name, access, slug: canvasSlug(ev.args?.slug ?? ev.args?.url) });
     } else if (ev.kind === 'tool_end' && reads.has(ev.id)) {
-      const tool = reads.get(ev.id);
+      const { tool, access, slug } = reads.get(ev.id);
       reads.delete(ev.id);
       const now = task.canvasWarning;
       if (ev.ok === false) {
         // A read the gate denied is already on the card, with this same reason.
         if (now?.tool === tool && String(ev.output ?? '').includes(now.reason)) return;
-        noteCanvasWarning(task, stage, { tool, reason: ev.output || 'the call failed' });
-      } else if (now?.tool === tool && now.stage === stage) {
+        noteCanvasWarning(task, stage, { tool, slug, reason: ev.output || 'the call failed' });
+      } else if (now && (access === 'open' ? !now.slug || now.slug === slug : canvasAccess(now.tool, { action: 'list' }) === 'list')) {
         task.canvasWarning = null;
         store.touch(task);
       }
@@ -10233,7 +10251,12 @@ function onChatEvent(task, chat, live, ev) {
       // it, and before any return below — it may be the whole block.
       const { text: unmarked, marked } = takeAnswerMark(ev.text);
       settleAnswerMark(task, chat, marked);
-      const said = stripTaggedLine(stripTaggedLine(unmarked, 'CLOSABLE'), CANVAS_TAG);
+      let said = stripTaggedLine(stripTaggedLine(unmarked, 'CLOSABLE'), CANVAS_TAG);
+      // A project chat has no card to warn on: the reason stays in the message.
+      if (isHolder(task) && said !== stripTaggedLine(unmarked, 'CLOSABLE')) {
+        const why = String(parseTaggedJson(unmarked, CANVAS_TAG)?.why ?? '').trim();
+        if (why) said = `${said}\n\n⚠️ A design canvas could not be opened: ${why}`.trim();
+      }
       if (!said.trim()) return;   // the line was the whole message
       // A turn the process started by itself (a background command finished)
       // tends to re-announce the same pending question, word for word, after

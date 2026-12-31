@@ -217,3 +217,58 @@ test('the line never travels in the answer a phase hands over', async () => {
     claudeHooks.query = previous;
   }
 });
+
+const A = '11111111-1111-4111-8111-111111111111';
+const B = '22222222-2222-4222-8222-222222222222';
+const call = (log, id, name, args, ok = true, output = '') => {
+  log({ kind: 'tool', id, name, input: '', args });
+  log({ kind: 'tool_end', id, ok, output });
+};
+
+test('opening that canvas later, in any stage, clears the warning; another one does not; a lookup never warns', () => {
+  const task = born();
+  call(pipeline.claudeLoggerOf(task, 'plan'), 'a', 'mcp__claude-artifacts__db_get', { slug: A }, false, 'no database');
+  assert.equal(task.canvasWarning, null);
+  call(pipeline.claudeLoggerOf(task, 'plan'), 'b', READ, { slug: A }, false, 'not found');
+  const fix = pipeline.claudeLoggerOf(task, 'fix');
+  call(fix, 'c', READ, { slug: B });
+  assert.ok(task.canvasWarning);
+  call(fix, 'd', 'mcp__claude-artifacts__get_artifact', { slug: `https://claude.ai/artifact/${A}` });
+  assert.equal(task.canvasWarning, null);
+  fix({ kind: 'text', text: 'CANVAS_UNAVAILABLE: {"why":"the subagent has no tool"}' });
+  call(fix, 'e', READ, { slug: B });
+  assert.equal(task.canvasWarning, null, 'a warning that names no canvas goes with any opened one');
+});
+
+test('turning the canvases on again clears the warning that only said they were off', async () => {
+  const task = born();
+  settings.updateProject('hfs', { canvases: false });
+  assert.equal(await gate(task, 'fix', READ), 'deny');
+  assert.ok(task.canvasWarning);
+  settings.updateProject('hfs', { canvases: null });
+  assert.equal(task.canvasWarning, null);
+});
+
+test('a chat opened with the canvases off gets them when they are turned on, unless a turn is running', () => {
+  const task = born();
+  task.worktreePath = tempDir('hfsmon-canvas-live-');
+  const chat = task.chats[0];
+  settings.updateProject('hfs', { canvases: false });
+  const off = pipeline.liveEntryOf(task, chat);
+  assert.equal(off.design, false);
+  settings.updateProject('hfs', { canvases: null });
+  Object.defineProperty(off.session, 'working', { configurable: true, get: () => true });
+  assert.equal(pipeline.liveEntryOf(task, chat), off, 'never over work still running');
+  delete off.session.working;
+  chat.busy = true;   // as runTurn has it by the time it asks for the session
+  const on = pipeline.liveEntryOf(task, chat);
+  assert.notEqual(on, off);
+  assert.equal(on.design, true);
+  assert.equal(pipeline.liveEntryOf(task, chat), on);
+  pipeline.closeLiveSession(`hfs#${task.issue}`, chat.id);
+});
+
+test('the prompt forbids publishing unasked and names the tools these sessions really have', () => {
+  assert.match(CANVAS_RULE, /No publiques, crees, cambies ni borres/);
+  assert.match(CANVAS_RULE, /mcp__claude-artifacts__read_artifact/);
+});

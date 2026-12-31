@@ -127,3 +127,24 @@ test('the question names the canvas by title or url, and a bare file by its name
   assert.doesNotMatch(fresh.questions[0].question, /AppData/);
   assert.match(artifactQuestion('Artifact', { title: 'T', url: 'https://claude.ai/artifact/abc' }).questions[0].question, /«T»/);
 });
+
+test('a connector write that deletes or replaces asks, whatever the confirmation setting; a subagent is denied', () => {
+  const v = (name, input, subagent = false) => artifactVerdict({ tool: `mcp__claude-artifacts__${name}`, input, design: true, confirm: false, subagent });
+  for (const [name, input] of [
+    ['db_write', { ops: [{ op: 'delete', path: 'a/b' }] }],
+    ['db_write', { ops: [{ op: 'set', path: 'a/b', ifVersion: 2, data: {} }] }],
+    ['db_write', { ops: [{ op: 'update', path: 'a/b', data: { x: { __delete__: true } } }] }],
+    ['db_write_files', { files: [{ op: 'set', path: 'a/b', file_path: 'x', ifVersion: 1 }] }],
+    ['publish_files', { slug: 's', files: [], remove: ['a.css'] }],
+    ['publish_files', { slug: 's', files: [], mode: 'replace' }],
+  ]) {
+    assert.equal(v(name, input).decision, 'ask', `${name} ${JSON.stringify(input)}`);
+    assert.equal(v(name, input, true).decision, 'deny', `${name} subagent`);
+  }
+  for (const [name, input] of [
+    ['db_write', { ops: [{ op: 'set', path: 'a/b', data: {} }] }],
+    ['db_write', { ops: [{ op: 'merge', path: 'a/b', ifVersion: 1, data: { x: 1 } }] }],
+    ['publish_files', { files: [{ as: 'index.html' }], remove: [] }],
+    ['publish_version', { content: 'x' }],
+  ]) assert.equal(v(name, input, true).decision, 'allow', `${name} ${JSON.stringify(input)}`);
+});

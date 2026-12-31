@@ -34,12 +34,16 @@ The plan you end with replaces the previous one entirely: list every task again,
 
 ## Lienzos de diseño
 
+**No publiques, crees, cambies ni borres** lienzos, artifacts ni documentos de la
+cuenta salvo que el issue, el plan o la persona lo pida.
+
 Solo si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
 `claude.ai` a un artifact):
 
-- **Ábrelo antes de construir o juzgar lo que describe**, con la herramienta
-  `Artifact`. Si no la ves, búscala con `ToolSearch`.
-- **Un subagente `Explore` o `Plan` no puede abrirlo**: no trae esa herramienta.
+- **Ábrelo antes de construir o juzgar lo que describe**, con las herramientas de
+  artifacts (`mcp__claude-artifacts__read_artifact`, o `Artifact`). Si no las ves,
+  búscalas con `ToolSearch`.
+- **Un subagente `Explore` o `Plan` no puede abrirlo**: no trae esas herramientas.
   Ábrelo tú y pásale el contenido, o usa `subagent_type: general-purpose`.
 - **Si no se puede abrir, dilo; no sigas en silencio.** Añade a tu respuesta final
   una línea propia, sin bloque de código, con el motivo real (también si el que no

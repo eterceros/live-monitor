@@ -91,6 +91,45 @@ export const isCanvasTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connector
 /** Whether this call opens or looks up a canvas, as opposed to changing one. */
 export const isCanvasRead = (tool, input) => isCanvasTool(tool) && READ_ACTIONS.includes(callAction(tool, input));
 
+/** The connector's tools that open one canvas, as opposed to listing or looking things up. */
+const CONNECTOR_OPENS = ['read_artifact', 'get_artifact', 'read_shared_artifact', 'list_files', 'read_file', 'read_asset'];
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** The artifact an id, a link or a sentence names, or null. */
+export const canvasSlug = (v) => UUID.exec(String(v ?? ''))?.[0]?.toLowerCase() ?? null;
+
+/**
+ * What a call says about reaching the canvases: 'open' (one canvas), 'list', or
+ * null (a lookup, a write, another tool), which says nothing either way.
+ */
+export function canvasAccess(tool, input) {
+  const name = connectorName(tool);
+  if (name !== null) return CONNECTOR_OPENS.includes(name) ? 'open' : name === 'list_artifacts' ? 'list' : null;
+  if (tool !== 'Artifact') return null;
+  const action = actionOf(input);
+  return action === 'read' || action === 'get' ? 'open' : action === 'list' ? 'list' : null;
+}
+
+/**
+ * Whether a connector write also takes something away: it deletes or replaces
+ * data, or removes served files. These ask like a delete, whatever the setting.
+ * An `ifVersion` means the document already exists, so a `set` replaces it.
+ */
+function destroys(tool, input) {
+  const name = connectorName(tool);
+  const replaces = (w) => w?.op === 'set' && w.ifVersion !== undefined && w.ifVersion !== null;
+  if (name === 'db_write') {
+    return (input?.ops ?? []).some?.((w) => w?.op === 'delete' || replaces(w) || JSON.stringify(w?.data ?? null).includes('"__delete__"')) ?? true;
+  }
+  if (name === 'db_write_files') return (input?.files ?? []).some?.(replaces) ?? true;
+  if (name === 'publish_files') return (input?.remove?.length ?? 0) > 0 || input?.mode === 'replace';
+  return false;
+}
+
+/** The denial of a project with its canvases off; the card shows it as it is. */
+export const CANVASES_OFF = 'Los lienzos de diseño están apagados en los ajustes de este proyecto: las herramientas Artifact no están disponibles aquí.';
+
 export const isArtifactTool = (tool) => ARTIFACT_TOOLS.includes(tool) || connectorName(tool) !== null || docsName(tool) !== null;
 
 function actionOf(input) {
@@ -132,7 +171,7 @@ function callAction(tool, input) {
 export function artifactVerdict({ tool, input, design, subagent = false, planMode = false, confirm = true } = {}) {
   if (!isArtifactTool(tool)) return { decision: 'allow', reason: 'not an Artifact tool' };
   if (design !== true && docsName(tool) === null) {
-    return { decision: 'deny', reason: 'Los lienzos de diseño están apagados en los ajustes de este proyecto: las herramientas Artifact no están disponibles aquí.' };
+    return { decision: 'deny', reason: CANVASES_OFF };
   }
   const action = callAction(tool, input);
   if (action !== null && READ_ACTIONS.includes(action)) {
@@ -142,7 +181,7 @@ export function artifactVerdict({ tool, input, design, subagent = false, planMod
   if (tool === 'Artifact' && action === 'delete' && planMode !== true) {
     return { decision: 'deny', reason: DELETE_UNAVAILABLE };
   }
-  if (confirm === false && (action === null || WRITE_ACTIONS.includes(action))) {
+  if (confirm === false && !destroys(tool, input) && (action === null || WRITE_ACTIONS.includes(action))) {
     return { decision: 'allow', auto: true, reason: `${tool} ${what}: «Confirmar Claude Design» está apagado, no se pregunta` };
   }
   if (subagent) {

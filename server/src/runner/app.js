@@ -359,9 +359,13 @@ function serveClaude(ws, claudeCommand, hosting) {
       const { args = [], cwd, env = {} } = msg.start;
       try {
         if (/^\/tmp\/lm-[0-9a-f]+$/.test(env.TMPDIR ?? '')) mkdirSync(env.TMPDIR, { recursive: true, mode: 0o700 });
+        // The entrypoint decides which tools the CLI offers (design canvases): only the board's
+        // value counts, never one inherited from whatever session started this runner.
+        const inherited = { ...process.env };
+        delete inherited.CLAUDE_CODE_ENTRYPOINT;
         child = spawn(claudeCommand, args, {
           cwd,
-          env: { ...process.env, ...env },
+          env: { ...inherited, ...env },
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
         });
