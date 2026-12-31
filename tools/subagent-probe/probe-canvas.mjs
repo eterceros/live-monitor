@@ -13,7 +13,7 @@
 // A control run without the entrypoint gives the baseline of 1.
 //
 // Usage: node tools/subagent-probe/probe-canvas.mjs [--no-control] [--model haiku] [--out file.json]
-// The hook lets through only what the board's own gate calls a read, so it publishes nothing.
+// The hook lets through only what the board calls a canvas read, so it publishes nothing.
 // Canvas names never reach the report: of a result only its length is kept.
 // Costs a few cents.
 import { createRequire } from 'node:module';
@@ -23,7 +23,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { removeTree } from '../../server/test/teardown.mjs';
-import { artifactVerdict, isArtifactTool } from '../../server/src/artifactgate.js';
+import { isCanvasRead } from '../../server/src/artifactgate.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
@@ -69,9 +69,8 @@ async function runOnce(label, design) {
   let final = null;
   const gate = async (input) => {
     if (!isArtifact(input?.tool_name)) return {};
-    hooked.push({ tool: input.tool_name, boardGates: isArtifactTool(input.tool_name), action: input.tool_input?.action ?? null, agentId: Boolean(input.agent_id), agentType: input.agent_type ?? null });
-    // `isArtifactTool` first: the gate allows what is not its business, a tool name it does not know included.
-    if (isArtifactTool(input.tool_name) && artifactVerdict({ tool: input.tool_name, input: input.tool_input, design: true }).decision === 'allow') return {};
+    hooked.push({ tool: input.tool_name, action: input.tool_input?.action ?? null, agentId: Boolean(input.agent_id), agentType: input.agent_type ?? null });
+    if (isCanvasRead(input.tool_name, input.tool_input)) return {};
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'The probe only reads.' } };
   };
   let release;

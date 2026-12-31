@@ -1,4 +1,4 @@
-// The `canvases` setting (on by default, a project may turn it off) and the
+// The canvas tools every session has, and the
 // warning a task keeps when a session could not open a canvas.
 import './isolate.mjs';
 import { test, before } from 'node:test';
@@ -7,7 +7,6 @@ import { tempDir } from './teardown.mjs';
 
 process.env.HFSMON_NO_AUTOSTART = '1';
 
-const { settings } = await import('../src/settings.js');
 const { store } = await import('../src/store.js');
 const { claudeHooks, dispatch, runClaude } = await import('../src/claude.js');
 const { newPlanRecord } = await import('../src/planexec.js');
@@ -29,21 +28,6 @@ const gate = async (task, phase, tool_name, tool_input = {}, extra = {}) => {
   return out?.hookSpecificOutput?.permissionDecision ?? 'allow';
 };
 
-test('canvases: on out of the box, the project overrides the board, null follows it again', () => {
-  assert.equal(settings.canvases, true);
-  assert.equal(settings.snapshot().canvases, true);
-  assert.equal(settings.canvasesFor('whatever'), true);
-  settings.updateProject('proj-a', { canvases: false });
-  assert.deepEqual([settings.canvasesFor('proj-a'), settings.canvasesFor('proj-b')], [false, true]);
-  settings.updateProject('proj-a', { canvases: null });
-  assert.equal(settings.canvasesFor('proj-a'), true);
-  settings.update({ canvases: false });
-  settings.updateProject('proj-a', { canvases: true });
-  assert.deepEqual([settings.canvasesFor('proj-a'), settings.canvasesFor('proj-b')], [true, false]);
-  settings.updateProject('proj-a', { canvases: null });
-  settings.update({ canvases: true });
-});
-
 test('a new task lists, reads and publishes in every phase, from a subagent too, and nothing is warned', async () => {
   const task = born();
   for (const phase of ['triage', 'plan', 'fix', 'qa', 'cr', 'chat']) {
@@ -55,32 +39,6 @@ test('a new task lists, reads and publishes in every phase, from a subagent too,
     }
   }
   assert.equal(task.canvasWarning, null);
-});
-
-test('a project that opted out: a read is denied and the card says so; a write only is denied', async () => {
-  const task = born();
-  settings.updateProject('hfs', { canvases: false });
-  try {
-    assert.equal(await gate(task, 'fix', 'mcp__claude-artifacts__publish_files'), 'deny');
-    assert.equal(task.canvasWarning, null);
-    assert.equal(await gate(task, 'fix', READ), 'deny');
-    assert.equal(task.canvasWarning.stage, 'fix');
-    assert.equal(task.canvasWarning.tool, READ);
-    assert.match(task.canvasWarning.reason, /apagados en los ajustes de este proyecto/);
-    assert.ok(Date.parse(task.canvasWarning.at));
-    // The same denial, back as a failed call, does not write over it.
-    const before = task.canvasWarning;
-    const log = pipeline.claudeLoggerOf(task, 'fix');
-    log({ kind: 'tool', id: 'c1', name: READ, input: '', args: {} });
-    log({ kind: 'tool_end', id: 'c1', ok: false, output: `Error: ${before.reason}` });
-    assert.equal(task.canvasWarning, before);
-    // Off on purpose: a session without the tools is not news.
-    const other = born();
-    pipeline.claudeLoggerOf(other, 'fix')({ kind: 'init', model: 'm', canvasTools: false });
-    assert.equal(other.canvasWarning, null);
-  } finally {
-    settings.updateProject('hfs', { canvases: null });
-  }
 });
 
 test('a gate that breaks leaves the warning too', async () => {
@@ -240,35 +198,9 @@ test('opening that canvas later, in any stage, clears the warning; another one d
   assert.equal(task.canvasWarning, null, 'a warning that names no canvas goes with any opened one');
 });
 
-test('turning the canvases on again clears the warning that only said they were off', async () => {
-  const task = born();
-  settings.updateProject('hfs', { canvases: false });
-  assert.equal(await gate(task, 'fix', READ), 'deny');
-  assert.ok(task.canvasWarning);
-  settings.updateProject('hfs', { canvases: null });
-  assert.equal(task.canvasWarning, null);
-});
-
-test('a chat opened with the canvases off gets them when they are turned on, unless a turn is running', () => {
-  const task = born();
-  task.worktreePath = tempDir('hfsmon-canvas-live-');
-  const chat = task.chats[0];
-  settings.updateProject('hfs', { canvases: false });
-  const off = pipeline.liveEntryOf(task, chat);
-  assert.equal(off.design, false);
-  settings.updateProject('hfs', { canvases: null });
-  Object.defineProperty(off.session, 'working', { configurable: true, get: () => true });
-  assert.equal(pipeline.liveEntryOf(task, chat), off, 'never over work still running');
-  delete off.session.working;
-  chat.busy = true;   // as runTurn has it by the time it asks for the session
-  const on = pipeline.liveEntryOf(task, chat);
-  assert.notEqual(on, off);
-  assert.equal(on.design, true);
-  assert.equal(pipeline.liveEntryOf(task, chat), on);
-  pipeline.closeLiveSession(`hfs#${task.issue}`, chat.id);
-});
-
-test('the prompt forbids publishing unasked and names the tools these sessions really have', () => {
-  assert.match(CANVAS_RULE, /No publiques, crees, cambies ni borres/);
+test('the prompt says publishing is free but told, how the lock works, and the tools', () => {
+  assert.match(CANVAS_RULE, /sin pedir\npermiso\. \*\*Avísalo siempre\*\*/);
+  assert.match(CANVAS_RULE, /🔒/);
+  assert.match(CANVAS_RULE, /mcp__claude-artifacts__get_artifact/);
   assert.match(CANVAS_RULE, /mcp__claude-artifacts__read_artifact/);
 });

@@ -278,14 +278,3 @@ test('qaPhone: global, and a project says otherwise or follows again', async () 
   assert.equal((await get()).projects?.docs?.qaPhone, undefined);
 });
 
-test('canvases: on by default; a project turns them off, and null follows the board again', async () => {
-  const get = async () => (await call('GET', '/api/settings')).body;
-  assert.equal((await get()).canvases, true);
-  await call('POST', '/api/projects/docs/settings', { canvases: false });
-  assert.deepEqual([(await get()).canvases, (await get()).projects.docs.canvases], [true, false]);
-  await call('POST', '/api/projects/docs/settings', { canvases: null });
-  assert.equal((await get()).projects?.docs?.canvases, undefined);
-  await call('POST', '/api/settings', { canvases: false });
-  assert.equal((await get()).canvases, false);
-  await call('POST', '/api/settings', { canvases: true });
-});

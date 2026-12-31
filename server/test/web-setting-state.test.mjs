@@ -74,7 +74,7 @@ test('taskTriState rejects an unknown key', () => {
 
 test('projectTriState: own override vs "según el tablero", defaults per key', () => {
   // Default-on keys: effective unless the value is explicitly false.
-  for (const key of ['autoStart', 'browserQa', 'demo', 'canvases']) {
+  for (const key of ['autoStart', 'browserQa', 'demo']) {
     let r = S.projectTriState({}, {}, key, true);
     assert.deepEqual([r.value, r.effective, r.source], ['auto', true, 'según el tablero'], key);
     r = S.projectTriState({}, { [key]: false }, key, true);
@@ -85,7 +85,7 @@ test('projectTriState: own override vs "según el tablero", defaults per key', (
     assert.deepEqual([r.value, r.effective, r.source], ['on', true, 'propio de este proyecto'], key);
   }
   // Default-off keys: effective only when the value is exactly true.
-  for (const key of ['approvePlan', 'fixGaps', 'artifactConfirm']) {
+  for (const key of ['approvePlan', 'fixGaps']) {
     let r = S.projectTriState({}, {}, key, true);
     assert.deepEqual([r.value, r.effective, r.source], ['auto', false, 'según el tablero'], key);
     r = S.projectTriState({}, { [key]: true }, key, true);

@@ -59,7 +59,7 @@ test('la cerrada pinta el pie con la acción principal y Chat; en curso solo Cha
   assert.match(card, /\{compact \|\| park \? <ChatButton task=\{task\} m=\{m\} h=\{h\} \/>/);
 });
 
-test('the «lienzos» chip is gone: canvases are a project setting', () => {
+test('the «lienzos» chip is gone: every session has the canvases', () => {
   assert.equal('design' in es.board.card, false);
   assert.doesNotMatch(card, /icon="palette"/);
 });

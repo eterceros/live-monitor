@@ -555,15 +555,9 @@ test('setChatModel switches a live session to the tuned chat model, and to the c
   assert.equal(seen.at(-1), 'opus');
 });
 
-test('design: every session gets the key; none in a project with its canvases off', () => {
+test('design: every session gets the key', () => {
   clearAll();
   const task = taskOf();
   const stages = ['triage', 'advisor', 'plan', 'fix', 'fix:t1', 'gaps', 'qa', 'pr', 'demo', 'cr', 'chat', 'plan:t1'];
   for (const stage of stages) assert.equal(tunedSession(task, 'fix', { stage, record: false }).design, true, stage);
-  settings.updateProject(task.project, { canvases: false });
-  try {
-    for (const stage of stages) assert.equal('design' in tunedSession(task, 'fix', { stage, record: false }), false, `${stage} off`);
-  } finally {
-    settings.updateProject(task.project, { canvases: null });
-  }
 });

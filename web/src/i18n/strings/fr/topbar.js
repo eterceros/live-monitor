@@ -160,14 +160,6 @@ export default {
       readComments: { name: 'Lire les commentaires', title: 'Au démarrage ou à la reprise d’une tâche, l’agent lit les commentaires de l’issue écrits par votre compte et par la liste ci-dessous.' },
       localReady: { name: 'Arrêter avant la PR', title: 'Une fois le correctif, les tests et le Browser QA terminés, la tâche reste dans « Prête en local » : la branche n’est pas poussée et aucune PR n’est ouverte tant que tu n’appuies pas sur « Publier la PR ». Désactivé : la PR brouillon s’ouvre toute seule' },
       applyClearPoints: { name: 'Appliquer les points clairs', title: 'Quand un point de relecture est vérifié dans le code, causé par cette PR, petit, un changement de code ou de documentation, et que la personne est de confiance, le tableau le modifie, le vérifie et le pousse sur la branche de la PR sans demander. Il ne fusionne jamais et ne publie pas de réponses. Tout le reste est demandé' },
-      canvases: {
-        name: 'Canevas de design',
-        title: 'Toutes les sessions de ce projet, chats et phases automatiques, peuvent ouvrir, publier et mettre à jour des canevas Claude Design. Désactivé ici, aucune ne le peut. C’est « Confirmer Claude Design » qui décide si publier demande d’abord',
-      },
-      artifactConfirm: {
-        name: 'Confirmer Claude Design',
-        title: 'Avant de publier, mettre à jour ou épingler un canevas Claude Design, ou de modifier ses commentaires ou ses données, ou de créer ou modifier un document Claude Docs, le tableau te demande confirmation. Désactivé : il le fait sans demander. Supprimer ne se fait jamais sans demander (un canevas, de plus, seulement depuis un chat en mode plan). Chaque projet peut le changer',
-      },
       demo: {
         title: 'La phase Demo génère les étapes pour essayer le changement à la fin du run. Désactivée ici, les tâches de ce projet en « auto » ne la génèrent pas ; chaque carte peut le modifier',
       },

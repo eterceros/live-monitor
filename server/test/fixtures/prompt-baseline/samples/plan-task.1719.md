@@ -42,10 +42,20 @@ Reglas de esta sesión:
 
 ## Lienzos de diseño
 
-**No publiques, crees, cambies ni borres** lienzos, artifacts ni documentos de la
-cuenta salvo que el issue, el plan o la persona lo pida.
+Puedes crear, publicar y cambiar lienzos, artifacts y documentos sin pedir
+permiso. **Avísalo siempre**: di qué creaste o cambiaste, para qué, y su enlace.
+Borrar o vaciar algo lo confirma una persona: pregunta y espera.
 
-Solo si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
+**🔒 en el título de un artifact es el candado de la persona.**
+
+- Antes de cambiar uno que ya existe, consúltalo con
+  `mcp__claude-artifacts__get_artifact`: sin eso la escritura se deniega.
+- Con 🔒 no lo cambies salvo que la persona lo pida; el tablero le pregunta.
+- Si pide protegerlo, antepón `🔒 ` a su título (`edit_version` o
+  `publish_files` con `title`), sin tocar su contenido visible. No se lo
+  quites por tu cuenta.
+
+Si el issue, el plan o la persona nombra un lienzo (Claude Design, un enlace
 `claude.ai` a un artifact):
 
 - **Ábrelo antes de construir o juzgar lo que describe**, con las herramientas de

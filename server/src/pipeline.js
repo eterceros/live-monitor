@@ -60,7 +60,8 @@ import { installProblem, INSTALL_GATED_PHASES } from './installgate.js';
 import {
   AUTO_INSTALL, detectPackageManager, installCommand, installedProof, installRecord, isWorkspaceRoot, keepingLockfiles,
 } from './pkgmanager.js';
-import { artifactVerdict, artifactQuestion, isArtifactTool, isCanvasRead, isCanvasTool, canvasAccess, canvasSlug, CANVASES_OFF, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
+import { artifactVerdict, artifactQuestion, isArtifactTool, isCanvasRead, isCanvasTool, canvasAccess, canvasSlug, writeTarget, CONFIRM_LABEL, ARTIFACT_MATCHER } from './artifactgate.js';
+import { createLockBook } from './canvaslock.js';
 import { CANVAS_RULE, COLLECT_RULE } from './parallel.js';
 import { ghPublishProblems, ghGateMessage, callsGh, stateChangeProblem } from './ghgate.js';
 import { PHASE_LABEL, normalizePhase, planOfRun } from './phases.js';
@@ -391,7 +392,6 @@ function tickNow() {
 // Raising the limit (or re-enabling auto-start) from the dashboard releases
 // queued tasks immediately, and lets waiting test runs start too.
 settings.on('change', () => {
-  clearCanvasesOffWarnings();
   for (const gate of e2eGates.values()) gate.refresh();
   tick();
 });
@@ -4733,8 +4733,8 @@ export function tunedSession(task, role, { stage = role, cfg = cfgOf(task), reco
   let designOn = true;
   try { designOn = projectDesignOf(task?.project); } catch { designOn = true; }
   if (attended(stage) && designOn) out.boardPlugins = ['hfs-ux'];
-  // The canvas tools, unless the project turned them off: then the key is absent.
-  if (designSessionFor(task, stage)) out.design = true;
+  // The canvas tools: every session of every task and chat has them.
+  out.design = true;
   if (record) {
     const seen = { ...(task.phaseModels ?? {}) };
     delete seen[stage];
@@ -8544,15 +8544,8 @@ export function chatEffectiveEffort(task, chat, cfg) {
 function liveOf(task, chat) {
   const key = liveKey(ownerKeyOf(task), chat.id);
   let live = liveChats.get(key);
-  // The canvas tools are loaded when the process opens: a chat opened while the
-  // project had them off is opened again, once nothing of it is still running.
-  if (live && live.design === false && designSessionFor(task, 'chat')
-    && !live.session.busy && !live.session.working && !live.pending.size && !live.planRuns.size) {
-    closeLiveSession(ownerKeyOf(task), chat.id);
-    live = null;
-  }
   if (live) return live;
-  live = { design: designSessionFor(task, 'chat'), activity: null, tails: new Map(), session: null, pending: new Map(), planFile: null, plansBefore: [], planRuns: new Map(), opencodeCalls: [], artifactOk: new Set() };
+  live = { activity: null, tails: new Map(), session: null, pending: new Map(), planFile: null, plansBefore: [], planRuns: new Map(), opencodeCalls: [], artifactOk: new Set() };
   migrateChat(chat);
   const machine = machineOf(task);
   const cfg = cfgOf(task);
@@ -8760,7 +8753,8 @@ export async function chatCanUseTool(task, chat, live, name, input, ctx) {
   // call. The hook runs first and denies or holds everything else.
   if (isArtifactTool(name)) {
     if (!chat.planMode) return { behavior: 'allow' };
-    const verdict = artifactVerdict({ tool: name, input, design: designSessionFor(task, 'chat'), subagent: Boolean(ctx?.agentID), planMode: true });
+    // Without the lock book here, a change to an existing artifact passes only on the hook's yes.
+    const verdict = artifactVerdict({ tool: name, input, subagent: Boolean(ctx?.agentID), planMode: true });
     if (verdict.decision === 'allow' || (ctx?.toolUseID && live?.artifactOk?.has(ctx.toolUseID))) return { behavior: 'allow' };
     return deny('El chat está en modo plan: esa acción de Artifact o de Claude Docs no se ejecuta sin que una persona la confirme.');
   }
@@ -9320,21 +9314,6 @@ function expireTaskPending(task, why, how = 'gone') {
  */
 const attended = (phase) => phase === 'chat' || String(phase ?? '').startsWith('plan:');
 
-/**
- * Whether this session is a design session: the one launched with the entrypoint
- * that carries the canvas tools. Every phase and every chat is, unless the
- * project (or the board) turned the `canvases` setting off.
- *
- * It is never read off the issue, its labels or the plan: an issue body can come
- * from anyone. A lookup that throws counts as off: the gate fails closed.
- *
- * @param {object} task
- * @param {string} [_stage] every stage answers the same; callers still name theirs.
- */
-export function designSessionFor(task, _stage) {
-  try { return settings.canvasesFor(task?.project); } catch { return false; }
-}
-
 const CANVAS_TAG = 'CANVAS_UNAVAILABLE';
 const CANVASES_ABSENT = 'the session started without the design canvas tools (is Claude signed in to claude.ai on this machine?)';
 
@@ -9354,15 +9333,6 @@ function noteCanvasWarning(task, stage, { tool = null, reason, slug = null, log 
   } catch (e) { console.error(`[canvas] ${e.message}`); }
 }
 
-/** A warning that only said «the project has them off» goes once it has them on again. */
-function clearCanvasesOffWarnings() {
-  for (const task of store.all()) {
-    if (task.canvasWarning?.reason !== CANVASES_OFF || !designSessionFor(task)) continue;
-    task.canvasWarning = null;
-    store.touch(task);
-  }
-}
-
 /**
  * A listener for one session's events that notices a canvas it could not open: a
  * canvas failed to open or list, or the session (or a subagent of it) said so
@@ -9377,7 +9347,7 @@ function canvasWatcher(task, stage) {
   let absentLogged = false;
   return (ev) => {
     if (ev.kind === 'init') {
-      if (ev.canvasTools !== false || absentLogged || !designSessionFor(task, stage)) return;
+      if (ev.canvasTools !== false || absentLogged) return;
       absentLogged = true;
       store.addLog(task, stage, CANVASES_ABSENT);
     } else if (ev.kind === 'text') {
@@ -9411,8 +9381,8 @@ function canvasWatcher(task, stage) {
  * the usual timeout. Both deny when it runs out. Only the exact «Sí, publicar»
  * lets the call through: «Otro» and any other answer are a no.
  */
-function confirmArtifact(task, phase, ctx, { tool, input, toolUseId, signal }) {
-  const norm = normalizeQuestions(artifactQuestion(tool, input));
+function confirmArtifact(task, phase, ctx, { tool, input, locked, title, toolUseId, signal }) {
+  const norm = normalizeQuestions(artifactQuestion(tool, input, { locked, title }));
   if (!norm.ok) return Promise.resolve({ ok: false, why: `No se pudo preguntar: ${norm.problem}` });
   const wait = { ok: false, why: 'Ya hay una pregunta pendiente; espera a que se responda y vuelve a intentarlo.' };
   const id = `artifact:${toolUseId ?? Date.now().toString(36)}`;
@@ -9448,20 +9418,11 @@ function confirmArtifact(task, phase, ctx, { tool, input, toolUseId, signal }) {
 }
 
 /**
- * The «Confirmar Claude Design» setting for this task's project, read at each
- * call so a change in the menu applies to sessions already running. A lookup
- * that throws counts as «ask»: the gate fails closed.
- */
-function artifactConfirmOf(task) {
-  try { return settings.artifactConfirmFor(task?.project); } catch { return true; }
-}
-
-/**
  * The `Artifact` gate as a `PreToolUse` hook: a `canUseTool` rule would never
  * run under bypass. It fails CLOSED — the opposite of the `gh` gate, because a
  * bug here would publish or delete something in a person's account.
  */
-function artifactGateEntry(task, phase, ctx) {
+function artifactGateEntry(task, phase, ctx, book) {
   const deny = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
   return {
     // The built-in tools, the Claude Design connector's (artifactgate.js
@@ -9475,16 +9436,16 @@ function artifactGateEntry(task, phase, ctx) {
         const tool = input?.tool_name;
         if (!isArtifactTool(tool)) return {};
         const verdict = artifactVerdict({
-          tool, input: input.tool_input, design: designSessionFor(task, phase), subagent: Boolean(input.agent_id),
+          tool, input: input.tool_input, subagent: Boolean(input.agent_id),
+          lock: book.state(writeTarget(tool, input.tool_input)),
           // Read now, not when the hook is built: plan mode can be toggled mid-session.
           // Only the chat's own session runs under the CLI's plan mode; `plan:<id>` runs
           // share the chat object (planMode true) but run under bypass.
           planMode: phase === 'chat' && ctx?.chat?.planMode === true,
-          confirm: artifactConfirmOf(task),
         });
         if (verdict.auto) {
           // No question, but the plan-mode `canUseTool` still wants a yes on
-          // record for this very call: the setting is that yes. Only there:
+          // record for this very call: the verdict is that yes. Only there:
           // nothing else reads the set.
           const id = input.tool_use_id ?? toolUseId;
           if (id && phase === 'chat' && ctx?.chat?.planMode === true) ctx?.live?.artifactOk?.add(id);
@@ -9498,7 +9459,7 @@ function artifactGateEntry(task, phase, ctx) {
           return deny(verdict.reason);
         }
         const answer = await confirmArtifact(task, phase, ctx, {
-          tool, input: input.tool_input, toolUseId: input.tool_use_id ?? toolUseId, signal: options?.signal,
+          tool, input: input.tool_input, locked: verdict.locked, title: book.title(input.tool_input?.slug ?? input.tool_input?.url), toolUseId: input.tool_use_id ?? toolUseId, signal: options?.signal,
         });
         if (answer.ok) return {};
         store.addLog(task, phase, `⛔ ${tool}: ${answer.why}`);
@@ -9611,7 +9572,16 @@ export function ghGateHooks(task, phase, ctx = null) {
     store.addLog(t, stage, '⛔ denied: this task is not published yet; only «Publish PR» pushes it');
     return 'No hagas push ni abras un PR: en este proyecto la tarea no se publica sola, solo con el botón «Publicar PR» del tablero. Deja los commits en la rama.';
   };
+  // What this session has read of each artifact's lock; see canvaslock.js.
+  const book = createLockBook();
   const gate = {
+    PostToolUse: [{
+      matcher: ARTIFACT_MATCHER,
+      hooks: [async (input) => {
+        try { book.observe(input?.tool_name, input?.tool_response); } catch (e) { console.error(`[canvas] ${e.message}`); }
+        return {};
+      }],
+    }],
     PreToolUse: [{
       matcher: 'Bash',
       hooks: [async (input) => {
@@ -9643,7 +9613,7 @@ export function ghGateHooks(task, phase, ctx = null) {
           return {};
         }
       }],
-    }, artifactGateEntry(task, phase, ctx)],
+    }, artifactGateEntry(task, phase, ctx, book)],
   };
   // The subagent gate is composed here, not in `runClaude`: `runClaude` would
   // need an exception for the chat, and nothing observable changes — `draft` and

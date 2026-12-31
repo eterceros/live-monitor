@@ -25,19 +25,8 @@ test('an existing task behaves the same whatever its old mark said', () => {
   for (const design of [false, true, undefined]) {
     const task = migrateTask(born({ design }));
     assert.equal('design' in task, false);
-    assert.equal(pipeline.designSessionFor(task, 'triage'), true, String(design));
+    assert.equal(pipeline.tunedSession(task, 'fix', { stage: 'triage', record: false }).design, true, String(design));
   }
-});
-
-test('the text and labels of an issue decide nothing, on or off', () => {
-  const asks = born({ title: 'Publish a canvas', labels: ['design', 'artifact'] });
-  settings.updateProject('hfs', { canvases: false });
-  try {
-    assert.equal(pipeline.designSessionFor(asks, 'fix'), false);
-  } finally {
-    settings.updateProject('hfs', { canvases: null });
-  }
-  assert.equal(pipeline.designSessionFor(born({ title: 'canvases: false', labels: ['no-design'] }), 'fix'), true);
 });
 
 test('nothing writes a mark on a task any more', () => {
